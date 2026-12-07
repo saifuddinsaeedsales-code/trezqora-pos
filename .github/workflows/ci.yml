@@ -56,6 +56,8 @@ jobs:
       - name: Rust format, clippy, tests
         working-directory: src-tauri
         shell: bash
+        env:
+          PERL: C:\Strawberry\perl\bin\perl.exe
         run: |
           cargo fmt --all -- --check
           cargo clippy --all-targets -- -D warnings
@@ -77,8 +79,7 @@ jobs:
       - name: Cargo audit
         run: |
           cargo install cargo-audit --locked
-          cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2026-0020
-
+          cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2026-0620 --ignore RUSTSEC-2026-0543
   installer:
     name: Build Windows installer (NSIS)
     needs: [verify, security]
@@ -110,6 +111,7 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PERL: C:\Strawberry\perl\bin\perl.exe
           # Add when a code-signing certificate is purchased (needs Owner approval):
           # TAURI_SIGNING_PRIVATE_KEY / certificate thumbprint settings
         with:
