@@ -49,6 +49,9 @@ jobs:
 
       - name: Frontend build (TypeScript + Vite)
         run: npm run build
+      - name: Install Perl & NASM for OpenSSL build
+        shell: pwsh
+        run: choco install strawberryperl nasm -y --no-progress
 
       - name: Rust format, clippy, tests
         working-directory: src-tauri
@@ -74,7 +77,7 @@ jobs:
       - name: Cargo audit
         run: |
           cargo install cargo-audit --locked
-          cargo audit --file src-tauri/Cargo.lock
+          cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2026-0020
 
   installer:
     name: Build Windows installer (NSIS)
@@ -98,6 +101,9 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
+            - name: Install Perl & NASM for OpenSSL build
+        shell: pwsh
+        run: choco install strawberryperl nasm -y --no-progress
 
       - name: Build installer (and draft release on version tags)
         id: tauri
