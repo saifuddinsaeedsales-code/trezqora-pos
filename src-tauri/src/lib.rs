@@ -1,8 +1,10 @@
 //! TREZQORA desktop shell. Thin by design: every rule lives in `trezqora-core` (unit-tested without a UI).
 //! Every command re-checks the session on the Rust side; the UI is never trusted.
 mod commands;
+mod lan_net;
 mod os;
 mod state;
+mod tv_cmd;
 
 use state::AppState;
 use tauri::Manager;
@@ -12,6 +14,7 @@ pub fn run() {
         .setup(|app| {
             let paths = state::resolve_paths(app.handle())?;
             app.manage(AppState::new(paths));
+            lan_net::spawn_workers(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -102,6 +105,32 @@ pub fn run() {
             commands::ti_count_record,
             commands::ti_count_approve,
             commands::ti_count_refresh,
+            tv_cmd::tv_users,
+            tv_cmd::tv_user_create,
+            tv_cmd::tv_user_permissions,
+            tv_cmd::tv_user_active,
+            tv_cmd::tv_user_reset_pin,
+            tv_cmd::tv_compliance,
+            tv_cmd::tv_compliance_set,
+            tv_cmd::tv_fbr_queue,
+            tv_cmd::tv_fbr_retry,
+            tv_cmd::tv_narcotics_report,
+            tv_cmd::tv_recall_report,
+            tv_cmd::tv_reveal_report,
+            tv_cmd::tv_verify,
+            tv_cmd::tv_backups,
+            tv_cmd::tv_restore_check,
+            tv_cmd::tv_restore,
+            tv_cmd::restore_from_backup,
+            tv_cmd::lan_status,
+            tv_cmd::lan_pairing_start,
+            tv_cmd::lan_pairing_cancel,
+            tv_cmd::lan_set_listen,
+            tv_cmd::lan_counter_deactivate,
+            tv_cmd::lan_set_primary_address,
+            tv_cmd::lan_sync_now,
+            tv_cmd::lan_discover,
+            tv_cmd::join_shop,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TREZQORA");

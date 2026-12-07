@@ -157,7 +157,7 @@ pub fn build(conn: &Connection, invoice_id: i64, reprint: bool) -> Result<Receip
         )
         .optional()?
         .ok_or_else(|| CoreError::Invalid("invoice not found".into()))?;
-    let (number, created, cashier, customer, [subtotal, discount, tax, rounding, grand], qr, fbr_status, fbr_no) = inv;
+    let (number, created, cashier, customer, [subtotal, discount, tax, rounding, grand], qr, fbr_status, _fbr_no) = inv;
     let local = fmt_ts(parse_ts(&created)? + Duration::seconds(tz_offset_secs(&tz)?));
     let mut lines = Vec::new();
     let mut push = |text: String, bold: bool, center: bool| lines.push(Line { text, bold, center });
@@ -257,10 +257,9 @@ pub fn build(conn: &Connection, invoice_id: i64, reprint: bool) -> Result<Receip
         let (ch, amt) = p?;
         push(lr(&format!("  {}", ch.replace('_', " ")), &format_paisa(amt), w), false, false);
     }
+    // No live FBR submission (Owner decision 2026-12-07): receipts never print an FBR number, QR or "verified".
     if fbr_status == "PENDING" {
         push("FBR PENDING".into(), true, true);
-    } else if !fbr_no.is_empty() {
-        push(format!("FBR # {}", ascii(&fbr_no)), false, true);
     }
     for l in wrap(&footer, w) {
         push(l, false, true);

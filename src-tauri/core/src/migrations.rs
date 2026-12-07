@@ -12,6 +12,7 @@ pub struct Migration {
 /// instead, because journal_mode cannot change inside a transaction.
 const BASELINE: &str = include_str!("../../../schema.sql");
 const M0002: &str = include_str!("../migrations/0002_secrets.sql");
+const M0003: &str = include_str!("../migrations/0003_lan_sync.sql");
 
 pub fn all() -> Vec<Migration> {
     let baseline: String = BASELINE
@@ -29,6 +30,11 @@ pub fn all() -> Vec<Migration> {
             version: "5.2.1",
             description: "Stage 1: secrets table",
             sql: M0002.to_string(),
+        },
+        Migration {
+            version: "5.2.2",
+            description: "Stage 6: LAN sync capture",
+            sql: M0003.to_string(),
         },
     ]
 }
@@ -59,6 +65,8 @@ pub fn run(conn: &mut Connection, pre_migrate: &dyn Fn() -> Result<()>) -> Resul
         return Ok(Vec::new());
     }
     if initialized && !applied.is_empty() {
+        // Fold the WAL into the main file first so the safety copy holds every committed row.
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         pre_migrate()?;
     }
     let mut done = Vec::new();

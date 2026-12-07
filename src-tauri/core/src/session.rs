@@ -44,6 +44,17 @@ impl Session {
         self.locked = false;
         Ok(())
     }
+    /// Re-reads the signed-in user's role, rights and active flag (after a permission edit or a LAN sync), so a
+    /// change applies without waiting for the next login. A deactivated user is signed out.
+    pub fn reload(&mut self, conn: &Connection) -> Result<()> {
+        if let Some(u) = &self.user {
+            match auth::reload_user(conn, u.id)? {
+                Some(fresh) => self.user = Some(fresh),
+                None => self.logout(),
+            }
+        }
+        Ok(())
+    }
     /// Returns the active, unlocked user or an error. Every Tauri command starts with this.
     pub fn require_user(&self) -> Result<&AuthUser> {
         match (&self.user, self.locked) {

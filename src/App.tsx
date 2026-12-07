@@ -5,9 +5,7 @@ import Login from "./screens/Login";
 import Shell from "./screens/Shell";
 import LockShield from "./screens/LockShield";
 import Blocked from "./screens/Blocked";
-import { isTauri } from "./lib/invoke";
-
-const PREVIEW = !isTauri();
+import { isPreview } from "./lib/invoke";
 
 export default function App() {
   const { status, refresh, lock } = useApp();
@@ -28,9 +26,10 @@ export default function App() {
     return () => window.removeEventListener("keydown", h);
   }, [lock]);
 
-  const banner = PREVIEW && (
-    <div className="bg-fuchsia-700 px-4 py-1 text-center text-xs font-bold text-white">
-      BROWSER PREVIEW - FAKE DATA - nothing is saved. Run the desktop app (npm run tauri dev) for the real system.
+  // Constant-false in a Tauri build, so this label is not in the production bundle.
+  const banner = __TREZQORA_PREVIEW__ && isPreview() && (
+    <div data-testid="demo-label" className="bg-fuchsia-700 px-4 py-1 text-center text-xs font-bold text-white">
+      DEMO DATA - browser preview, every name and number is invented, nothing is saved. Run the desktop app for the real system.
     </div>
   );
   if (!status) return <>{banner}<div className="p-8">Loading…</div></>;

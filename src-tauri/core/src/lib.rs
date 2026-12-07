@@ -26,6 +26,7 @@ pub mod index;
 pub mod inventory;
 pub mod keyring;
 pub mod kits;
+pub mod lan;
 pub mod ledger;
 pub mod license;
 pub mod machine;
@@ -38,12 +39,14 @@ pub mod pos;
 pub mod print;
 pub mod receipt;
 pub mod recovery;
+pub mod restore;
 pub mod returns;
 pub mod session;
 pub mod shift;
 pub mod signed;
 pub mod stock;
 pub mod suppliers;
+pub mod sync;
 pub mod td;
 #[cfg(test)]
 mod tests;
@@ -57,9 +60,13 @@ mod tests_stage3;
 mod tests_stage4;
 #[cfg(test)]
 mod tests_stage5;
+#[cfg(test)]
+mod tests_stage6;
+pub mod tv;
 pub mod units;
 pub mod util;
 #[cfg(any(test, feature = "vendor"))]
 pub mod vendor;
+pub mod verifier;
 
 pub use error::{CoreError, Result};

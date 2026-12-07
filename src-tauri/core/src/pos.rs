@@ -757,6 +757,7 @@ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> 
             now
         ],
     )?;
+    crate::tv::fbr_on_sale(conn, invoice_id, &invoice_number, now)?;
     let patient = PatientRef {
         name: pat.name.trim(),
         id_phone: pat.id_phone.trim(),

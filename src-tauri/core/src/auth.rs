@@ -267,6 +267,14 @@ fn keep_auth_effects(e: &CoreError) -> bool {
     matches!(e, CoreError::Auth(_))
 }
 
+/// The user as stored now, or `None` when missing or inactive.
+pub fn reload_user(conn: &Connection, user_id: i64) -> Result<Option<AuthUser>> {
+    match load_row(conn, "id = ?1", user_id.into())? {
+        Some(row) if row.is_active => Ok(Some(to_user(&row)?)),
+        _ => Ok(None),
+    }
+}
+
 pub fn login(conn: &Connection, env: &Env, username: &str, pin: &str, now: &str) -> Result<AuthUser> {
     crate::db::atomic(conn, keep_auth_effects, || {
         let row = load_row(conn, "username = ?1", username.trim().to_string().into())?.ok_or(AuthError::Invalid { attempts_left: None })?;

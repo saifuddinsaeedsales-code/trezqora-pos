@@ -22,4 +22,4 @@ Read the relevant blueprint section before building a stage; do not copy the who
 Ctrl+S post and print, Enter next field, F2 hold, F3 recall, F8 cancel line, Ctrl+L lock, Esc back to TX01.
 
 ## Status
-Stage 1 (foundation, licensing, security core), Stage 2 (TD01 Drug Master, kits, salt pairs, discount matrix, importer, GRN-OPENING), Stage 3 (TP01 purchasing, TM01 GRN/returns/claims/write-off/recall), Stage 4 (TS01 POS, dose calculator, printing, RET-INV) and Stage 5 (TI01 inventory radar + blind cycle count, TF01 blind closing, CRV/SPV/expenses, party statements) built. Next: STAGE 6 after the Owner says "NEXT STAGE".
+Stage 1 (foundation, licensing, security core), Stage 2 (TD01 Drug Master, kits, salt pairs, discount matrix, importer, GRN-OPENING), Stage 3 (TP01 purchasing, TM01 GRN/returns/claims/write-off/recall), Stage 4 (TS01 POS, dose calculator, printing, RET-INV), Stage 5 (TI01 inventory radar + blind cycle count, TF01 blind closing, CRV/SPV/expenses, party statements) and Stage 6 (TV01 rights/compliance/reports, verifier, restore, FBR queue, LAN pairing + sync) built. All Blueprint 6 stages are built; release steps need the Owner's approval.

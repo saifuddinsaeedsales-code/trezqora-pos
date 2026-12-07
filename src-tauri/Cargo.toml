@@ -22,6 +22,9 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 trezqora-core = { path = "core" }
+# Stage 6 LAN sync server (Blueprint 2/1.7): HTTP/1 only, bound to 127.0.0.1 unless the Owner allows the LAN.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
 
 [profile.release]
 lto = "thin"
