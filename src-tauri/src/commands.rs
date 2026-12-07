@@ -1,3 +1,4 @@
+use crate::os;
 use crate::state::{ensure_boot, AppState, Boot, Inner};
 use serde::Serialize;
 use tauri::State;
@@ -6,11 +7,17 @@ use trezqora_core::auth::{self, AuthUser, Permissions};
 use trezqora_core::chain;
 use trezqora_core::discount::{DiscountInput, DiscountRule};
 use trezqora_core::drug::{Medicine, MedicineHit, MedicineInput};
+use trezqora_core::grn::{self, GrnInput, GrnResult, GrnView, UrgentInput};
 use trezqora_core::importer::{ImportResult, Preview};
 use trezqora_core::kits::{Kit, KitInput, SaltPair};
 use trezqora_core::license;
 use trezqora_core::machine::SystemProbe;
+use trezqora_core::po::{self, AutoPoResult, PendingShare, Po, PoInput, ShareInfo};
 use trezqora_core::recovery::Purpose;
+use trezqora_core::returns::{
+    self, Claim, RecallInput, RecalledBatch, ReturnLineInput, ReturnResult, SettlementInput, StockBatch, WriteOffInput, WriteOffResult,
+};
+use trezqora_core::suppliers::{self, Supplier, SupplierInput};
 use trezqora_core::td;
 use trezqora_core::units::PackQty;
 use trezqora_core::util::Clock;
@@ -519,4 +526,167 @@ pub async fn td_import_commit(
     let now = g.clock.now_utc();
     let ctx = g.ctx.as_mut().ok_or("the system is not ready")?;
     td::import_commit(ctx, &u, &owner_pin, &file_name, &bytes, &file_digest, &now).map_err(err)
+}
+
+// ------------------------------------------------------------------ TP01 / TM01 (Stage 3)
+// Each command re-checks the session here; the core functions re-check role/permission and the posting lock.
+
+fn now_of(g: &Inner) -> String {
+    g.clock.now_utc()
+}
+
+#[tauri::command]
+pub async fn sup_list(state: State<'_, AppState>, include_inactive: Option<bool>) -> Cmd<Vec<Supplier>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    suppliers::list(ctx, &u, include_inactive.unwrap_or(false)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn sup_create(state: State<'_, AppState>, input: SupplierInput) -> Cmd<Supplier> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    suppliers::create(ctx, &u, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn sup_update(state: State<'_, AppState>, id: i64, expected_version: i64, input: SupplierInput) -> Cmd<Supplier> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    suppliers::update(ctx, &u, id, expected_version, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn po_list(state: State<'_, AppState>, status: Option<String>) -> Cmd<Vec<Po>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    po::list(ctx, &u, status.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn po_create(state: State<'_, AppState>, input: PoInput) -> Cmd<Po> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    po::create_draft(ctx, &u, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn po_update(state: State<'_, AppState>, id: i64, input: PoInput) -> Cmd<Po> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    po::update_draft(ctx, &u, id, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn po_approve(state: State<'_, AppState>, id: i64, owner_pin: String) -> Cmd<Po> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    po::approve(ctx, &u, &owner_pin, id, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn po_cancel(state: State<'_, AppState>, id: i64, reason: String) -> Cmd<Po> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    po::cancel(ctx, &u, id, &reason, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn po_auto_generate(state: State<'_, AppState>) -> Cmd<AutoPoResult> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    po::generate_auto_pos(ctx, &u, &now_of(&g)).map_err(err)
+}
+
+/// Opens the pre-addressed WhatsApp chat and reveals the PDF for the Owner to attach. If the link cannot be
+/// opened the share is queued again (offline).
+#[tauri::command]
+pub async fn po_share(state: State<'_, AppState>, id: i64) -> Cmd<ShareInfo> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    let now = now_of(&g);
+    let info = po::share(ctx, &u, id, &now).map_err(err)?;
+    if let Err(e) = os::open_whatsapp(&info.wa_url) {
+        po::requeue_share(ctx, &u, id, &e, &now).map_err(err)?;
+        return Err(format!("{e}; the share was queued to try again"));
+    }
+    let _ = os::reveal_file(&info.pdf_path);
+    Ok(info)
+}
+
+#[tauri::command]
+pub async fn po_pending_shares(state: State<'_, AppState>) -> Cmd<Vec<PendingShare>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    po::pending_shares(ctx, &u).map_err(err)
+}
+
+#[tauri::command]
+pub async fn grn_post(state: State<'_, AppState>, input: GrnInput) -> Cmd<GrnResult> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    grn::post(ctx, &u, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn grn_post_urgent(state: State<'_, AppState>, input: UrgentInput) -> Cmd<GrnResult> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    grn::post_urgent(ctx, &u, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn grn_get(state: State<'_, AppState>, number: String) -> Cmd<GrnView> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    grn::get_by_number(ctx, &u, &number).map_err(err)
+}
+
+#[tauri::command]
+pub async fn ret_post(state: State<'_, AppState>, grn_number: String, lines: Vec<ReturnLineInput>) -> Cmd<ReturnResult> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    returns::post_supplier_return(ctx, &u, &grn_number, &lines, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn claims_list(state: State<'_, AppState>, pending_only: bool) -> Cmd<Vec<Claim>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    returns::list_claims(ctx, &u, pending_only).map_err(err)
+}
+
+#[tauri::command]
+pub async fn claim_settle(state: State<'_, AppState>, input: SettlementInput) -> Cmd<i64> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    returns::settle_claim(ctx, &u, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn stock_batches(state: State<'_, AppState>, medicine_id: i64) -> Cmd<Vec<StockBatch>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    returns::batches_with_stock(ctx, &u, medicine_id).map_err(err)
+}
+
+#[tauri::command]
+pub async fn stock_write_off(state: State<'_, AppState>, owner_pin: String, input: WriteOffInput) -> Cmd<WriteOffResult> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    returns::write_off(ctx, &u, &owner_pin, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn recall_record(state: State<'_, AppState>, input: RecallInput) -> Cmd<Vec<RecalledBatch>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    returns::record_recall(ctx, &u, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn recall_radar(state: State<'_, AppState>) -> Cmd<Vec<RecalledBatch>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    returns::recall_radar(ctx, &u).map_err(err)
 }

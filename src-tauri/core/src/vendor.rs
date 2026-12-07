@@ -5,10 +5,10 @@ use crate::recovery::TokenPayload;
 use crate::signed;
 use crate::{CoreError, Result};
 use ed25519_dalek::{Signer, SigningKey};
-use rand::rngs::OsRng;
 
 pub fn new_signing_key() -> SigningKey {
-    SigningKey::generate(&mut OsRng)
+    // Seed from the OS RNG via our own helper so the key type does not depend on a rand_core version.
+    SigningKey::from_bytes(&crate::crypto::random_bytes::<32>())
 }
 
 pub fn signing_key_from_hex(hex: &str) -> Result<SigningKey> {

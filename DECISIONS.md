@@ -29,3 +29,21 @@
 - Stage 2: Salt tokens split `generic_formula` on `+ , ; / &`; a pair is flagged only when its two salts come from two different medicines.
 - Stage 2: Limits: EA per box <= 100,000, ml per bottle <= 100,000, opening qty <= 10,000,000 EA, 50,000 rows and 25 MB per import file. All quantity and money arithmetic is checked (overflow is an error).
 - Stage 2: Omni-Bar accepts T-codes (`TD`, `TD01`); other modules answer "later stage".
+- Stage 3: `icu_normalizer` approved by the Owner and pinned `=2.4.0` (closes the Stage 2 open item).
+- Stage 3: RUSTSEC-2026-0620 fixed by upgrading `ed25519-dalek` 2.x -> 3.0.0, which pulls `curve25519-dalek` 5.1.0; no exception needed. Signing keys are now built from 32 OS-random bytes (`SigningKey::from_bytes`), the `rand_core` feature is dropped. `tools/trezqora-keygen` must be moved to the same versions (not in this delivery).
+- Stage 3: PO PDF is written by a small built-in PDF 1.4 writer (standard Helvetica, no embedded font) instead of a PDF crate; `genpdf` needs TTF files shipped. Non-ASCII text prints as `?`. Saved to `<data_dir>/PurchaseOrders/PO-xxxxxx.pdf`.
+- Stage 3: WhatsApp share opens `https://wa.me/<digits>?text=...` and reveals the PDF with `explorer.exe` (no new crate). Only `https://wa.me/` URLs are allowed. If opening fails the queue job stays PENDING and is retried from the TP01 Share queue.
+- Stage 3: Supplier phone numbers are stored as international digits (`0300...` -> `92300...`, leading `00` dropped, 10 to 15 digits). Supplier master is Owner-only; non-owners see suppliers without balances.
+- Stage 3: PO statuses: DRAFT/AUTO_DRAFT -> APPROVED_SENT (Owner + PIN, audit `PO_APPROVE`) -> PARTIAL -> COMPLETED_LOCKED once every line's paid quantity is fully received (FOC shortfall does not hold the lock). Drafts are editable; approved POs are not.
+- Stage 3: Cancel needs a reason. Drafts: anyone with `tp_create_po`; APPROVED_SENT: Owner only. A PO with any receipt (PARTIAL) cannot be cancelled.
+- Stage 3: GRN cap per PO line across all its rows: paid <= ordered - received, FOC <= expected FOC - received FOC (FOC not on the PO cannot be received against it). Over-receipt needs a new PO.
+- Stage 3: Each GRN row makes a paid batch and, if FOC > 0, a separate FOC batch at cost 0. A different cost or MRP always gives a new batch (batches are never merged). Expired stock and MRP 0 are refused.
+- Stage 3: Urgent receive (no PO) creates an `URGENT_AUTO` PO approved by the receiving user (`tm_grn`), audit `URGENT_PO_CREATED`, then posts a normal GRN.
+- Stage 3: Every GRN credits the supplier ledger with the paid cost (`GRN`); a credit-note settlement debits it (`RET_GP_CREDIT`). Supplier balance = credit - debit, cached on `suppliers` and checked against the ledger in tests.
+- Stage 3: Supplier return (RET-GP) is per GRN batch and capped at the batch's remaining EA; GRN-OPENING stock cannot be returned (no supplier). Claim value is the paid cost; FOC returns carry no value.
+- Stage 3: Claims are settled once by the Owner without a PIN (it records money owed to us, not stock out). Credit note: 0 < amount <= claim value. Replacement: link a GRN from the same supplier.
+- Stage 3: Write-off is Owner + PIN (audit `STOCK_WRITEOFF`), any batch, qty <= remaining, reason required.
+- Stage 3: A DRAP recall is recorded per medicine + batch number (Owner). Matching batches become RECALLED now, and later GRNs of that batch arrive RECALLED. Recall radar lists recalled batches with stock left.
+- Stage 3: Velocity Auto-PO: trigger when sellable stock <= min stock or cover < 7 days at the peak daily rate of the last 7/15/30 days. Order up to max(30 days of cover, 2 x min) minus stock, rounded up to whole boxes. One AUTO_DRAFT per default supplier; items with an open PO are skipped; items without a default supplier are listed. Expected cost = last paid batch cost.
+- Stage 3: Cost per EA is hidden from non-owners in GRN views, batch lists and supplier balances. Receivers still type the invoice cost when posting.
+- Stage 3: Controlled drugs write narcotics rows on GRN (`RECEIPT`), supplier return (`SUPPLIER_RETURN`) and write-off (`WRITEOFF`).

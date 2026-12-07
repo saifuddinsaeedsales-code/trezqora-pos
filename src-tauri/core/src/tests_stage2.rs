@@ -20,23 +20,23 @@ use crate::{vendor, CoreError};
 use rusqlite::params;
 
 const T0: &str = "2026-12-07 10:00:00";
-const OWNER_PIN: &str = "123456";
+pub(crate) const OWNER_PIN: &str = "123456";
 
-struct Fx {
-    _dir: tempfile::TempDir,
-    ctx: CoreContext,
-    clock: FixedClock,
-    owner: AuthUser,
-    cashier: AuthUser,
+pub(crate) struct Fx {
+    pub(crate) _dir: tempfile::TempDir,
+    pub(crate) ctx: CoreContext,
+    pub(crate) clock: FixedClock,
+    pub(crate) owner: AuthUser,
+    pub(crate) cashier: AuthUser,
 }
 
 impl Fx {
-    fn now(&self) -> String {
+    pub(crate) fn now(&self) -> String {
         self.clock.now_utc()
     }
 }
 
-fn fx() -> Fx {
+pub(crate) fn fx() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let paths = AppPaths {
@@ -102,7 +102,7 @@ fn fx() -> Fx {
     }
 }
 
-fn med(brand: &str, formula: &str, form: &str) -> MedicineInput {
+pub(crate) fn med(brand: &str, formula: &str, form: &str) -> MedicineInput {
     MedicineInput {
         brand_name: brand.into(),
         generic_formula: formula.into(),

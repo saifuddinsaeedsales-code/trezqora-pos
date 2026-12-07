@@ -7,12 +7,11 @@
 //! are first turned into their shortest decimal text, so `1.15` typed in Excel is parsed as "1.15".
 use crate::audit::{self, Env};
 use crate::auth;
-use crate::chain::{items_digest_for, items_digest_from_lines, next_link, row_hash, spec_for, FieldVal};
 use crate::drug::{self, clean_barcode, find_duplicate, MedicineInput};
 use crate::expiry::parse_expiry;
+use crate::grn::{write_doc, Doc, DocLine};
 use crate::ids::{next_doc_number, next_id};
 use crate::money::{self, parse_percent_to_bp, parse_pkr_to_paisa};
-use crate::stock::{append_movement, append_narcotics_receipt, MovementInput, NarcoticsReceipt};
 use crate::util::hex_encode;
 use crate::{CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -613,127 +612,38 @@ fn post_opening_grn(
     }
 
     let grn_number = next_doc_number(conn, env.counter_id, &env.counter_code, "GRN-OPENING")?;
-    let grn_id = next_id(conn, "grns", env.counter_id)?;
-    let first_item = next_id(conn, "grn_items", env.counter_id)?;
-    // grn_items columns in table order (the items digest hashes `SELECT *` order).
-    let mut digest_lines = Vec::with_capacity(lines.len());
-    let mut item_ids = Vec::with_capacity(lines.len());
-    for (i, ((mid, _, o), pid)) in lines.iter().zip(po_item_ids.iter()).enumerate() {
-        let item_id = first_item
-            .checked_add(i as i64)
-            .ok_or_else(|| CoreError::Invalid("id space exhausted".into()))?;
-        item_ids.push(item_id);
-        digest_lines.push(vec![
-            FieldVal::Int(item_id),
-            FieldVal::Int(grn_id),
-            FieldVal::Int(*pid),
-            FieldVal::Int(*mid),
-            FieldVal::text(&o.batch_number),
-            FieldVal::text(&o.expiry_date),
-            FieldVal::text(""),
-            FieldVal::Int(o.qty_ea),
-            FieldVal::Int(0),
-            FieldVal::Int(o.cost_per_ea_paisa),
-            FieldVal::Int(o.mrp_per_ea_paisa),
-        ]);
-    }
-    let items_digest = items_digest_from_lines(&digest_lines);
-
-    let link = next_link(conn, &env.chain_key, "grns", env.counter_id, &env.counter_code)?;
-    let fields = [
-        FieldVal::text(&grn_number),
-        FieldVal::Int(po_id),
-        FieldVal::Int(supplier_id),
-        FieldVal::text(""),
-        FieldVal::Int(total_cost),
-        FieldVal::Int(owner_id),
-        FieldVal::text(&items_digest),
-        FieldVal::text(now),
-    ];
-    let hash = row_hash(&env.chain_key, &link.prev_hash, "grns", env.counter_id, link.chain_seq, &fields)?;
-    conn.execute(
-        "INSERT INTO grns(id, grn_number, counter_id, po_id, supplier_id, supplier_invoice_no, total_cost_paisa, received_by, items_digest,
-            chain_seq, prev_hash, row_hash, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![
-            grn_id,
-            grn_number,
-            env.counter_id,
+    let doc_lines: Vec<DocLine> = lines
+        .iter()
+        .zip(po_item_ids.iter())
+        .map(|((mid, _, o), pid)| DocLine {
+            po_item_id: *pid,
+            medicine_id: *mid,
+            batch_number: o.batch_number.clone(),
+            expiry_date: o.expiry_date.clone(),
+            drap_serial: String::new(),
+            received_ea: o.qty_ea,
+            received_foc_ea: 0,
+            cost_per_ea_paisa: o.cost_per_ea_paisa,
+            mrp_per_ea_paisa: o.mrp_per_ea_paisa,
+        })
+        .collect();
+    let w = write_doc(
+        conn,
+        env,
+        &Doc {
+            grn_number: &grn_number,
             po_id,
             supplier_id,
-            total_cost,
-            owner_id,
-            items_digest,
-            link.chain_seq,
-            link.prev_hash,
-            hash,
-            now
-        ],
+            supplier_invoice_no: "",
+            received_by: owner_id,
+            movement_type: "OPENING_IN",
+            ref_type: "GRN-OPENING",
+        },
+        &doc_lines,
+        now,
     )?;
-
-    for (((mid, row, o), pid), item_id) in lines.iter().zip(po_item_ids.iter()).zip(item_ids.iter()) {
-        conn.execute(
-            "INSERT INTO grn_items(id, grn_id, po_item_id, medicine_id, batch_number, expiry_date, drap_serial, received_ea, received_foc_ea,
-                cost_per_ea_paisa, mrp_per_ea_paisa)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7, 0, ?8, ?9)",
-            params![item_id, grn_id, pid, mid, o.batch_number, o.expiry_date, o.qty_ea, o.cost_per_ea_paisa, o.mrp_per_ea_paisa],
-        )?;
-        let batch_id = next_id(conn, "stock_batches", env.counter_id)?;
-        // The cache starts at 0; the OPENING_IN movement below is what puts the stock in.
-        conn.execute(
-            "INSERT INTO stock_batches(id, medicine_id, grn_id, grn_item_id, po_item_id, batch_number, expiry_date, is_foc,
-                cost_per_ea_paisa, mrp_per_ea_paisa, initial_ea, remaining_ea, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, 0, ?11)",
-            params![
-                batch_id,
-                mid,
-                grn_id,
-                item_id,
-                pid,
-                o.batch_number,
-                o.expiry_date,
-                o.cost_per_ea_paisa,
-                o.mrp_per_ea_paisa,
-                o.qty_ea,
-                now
-            ],
-        )?;
-        append_movement(
-            conn,
-            env,
-            &MovementInput {
-                batch_id,
-                medicine_id: *mid,
-                movement_type: "OPENING_IN",
-                qty_ea: o.qty_ea,
-                ref_type: "GRN-OPENING",
-                ref_number: &grn_number,
-                user_id: owner_id,
-            },
-            now,
-        )?;
-        if row.medicine.is_controlled_drug {
-            append_narcotics_receipt(
-                conn,
-                env,
-                &NarcoticsReceipt {
-                    medicine_id: *mid,
-                    batch_id,
-                    qty_in_ea: o.qty_ea,
-                    ref_number: &grn_number,
-                    user_id: owner_id,
-                },
-                now,
-            )?;
-        }
-    }
-
-    // Defence in depth: the stored lines must hash to the digest written in the chained header.
-    let spec = spec_for("grns")?;
-    if let Some(items) = &spec.items {
-        if items_digest_for(conn, items, grn_id)? != items_digest {
-            return Err(CoreError::Invalid("GRN line digest mismatch; import rolled back".into()));
-        }
+    if w.total_cost_paisa != total_cost {
+        return Err(CoreError::Invalid("opening cost mismatch; import rolled back".into()));
     }
     Ok((grn_number, po_number))
 }

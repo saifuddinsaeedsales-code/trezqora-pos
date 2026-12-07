@@ -81,27 +81,51 @@ pub struct NarcoticsReceipt<'a> {
 
 /// Appends a chained narcotics `RECEIPT` row (controlled drug received into stock).
 pub fn append_narcotics_receipt(conn: &Connection, env: &Env, n: &NarcoticsReceipt<'_>, now: &str) -> Result<i64> {
-    let NarcoticsReceipt {
-        medicine_id,
-        batch_id,
-        qty_in_ea,
-        ref_number,
-        user_id,
-    } = *n;
+    append_narcotics(
+        conn,
+        env,
+        &NarcoticsEntry {
+            entry_type: "RECEIPT",
+            medicine_id: n.medicine_id,
+            batch_id: n.batch_id,
+            qty_in_ea: n.qty_in_ea,
+            qty_out_ea: 0,
+            ref_number: n.ref_number,
+            user_id: n.user_id,
+        },
+        now,
+    )
+}
+
+/// Non-sale narcotics row (RECEIPT, SUPPLIER_RETURN, WRITEOFF, ADJUSTMENT); patient fields stay empty.
+pub struct NarcoticsEntry<'a> {
+    pub entry_type: &'a str,
+    pub medicine_id: i64,
+    pub batch_id: i64,
+    pub qty_in_ea: i64,
+    pub qty_out_ea: i64,
+    pub ref_number: &'a str,
+    pub user_id: i64,
+}
+
+pub fn append_narcotics(conn: &Connection, env: &Env, n: &NarcoticsEntry<'_>, now: &str) -> Result<i64> {
+    if n.entry_type == "SALE" {
+        return Err(CoreError::Invalid("sale rows need patient details".into()));
+    }
     let table = "narcotics_register";
     let link = next_link(conn, &env.chain_key, table, env.counter_id, &env.counter_code)?;
     let fields = [
-        FieldVal::text("RECEIPT"),
-        FieldVal::Int(medicine_id),
-        FieldVal::Int(batch_id),
-        FieldVal::Int(qty_in_ea),
-        FieldVal::Int(0),
-        FieldVal::text(ref_number),
+        FieldVal::text(n.entry_type),
+        FieldVal::Int(n.medicine_id),
+        FieldVal::Int(n.batch_id),
+        FieldVal::Int(n.qty_in_ea),
+        FieldVal::Int(n.qty_out_ea),
+        FieldVal::text(n.ref_number),
         FieldVal::text(""),
         FieldVal::text(""),
         FieldVal::text(""),
         FieldVal::text(""),
-        FieldVal::Int(user_id),
+        FieldVal::Int(n.user_id),
         FieldVal::text(now),
     ];
     let hash = row_hash(&env.chain_key, &link.prev_hash, table, env.counter_id, link.chain_seq, &fields)?;
@@ -109,20 +133,31 @@ pub fn append_narcotics_receipt(conn: &Connection, env: &Env, n: &NarcoticsRecei
     conn.execute(
         "INSERT INTO narcotics_register(id, counter_id, chain_seq, entry_type, medicine_id, batch_id, qty_in_ea, qty_out_ea, ref_number,
             created_by, prev_hash, row_hash, created_at)
-         VALUES (?1, ?2, ?3, 'RECEIPT', ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             id,
             env.counter_id,
             link.chain_seq,
-            medicine_id,
-            batch_id,
-            qty_in_ea,
-            ref_number,
-            user_id,
+            n.entry_type,
+            n.medicine_id,
+            n.batch_id,
+            n.qty_in_ea,
+            n.qty_out_ea,
+            n.ref_number,
+            n.user_id,
             link.prev_hash,
             hash,
             now
         ],
     )?;
     Ok(id)
+}
+
+/// Whether a medicine is a controlled drug (narcotics register rows are required).
+pub fn is_controlled(conn: &Connection, medicine_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT is_controlled_drug FROM medicines WHERE id = ?1",
+        params![medicine_id],
+        |r| r.get::<_, i64>(0),
+    )? == 1)
 }

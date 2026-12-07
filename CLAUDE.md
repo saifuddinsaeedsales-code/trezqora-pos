@@ -22,4 +22,4 @@ Read the relevant blueprint section before building a stage; do not copy the who
 Ctrl+S post and print, Enter next field, F2 hold, F3 recall, F8 cancel line, Ctrl+L lock, Esc back to TX01.
 
 ## Status
-Stage 1 (foundation, licensing, security core) and Stage 2 (TD01 Drug Master, kits, salt pairs, discount matrix, importer, GRN-OPENING) built. Next: STAGE 3 after the Owner says "NEXT STAGE".
+Stage 1 (foundation, licensing, security core), Stage 2 (TD01 Drug Master, kits, salt pairs, discount matrix, importer, GRN-OPENING) and Stage 3 (TP01 purchasing, TM01 GRN/returns/claims/write-off/recall) built. Next: STAGE 4 after the Owner says "NEXT STAGE".

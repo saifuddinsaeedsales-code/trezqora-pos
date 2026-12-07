@@ -1,6 +1,7 @@
 //! TREZQORA desktop shell. Thin by design: every rule lives in `trezqora-core` (unit-tested without a UI).
 //! Every command re-checks the session on the Rust side; the UI is never trusted.
 mod commands;
+mod os;
 mod state;
 
 use state::AppState;
@@ -47,6 +48,27 @@ pub fn run() {
             commands::td_import_template,
             commands::td_import_preview,
             commands::td_import_commit,
+            commands::sup_list,
+            commands::sup_create,
+            commands::sup_update,
+            commands::po_list,
+            commands::po_create,
+            commands::po_update,
+            commands::po_approve,
+            commands::po_cancel,
+            commands::po_auto_generate,
+            commands::po_share,
+            commands::po_pending_shares,
+            commands::grn_post,
+            commands::grn_post_urgent,
+            commands::grn_get,
+            commands::ret_post,
+            commands::claims_list,
+            commands::claim_settle,
+            commands::stock_batches,
+            commands::stock_write_off,
+            commands::recall_record,
+            commands::recall_radar,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TREZQORA");
