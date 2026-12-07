@@ -1,0 +1,14 @@
+# DECISIONS (one line each; newest last)
+- v5.2: Renamed tables `shift_closings`->`shifts`, `lan_counters`->`counters`, `audit_blackbox`->`audit_log` (no code existed yet, so cost was zero).
+- v5.2: `synchronous = FULL` instead of NORMAL: a printed receipt must never refer to a sale lost in a power cut; re-measure the 300 ms budget in Stage 4.
+- v5.2 (Owner confirmed): MRP is tax-inclusive (`tax_inclusive = 1`); `tax_paisa` is tax added on top, `tax_included_paisa` is informational.
+- v5.2 (Owner confirmed): MRP is tax-inclusive. Batch order is FEFO first; paid before FOC only when expiry is equal, then lowest id.
+- v5.2: LAN pairing uses SPAKE2 (`spake2` crate) instead of deriving a key from the 6-digit code. New crates: `spake2`, `zeroize`, `windows` (raw spooler printing). `escpos` is used only to build ESC/POS bytes.
+- v5.2: Receipt QR is a compact HMAC-signed reference (about 120 bytes), not a full invoice payload; details print as text.
+- v5.2: DB master key is random and double-wrapped (hardware key + Owner recovery code) so backups restore on a new PC.
+- v5.2: Clock-guard and trial anchors are also kept outside the DB (ProgramData file + registry mirror).
+- v5.2: Machine ID matches on 2 of 3 usable components; blank/placeholder values are ignored.
+- v5.2: WhatsApp PO sharing is a pre-addressed chat link plus PDF reveal; no automatic attachment (needs Business API).
+- v5.2: Rust toolchain pinned to 1.88.0 in `rust-toolchain.toml`; bump deliberately.
+- v5.2: CI actions still use version tags (`@v4`, `@v2`, `@v0`). Commit SHAs could not be looked up from this environment; pin them to SHAs before first release (open item).
+- v5.2: FBR Tier-1, DRAP track-and-trace, code-signing certificate and salt-interaction data are research/approval items (Blueprint section 10), not assumed solved.

@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned on purpose: `clippy -D warnings` must not break on an unplanned compiler release.
+# Bump deliberately and record it in DECISIONS.md.
+channel = "1.88.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
