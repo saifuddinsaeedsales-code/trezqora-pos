@@ -85,6 +85,23 @@ pub fn run() {
             commands::cust_set_limit,
             commands::cret_lookup,
             commands::cret_post,
+            commands::shift_close,
+            commands::shift_report,
+            commands::shift_list,
+            commands::fin_post_voucher,
+            commands::fin_vouchers,
+            commands::fin_statement,
+            commands::ti_stock,
+            commands::ti_expiry,
+            commands::ti_blocked,
+            commands::ti_dead_stock,
+            commands::ti_discrepancies,
+            commands::ti_count_list,
+            commands::ti_count_start,
+            commands::ti_count_get,
+            commands::ti_count_record,
+            commands::ti_count_approve,
+            commands::ti_count_refresh,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TREZQORA");

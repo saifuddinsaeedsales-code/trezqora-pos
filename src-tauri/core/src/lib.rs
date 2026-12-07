@@ -18,10 +18,12 @@ pub mod dose;
 pub mod drug;
 pub mod error;
 pub mod expiry;
+pub mod finance;
 pub mod grn;
 pub mod ids;
 pub mod importer;
 pub mod index;
+pub mod inventory;
 pub mod keyring;
 pub mod kits;
 pub mod ledger;
@@ -46,11 +48,15 @@ pub mod td;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_e2e;
+#[cfg(test)]
 mod tests_stage2;
 #[cfg(test)]
 mod tests_stage3;
 #[cfg(test)]
 mod tests_stage4;
+#[cfg(test)]
+mod tests_stage5;
 pub mod units;
 pub mod util;
 #[cfg(any(test, feature = "vendor"))]

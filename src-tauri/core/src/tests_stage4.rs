@@ -24,11 +24,11 @@ use crate::tests_stage2::{fx, med, Fx, OWNER_PIN};
 use crate::{CoreError, Result};
 use rusqlite::params;
 
-fn q(f: &Fx, sql: &str) -> i64 {
+pub(crate) fn q(f: &Fx, sql: &str) -> i64 {
     f.ctx.conn.query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
-fn staff(f: &Fx, name: &str, perms: &str) -> AuthUser {
+pub(crate) fn staff(f: &Fx, name: &str, perms: &str) -> AuthUser {
     auth::create_user(&f.ctx.conn, 1, name, name, Role::Cashier, "5678", &f.now()).unwrap();
     f.ctx
         .conn
@@ -37,7 +37,7 @@ fn staff(f: &Fx, name: &str, perms: &str) -> AuthUser {
     auth::login(&f.ctx.conn, &f.ctx.env, name, "5678", &f.now()).unwrap()
 }
 
-fn medicine(f: &Fx, brand: &str, form: &str, tax_bp: i64, controlled: bool) -> i64 {
+pub(crate) fn medicine(f: &Fx, brand: &str, form: &str, tax_bp: i64, controlled: bool) -> i64 {
     let mut m = med(brand, &format!("{brand} salt"), form);
     m.tax_bp = tax_bp;
     m.is_controlled_drug = controlled;
@@ -45,7 +45,7 @@ fn medicine(f: &Fx, brand: &str, form: &str, tax_bp: i64, controlled: bool) -> i
 }
 
 /// Receives stock for one medicine: (batch, expiry MM/YY, paid, foc, cost, mrp) per row, one GRN.
-fn stock(f: &Fx, mid: i64, rows: &[(&str, &str, i64, i64, i64, i64)]) -> Vec<i64> {
+pub(crate) fn stock(f: &Fx, mid: i64, rows: &[(&str, &str, i64, i64, i64, i64)]) -> Vec<i64> {
     let sup = match f
         .ctx
         .conn
@@ -113,11 +113,11 @@ fn stock(f: &Fx, mid: i64, rows: &[(&str, &str, i64, i64, i64, i64)]) -> Vec<i64
     .batch_ids
 }
 
-fn open(f: &Fx, u: &AuthUser) {
+pub(crate) fn open(f: &Fx, u: &AuthUser) {
     shift::open(&f.ctx, u, 50_000, &f.now()).unwrap();
 }
 
-fn line(mid: i64, qty: i64) -> SaleLineInput {
+pub(crate) fn line(mid: i64, qty: i64) -> SaleLineInput {
     SaleLineInput {
         medicine_id: mid,
         qty_ea: qty,
@@ -127,14 +127,14 @@ fn line(mid: i64, qty: i64) -> SaleLineInput {
     }
 }
 
-fn cash(amount: i64) -> Vec<PaymentInput> {
+pub(crate) fn cash(amount: i64) -> Vec<PaymentInput> {
     vec![PaymentInput {
         channel: "CASH".into(),
         amount_paisa: amount,
     }]
 }
 
-fn sale(lines: Vec<SaleLineInput>) -> SaleInput {
+pub(crate) fn sale(lines: Vec<SaleLineInput>) -> SaleInput {
     SaleInput {
         lines,
         ..Default::default()
@@ -142,7 +142,7 @@ fn sale(lines: Vec<SaleLineInput>) -> SaleInput {
 }
 
 /// Quotes, then pays the exact total in cash.
-fn sell(f: &Fx, u: &AuthUser, mut input: SaleInput) -> Result<pos::SaleResult> {
+pub(crate) fn sell(f: &Fx, u: &AuthUser, mut input: SaleInput) -> Result<pos::SaleResult> {
     let total = pos::quote(&f.ctx, u, &input, &f.now())?.grand_total_paisa;
     if input.payments.is_empty() && total > 0 {
         input.payments = cash(total);
@@ -160,7 +160,7 @@ fn rows_of(f: &Fx, inv: i64) -> Vec<(i64, i64, i64)> {
     r.map(|x| x.unwrap()).collect()
 }
 
-fn healthy(f: &Fx) {
+pub(crate) fn healthy(f: &Fx) {
     assert_eq!(
         q(f, "SELECT count(*) FROM v_stock_discrepancies"),
         0,

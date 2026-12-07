@@ -6,8 +6,10 @@ import Td01 from "./Td01";
 import Tp01 from "./Tp01";
 import Tm01 from "./Tm01";
 import Ts01 from "./Ts01";
+import Ti01 from "./Ti01";
+import Tf01 from "./Tf01";
 
-const MODULES = ["TX01", "TS01", "TD01", "TP01", "TM01", "Reports", "Owner"] as const;
+const MODULES = ["TX01", "TS01", "TD01", "TP01", "TM01", "TI01", "TF01", "Reports", "Owner"] as const;
 
 export default function Shell() {
   const { status, screen, go, logout } = useApp();
@@ -43,9 +45,9 @@ export default function Shell() {
       </header>
       {banner && <div className="bg-amber-200 px-4 py-1 text-sm">{banner}</div>}
       <main className="flex-1 overflow-auto p-4">
-        {screen === "TX01" ? <Tx01 /> : screen === "TD01" ? <Td01 /> : screen === "TP01" ? <Tp01 /> : screen === "TM01" ? <Tm01 /> : screen === "TS01" ? <Ts01 /> : screen === "Owner" && isOwner ? <Owner /> : <p>{screen} — coming in a later stage.</p>}
+        {screen === "TX01" ? <Tx01 /> : screen === "TD01" ? <Td01 /> : screen === "TP01" ? <Tp01 /> : screen === "TM01" ? <Tm01 /> : screen === "TS01" ? <Ts01 /> : screen === "TI01" ? <Ti01 /> : screen === "TF01" ? <Tf01 /> : screen === "Owner" && isOwner ? <Owner /> : <p>{screen} — coming in a later stage.</p>}
       </main>
-      <footer className="px-4 py-1 text-xs text-slate-500">Esc = TX01 · Ctrl+L = Lock · TS01: Ctrl+S post &amp; print, F2 hold, F3 recall, F8 remove line</footer>
+      <footer className="px-4 py-1 text-xs text-slate-500">Esc = TX01 · Ctrl+L = Lock · TS01: Ctrl+S post &amp; print, F2 hold, F3 recall, F8 remove line · TF01: Ctrl+S close shift</footer>
     </div>
   );
 }

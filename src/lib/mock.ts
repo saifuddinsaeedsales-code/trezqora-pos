@@ -89,6 +89,24 @@ const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
   pos_line_cancel: () => undefined,
   cust_search: () => [{ id: 1, customerCode: "CUST-0001", name: "DEMO Customer (fake)", phone: "920000000001", cnic: "", creditLimitPaisa: 0, currentBalancePaisa: 0, isActive: true }],
   cret_lookup: () => { throw "Browser preview: no invoices are stored"; },
+  // TI01 / TF01 (fake figures only)
+  ti_stock: () => MEDS.map((m, i) => ({
+    medicineId: m.id, productCode: m.code, label: `${m.brand} ${m.strength}`, packLabel: m.pack, storageTemp: m.temp, coldChain: m.temp === "FRIDGE_2_8C",
+    rackLocation: "DEMO-A1", regularEa: 40 + i * 10, focEa: i === 0 ? 10 : 0, totalEa: 50 + i * 10 - (i === 0 ? 0 : 10), boxes: 0, strips: 4 + i, looseEa: 0,
+    blockedEa: 0, minStockEa: 20, lowStock: false, costValuePaisa: 10_000 * (i + 1),
+  })),
+  ti_expiry: () => [{ batchId: 1, medicineId: 1, label: "DEMO Panadol 500mg", batchNumber: "DEMO-B1", expiryDate: "2099-01-31", daysLeft: 25, isFoc: false, batchStatus: "ACTIVE", remainingEa: 30, coldChain: false, costValuePaisa: 3_000 }],
+  ti_blocked: () => [],
+  ti_dead_stock: () => [{ medicineId: 4, label: "DEMO Insulin 100IU", totalEa: 5, lastSaleAt: null, costValuePaisa: 500_000 }],
+  ti_discrepancies: () => [],
+  ti_count_list: () => [],
+  shift_list: () => [],
+  fin_vouchers: () => [],
+  fin_statement: (a) => ({
+    partyType: a.partyType, partyId: a.partyId, partyName: "DEMO Customer (fake)", closingBalancePaisa: 0, cachedBalancePaisa: 0,
+    rows: [{ id: 1, refType: "INVOICE", refNumber: "INV-DEMO-000001", debitPaisa: 50_000, creditPaisa: 0, runningBalancePaisa: 50_000, createdAt: nowText() },
+      { id: 2, refType: "CRV", refNumber: "CRV-DEMO-000001", debitPaisa: 0, creditPaisa: 50_000, runningBalancePaisa: 0, createdAt: nowText() }],
+  }),
 };
 
 export async function mockInvoke(cmd: string, args: Record<string, unknown>): Promise<unknown> {

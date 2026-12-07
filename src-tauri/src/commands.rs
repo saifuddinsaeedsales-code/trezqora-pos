@@ -10,8 +10,12 @@ use trezqora_core::custret::{self, CustomerReturnInput, CustomerReturnResult, In
 use trezqora_core::discount::{DiscountInput, DiscountRule};
 use trezqora_core::dose::DoseResult;
 use trezqora_core::drug::{Medicine, MedicineHit, MedicineInput};
+use trezqora_core::finance::{self, Statement, Voucher, VoucherInput};
 use trezqora_core::grn::{self, GrnInput, GrnResult, GrnView, UrgentInput};
 use trezqora_core::importer::{ImportResult, Preview};
+use trezqora_core::inventory::{
+    self, ApproveResult, BatchRow, CountEntry, CountSummary, CycleCount, DeadStockRow, Discrepancy, StockFilter, StockRow,
+};
 use trezqora_core::kits::{Kit, KitInput, SaltPair};
 use trezqora_core::license;
 use trezqora_core::machine::SystemProbe;
@@ -23,7 +27,7 @@ use trezqora_core::recovery::Purpose;
 use trezqora_core::returns::{
     self, Claim, RecallInput, RecalledBatch, ReturnLineInput, ReturnResult, SettlementInput, StockBatch, WriteOffInput, WriteOffResult,
 };
-use trezqora_core::shift::{self, Shift};
+use trezqora_core::shift::{self, CloseInput, CloseResult, Shift, ShiftReport, ShiftSummary};
 use trezqora_core::suppliers::{self, Supplier, SupplierInput};
 use trezqora_core::td;
 use trezqora_core::units::PackQty;
@@ -835,4 +839,153 @@ pub async fn cret_post(state: State<'_, AppState>, input: CustomerReturnInput) -
     let g = lock(&state)?;
     let (ctx, u) = td_ctx(&g)?;
     custret::post(ctx, &u, &input, &now_of(&g)).map_err(err)
+}
+
+// ------------------------------------------------------------------ Stage 5: TF01 finance
+
+/// `Ctrl+S` on the blind closing: lock the shift (chained), then print the closing slip and take the shift-close
+/// backup. Neither the slip nor the backup can undo the close; their failures are reported as events.
+#[tauri::command]
+pub async fn shift_close(app: AppHandle, state: State<'_, AppState>, input: CloseInput) -> Cmd<CloseResult> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    let r = shift::close(ctx, &u, &input, &now_of(&g)).map_err(err)?;
+    match shift::closing_slip(&ctx.conn, &r).and_then(|slip| Ok((slip, print::setup(&ctx.conn)?))) {
+        Ok((slip, setup)) => print_in_background(app.clone(), setup, slip.invoice_number.clone(), receipt::escpos(&slip)),
+        Err(e) => {
+            let _ = app.emit(
+                "print_failed",
+                serde_json::json!({ "invoiceNumber": format!("SHIFT-{}", r.shift_id), "error": e.to_string() }),
+            );
+        }
+    }
+    match ctx.run_backup(&g.clock) {
+        Ok(out) if out.iter().all(|o| o.ok) => {}
+        Ok(out) => {
+            let errors: Vec<String> = out
+                .into_iter()
+                .filter(|o| !o.ok)
+                .map(|o| format!("{}: {}", o.layer, o.error))
+                .collect();
+            let _ = app.emit("backup_failed", serde_json::json!({ "error": errors.join("; ") }));
+        }
+        Err(e) => {
+            let _ = app.emit("backup_failed", serde_json::json!({ "error": e.to_string() }));
+        }
+    }
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn shift_report(state: State<'_, AppState>, shift_id: i64) -> Cmd<ShiftReport> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    shift::report(ctx, &u, shift_id).map_err(err)
+}
+
+#[tauri::command]
+pub async fn shift_list(state: State<'_, AppState>, limit: Option<i64>) -> Cmd<Vec<ShiftSummary>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    shift::list(ctx, &u, limit.unwrap_or(50)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn fin_post_voucher(state: State<'_, AppState>, input: VoucherInput) -> Cmd<Voucher> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    finance::post_voucher(ctx, &u, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn fin_vouchers(state: State<'_, AppState>, limit: Option<i64>) -> Cmd<Vec<Voucher>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    finance::list_vouchers(ctx, &u, limit.unwrap_or(100)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn fin_statement(state: State<'_, AppState>, party_type: String, party_id: i64) -> Cmd<Statement> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    finance::party_statement(ctx, &u, &party_type, party_id).map_err(err)
+}
+
+// ------------------------------------------------------------------ Stage 5: TI01 inventory
+
+#[tauri::command]
+pub async fn ti_stock(state: State<'_, AppState>, filter: StockFilter) -> Cmd<Vec<StockRow>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    inventory::stock_radar(ctx, &u, &filter, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn ti_expiry(state: State<'_, AppState>, within_days: i64) -> Cmd<Vec<BatchRow>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    inventory::expiry_radar(ctx, &u, within_days, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn ti_blocked(state: State<'_, AppState>) -> Cmd<Vec<BatchRow>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    inventory::blocked_batches(ctx, &u, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn ti_dead_stock(state: State<'_, AppState>, days: i64) -> Cmd<Vec<DeadStockRow>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    inventory::dead_stock(ctx, &u, days, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn ti_discrepancies(state: State<'_, AppState>) -> Cmd<Vec<Discrepancy>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    inventory::discrepancies(ctx, &u).map_err(err)
+}
+
+#[tauri::command]
+pub async fn ti_count_list(state: State<'_, AppState>) -> Cmd<Vec<CountSummary>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    inventory::list_counts(ctx, &u).map_err(err)
+}
+
+#[tauri::command]
+pub async fn ti_count_start(state: State<'_, AppState>, medicine_ids: Vec<i64>) -> Cmd<CycleCount> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    inventory::start_count(ctx, &u, &medicine_ids, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn ti_count_get(state: State<'_, AppState>, id: i64) -> Cmd<CycleCount> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    inventory::get_count(ctx, &u, id).map_err(err)
+}
+
+#[tauri::command]
+pub async fn ti_count_record(state: State<'_, AppState>, id: i64, entries: Vec<CountEntry>) -> Cmd<CycleCount> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    inventory::record_counts(ctx, &u, id, &entries, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn ti_count_approve(state: State<'_, AppState>, id: i64, owner_pin: String) -> Cmd<ApproveResult> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    inventory::approve_count(ctx, &u, &owner_pin, id, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn ti_count_refresh(state: State<'_, AppState>, id: i64) -> Cmd<CycleCount> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    inventory::refresh_count(ctx, &u, id, &now_of(&g)).map_err(err)
 }
