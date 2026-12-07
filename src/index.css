@@ -1,0 +1,11 @@
+@import "tailwindcss";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/700.css";
+
+@theme {
+  --font-sans: "JetBrains Mono", ui-monospace, monospace;
+  --color-ink: #0b1f3a;
+  --color-paper: #f7f9fc;
+}
+html, body, #root { height: 100%; }
+body { font-family: var(--font-sans); background: var(--color-paper); color: var(--color-ink); }

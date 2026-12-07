@@ -1,0 +1,359 @@
+use crate::state::{ensure_boot, AppState, Boot, Inner};
+use serde::Serialize;
+use tauri::State;
+use trezqora_core::app::{self, SetupInput};
+use trezqora_core::auth::{self, AuthUser, Permissions};
+use trezqora_core::chain;
+use trezqora_core::license;
+use trezqora_core::machine::SystemProbe;
+use trezqora_core::recovery::Purpose;
+use trezqora_core::util::Clock;
+use trezqora_core::CoreError;
+
+type Cmd<T> = Result<T, String>;
+
+fn lock<'a>(s: &'a State<'_, AppState>) -> Cmd<std::sync::MutexGuard<'a, Inner>> {
+    s.0.lock().map_err(|_| "internal error: state is unavailable".to_string())
+}
+
+fn err(e: CoreError) -> String {
+    e.to_string()
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct UserDto {
+    id: i64,
+    username: String,
+    full_name: String,
+    role: String,
+    permissions: Permissions,
+}
+
+fn user_dto(u: &AuthUser) -> UserDto {
+    UserDto {
+        id: u.id,
+        username: u.username.clone(),
+        full_name: u.full_name.clone(),
+        role: u.role.as_str().to_string(),
+        permissions: u.permissions.clone(),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusDto {
+    /// NOT_SETUP | READY | HARDWARE_MISMATCH | FAILED
+    boot: String,
+    error: Option<String>,
+    machine_id: Option<String>,
+    vendor_key_configured: bool,
+    plan: Option<String>,
+    license_state: Option<String>,
+    license_days_left: Option<i64>,
+    clock_state: Option<String>,
+    posting_allowed: bool,
+    user: Option<UserDto>,
+    locked: bool,
+}
+
+fn status_of(g: &Inner) -> StatusDto {
+    let (boot, error) = match &g.boot {
+        Boot::NotBooted | Boot::NotSetup => ("NOT_SETUP".to_string(), None),
+        Boot::Ready => ("READY".to_string(), None),
+        Boot::HardwareMismatch => ("HARDWARE_MISMATCH".to_string(), None),
+        Boot::Failed(m) => ("FAILED".to_string(), Some(m.clone())),
+    };
+    let st = g.ctx.as_ref().map(|c| c.status());
+    StatusDto {
+        boot,
+        error,
+        machine_id: g.machine.as_ref().map(|m| m.to_string()),
+        vendor_key_configured: license::vendor_public_key().is_ok(),
+        plan: st.as_ref().map(|s| s.plan.clone()),
+        license_state: st.as_ref().map(|s| s.license_state.clone()),
+        license_days_left: st.as_ref().map(|s| s.license_days_left),
+        clock_state: st.as_ref().map(|s| s.clock_state.clone()),
+        posting_allowed: st.as_ref().is_some_and(|s| s.posting_allowed),
+        user: g.session.user().map(user_dto),
+        locked: g.session.is_locked(),
+    }
+}
+
+#[tauri::command]
+pub async fn app_status(state: State<'_, AppState>) -> Cmd<StatusDto> {
+    let mut g = lock(&state)?;
+    ensure_boot(&mut g);
+    Ok(status_of(&g))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WizardResultDto {
+    recovery_code: String,
+    machine_id: String,
+}
+
+#[tauri::command]
+pub async fn run_wizard(state: State<'_, AppState>, input: SetupInput) -> Cmd<WizardResultDto> {
+    let mut g = lock(&state)?;
+    ensure_boot(&mut g);
+    if g.boot != Boot::NotSetup {
+        return Err("this computer is already set up".into());
+    }
+    let pk = license::vendor_public_key().map_err(|e| e.to_string())?;
+    let (ctx, res) = app::first_time_setup(&g.paths, &input, &SystemProbe, &pk, &g.clock).map_err(err)?;
+    g.ctx = Some(ctx);
+    g.boot = Boot::Ready;
+    Ok(WizardResultDto {
+        recovery_code: res.recovery_code,
+        machine_id: res.machine_id,
+    })
+}
+
+#[tauri::command]
+pub async fn login(state: State<'_, AppState>, username: String, pin: String) -> Cmd<UserDto> {
+    let mut g = lock(&state)?;
+    ensure_boot(&mut g);
+    let Inner { ctx, session, clock, .. } = &mut *g;
+    let ctx = ctx.as_ref().ok_or("the system is not ready")?;
+    let user = auth::login(&ctx.conn, &ctx.env, &username, &pin, &clock.now_utc()).map_err(err)?;
+    let dto = user_dto(&user);
+    session.login(user);
+    Ok(dto)
+}
+
+#[tauri::command]
+pub async fn logout(state: State<'_, AppState>) -> Cmd<()> {
+    lock(&state)?.session.logout();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn lock_session(state: State<'_, AppState>) -> Cmd<()> {
+    lock(&state)?.session.lock();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn unlock_session(state: State<'_, AppState>, pin: String) -> Cmd<()> {
+    let mut g = lock(&state)?;
+    let Inner { ctx, session, clock, .. } = &mut *g;
+    let ctx = ctx.as_ref().ok_or("the system is not ready")?;
+    session.unlock(&ctx.conn, &ctx.env, &pin, &clock.now_utc()).map_err(err)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupHealthDto {
+    layer: String,
+    status: String,
+    at: String,
+    path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditRowDto {
+    event_type: String,
+    at: String,
+    reference_code: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerRadarDto {
+    backups: Vec<BackupHealthDto>,
+    recent_events: Vec<AuditRowDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tx01Dto {
+    held_bills: i64,
+    expiry_alerts: i64,
+    /// Present for the Owner only (Cashier Blind View hides everything else).
+    owner: Option<OwnerRadarDto>,
+}
+
+#[tauri::command]
+pub async fn tx01_summary(state: State<'_, AppState>) -> Cmd<Tx01Dto> {
+    let g = lock(&state)?;
+    let user = g.session.require_user().map_err(err)?;
+    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+    let c = &ctx.conn;
+    let q = |sql: &str| -> Cmd<i64> { c.query_row(sql, [], |r| r.get(0)).map_err(|e| e.to_string()) };
+    let held = q("SELECT count(*) FROM held_bills")?;
+    let today = trezqora_core::util::date_part(&g.clock.now_utc()).to_string();
+    let expiring: i64 = c
+        .query_row(
+            "SELECT count(*) FROM stock_batches WHERE remaining_ea > 0 AND batch_status = 'ACTIVE' AND expiry_date <= date(?1, '+30 days')",
+            [&today],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let owner = if user.is_owner() {
+        let mut st = c
+            .prepare("SELECT layer, status, created_at, destination_path FROM backup_logs ORDER BY id DESC LIMIT 6")
+            .map_err(|e| e.to_string())?;
+        let backups = st
+            .query_map([], |r| {
+                Ok(BackupHealthDto {
+                    layer: r.get(0)?,
+                    status: r.get(1)?,
+                    at: r.get(2)?,
+                    path: r.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let mut st = c
+            .prepare("SELECT event_type, created_at, reference_code FROM audit_log ORDER BY id DESC LIMIT 8")
+            .map_err(|e| e.to_string())?;
+        let recent_events = st
+            .query_map([], |r| {
+                Ok(AuditRowDto {
+                    event_type: r.get(0)?,
+                    at: r.get(1)?,
+                    reference_code: r.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Some(OwnerRadarDto { backups, recent_events })
+    } else {
+        None
+    };
+    Ok(Tx01Dto {
+        held_bills: held,
+        expiry_alerts: expiring,
+        owner,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainHealthDto {
+    ok: bool,
+    chains_checked: usize,
+    rows_checked: i64,
+    issues: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn chain_health(state: State<'_, AppState>) -> Cmd<ChainHealthDto> {
+    let g = lock(&state)?;
+    g.session.require_owner().map_err(err)?;
+    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+    let reports = chain::verify_all(&ctx.conn, &ctx.env.chain_key).map_err(err)?;
+    let issues = reports
+        .iter()
+        .filter(|r| !r.ok())
+        .map(|r| format!("{} ({}): {:?}", r.table, r.counter_code, r.issues))
+        .collect::<Vec<_>>();
+    Ok(ChainHealthDto {
+        ok: issues.is_empty(),
+        chains_checked: reports.len(),
+        rows_checked: reports.iter().map(|r| r.rows).sum(),
+        issues,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupOutcomeDto {
+    layer: String,
+    ok: bool,
+    path: String,
+    error: String,
+}
+
+#[tauri::command]
+pub async fn run_backup_now(state: State<'_, AppState>) -> Cmd<Vec<BackupOutcomeDto>> {
+    let g = lock(&state)?;
+    g.session.require_owner().map_err(err)?;
+    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+    let out = ctx.run_backup(&g.clock).map_err(err)?;
+    Ok(out
+        .into_iter()
+        .map(|o| BackupOutcomeDto {
+            layer: o.layer.to_string(),
+            ok: o.ok,
+            path: o.path,
+            error: o.error,
+        })
+        .collect())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChallengeDto {
+    machine_id: String,
+    nonce: String,
+}
+
+fn purpose(s: &str) -> Cmd<Purpose> {
+    match s {
+        "OWNER_PIN_RESET" => Ok(Purpose::OwnerPinReset),
+        "CLOCK_UNLOCK" => Ok(Purpose::ClockUnlock),
+        _ => Err("unknown recovery purpose".into()),
+    }
+}
+
+/// Available without login on purpose: the locked-out Owner needs it to get a vendor token.
+#[tauri::command]
+pub async fn recovery_challenge(state: State<'_, AppState>, purpose_name: String) -> Cmd<ChallengeDto> {
+    let g = lock(&state)?;
+    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+    let nonce = ctx.challenge(purpose(&purpose_name)?, &g.clock).map_err(err)?;
+    Ok(ChallengeDto {
+        machine_id: ctx.machine.to_string(),
+        nonce,
+    })
+}
+
+#[tauri::command]
+pub async fn reset_owner_pin(state: State<'_, AppState>, token: String, new_pin: String) -> Cmd<()> {
+    let mut g = lock(&state)?;
+    let pk = license::vendor_public_key().map_err(|e| e.to_string())?;
+    let Inner { ctx, clock, .. } = &mut *g;
+    let ctx = ctx.as_mut().ok_or("the system is not ready")?;
+    ctx.reset_owner_pin(&token, &new_pin, &pk, clock).map_err(err)
+}
+
+#[tauri::command]
+pub async fn unlock_clock(state: State<'_, AppState>, owner_pin: String, token: String) -> Cmd<()> {
+    let mut g = lock(&state)?;
+    let pk = license::vendor_public_key().map_err(|e| e.to_string())?;
+    let Inner { ctx, clock, .. } = &mut *g;
+    let ctx = ctx.as_mut().ok_or("the system is not ready")?;
+    let owner = auth::first_owner_id(&ctx.conn).map_err(err)?.ok_or("no owner account")?;
+    ctx.unlock_clock(owner, &owner_pin, &token, &pk, clock).map_err(err)
+}
+
+#[tauri::command]
+pub async fn apply_renewal(state: State<'_, AppState>, key: String) -> Cmd<()> {
+    let mut g = lock(&state)?;
+    g.session.require_owner().map_err(err)?;
+    let pk = license::vendor_public_key().map_err(|e| e.to_string())?;
+    let Inner { ctx, clock, .. } = &mut *g;
+    let ctx = ctx.as_mut().ok_or("the system is not ready")?;
+    ctx.apply_renewal(&key, &pk, clock).map_err(err)
+}
+
+/// Moves this installation to a new computer (recovery code + a license issued for the new machine).
+#[tauri::command]
+pub async fn rehost_installation(state: State<'_, AppState>, recovery_code: String, license_key: String) -> Cmd<()> {
+    let mut g = lock(&state)?;
+    ensure_boot(&mut g);
+    if g.boot != Boot::HardwareMismatch {
+        return Err("rehosting is only available when this computer does not match the installation".into());
+    }
+    let pk = license::vendor_public_key().map_err(|e| e.to_string())?;
+    app::rehost(&g.paths, &recovery_code, &license_key, &SystemProbe, &pk, &g.clock).map_err(err)?;
+    g.boot = Boot::NotBooted;
+    ensure_boot(&mut g);
+    Ok(())
+}

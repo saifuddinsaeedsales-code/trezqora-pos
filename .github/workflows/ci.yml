@@ -58,6 +58,15 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test
 
+      # trezqora-keygen is a separate workspace on purpose (vendor tool; never shipped in the client build).
+      - name: Keygen tool format, clippy, tests
+        working-directory: tools/trezqora-keygen
+        shell: bash
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
   security:
     name: Dependency audit
     runs-on: ubuntu-latest

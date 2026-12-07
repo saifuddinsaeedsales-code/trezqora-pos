@@ -1,0 +1,30 @@
+[package]
+name = "trezqora-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "TREZQORA core engine: encrypted DB, hash chain, licensing, security (no UI dependencies)"
+
+[features]
+default = []
+# Vendor-only signing code. Enabled ONLY by tools/trezqora-keygen, never by the client app.
+vendor = []
+
+[dependencies]
+aes-gcm = "0.10"
+argon2 = "0.5"
+base64 = "0.23.1"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+dashmap = "6.2.1"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+hkdf = "0.12"
+hmac = "0.12"
+rand = "0.8"
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl", "backup"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"

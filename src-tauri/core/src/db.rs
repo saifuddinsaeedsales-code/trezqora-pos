@@ -1,0 +1,73 @@
+//! Encrypted SQLite (SQLCipher AES-256) connection setup.
+use crate::util::hex_encode;
+use crate::{CoreError, Result};
+use rusqlite::Connection;
+use std::path::Path;
+use zeroize::Zeroizing;
+
+/// The 32-byte database master key. Cleared from memory on drop.
+pub type DbKey = Zeroizing<[u8; 32]>;
+
+fn apply_key(conn: &Connection, key: &[u8; 32]) -> Result<()> {
+    let hex = Zeroizing::new(hex_encode(key));
+    let sql = Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex.as_str()));
+    conn.execute_batch(sql.as_str())?;
+    // Any read forces SQLCipher to decrypt page 1; a wrong key fails here.
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
+        .map_err(|_| CoreError::WrongKey)?;
+    Ok(())
+}
+
+fn apply_pragmas(conn: &Connection) -> Result<()> {
+    // journal_mode returns a row, so read it instead of executing blindly.
+    let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    conn.execute_batch(
+        "PRAGMA synchronous = FULL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA mmap_size = 268435456;
+         PRAGMA cache_size = -64000;
+         PRAGMA busy_timeout = 5000;",
+    )?;
+    Ok(())
+}
+
+pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    apply_key(&conn, key)?;
+    apply_pragmas(&conn)?;
+    Ok(conn)
+}
+
+/// In-memory encrypted database (tests and tools).
+pub fn open_in_memory(key: &[u8; 32]) -> Result<Connection> {
+    let conn = Connection::open_in_memory()?;
+    apply_key(&conn, key)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    Ok(conn)
+}
+
+/// Open a file that may have been copied from another machine (backups); same key rules.
+pub fn open_readonly_check(path: &Path, key: &[u8; 32]) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    apply_key(&conn, key)?;
+    Ok(conn)
+}
+
+/// Runs `f` inside a SAVEPOINT (works whether or not an outer transaction exists). The work is kept when `f`
+/// succeeds or when `keep_on_err` says the error still has effects that must persist (e.g. a failed-PIN counter);
+/// otherwise it is rolled back. Keeps multi-statement writes atomic without needing `&mut Connection`.
+pub fn atomic<T>(conn: &Connection, keep_on_err: impl Fn(&CoreError) -> bool, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    conn.execute_batch("SAVEPOINT tz_atomic")?;
+    let r = f();
+    let keep = match &r {
+        Ok(_) => true,
+        Err(e) => keep_on_err(e),
+    };
+    conn.execute_batch(if keep {
+        "RELEASE tz_atomic"
+    } else {
+        "ROLLBACK TO tz_atomic; RELEASE tz_atomic"
+    })?;
+    r
+}

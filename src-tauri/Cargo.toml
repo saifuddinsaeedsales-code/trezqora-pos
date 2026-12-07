@@ -1,0 +1,35 @@
+[workspace]
+members = [".", "core"]
+default-members = [".", "core"]
+resolver = "2"
+
+[package]
+name = "trezqora-app"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "TREZQORA desktop shell (Tauri v2)"
+
+[lib]
+name = "trezqora_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+trezqora-core = { path = "core" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Password hashing is deliberately slow; optimise it even in debug/test builds so the lockout tests stay fast.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
