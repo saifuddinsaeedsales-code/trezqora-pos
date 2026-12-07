@@ -99,93 +99,69 @@ pub fn submit(setup: &PrinterSetup, doc_name: &str, bytes: &[u8]) -> Result<()> 
     }
 }
 
+/// Windows spooler through the `printers` crate (safe API; the Win32 FFI lives in that crate, so this crate keeps
+/// `#![forbid(unsafe_code)]`). The crate sends one whole job per call (`OpenPrinterW`, `StartDocPrinterW` with
+/// datatype `RAW`, `WritePrinter`, `EndDocPrinter`), so `write` collects the bytes and `end_doc` submits them.
 #[cfg(windows)]
 pub mod spooler {
     use super::RawPrinter;
     use crate::{CoreError, Result};
-    use windows::core::{HSTRING, PCWSTR, PWSTR};
-    use windows::Win32::Graphics::Printing::{
-        ClosePrinter, EndDocPrinter, EndPagePrinter, GetDefaultPrinterW, OpenPrinterW, StartDocPrinterW, StartPagePrinter, WritePrinter,
-        DOC_INFO_1W, PRINTER_HANDLE,
-    };
-
-    fn err(what: &str) -> CoreError {
-        CoreError::Invalid(format!("printer: {what} failed ({})", std::io::Error::last_os_error()))
-    }
+    use printers::common::base::job::PrinterJobOptions;
+    use printers::common::base::printer::Printer;
+    use printers::common::converters::Converter;
 
     #[derive(Default)]
     pub struct WinSpooler {
-        handle: Option<PRINTER_HANDLE>,
-        in_page: bool,
+        printer: Option<Printer>,
+        doc_name: String,
+        datatype: String,
+        buf: Vec<u8>,
     }
 
     pub fn default_printer() -> Result<String> {
-        let mut len: u32 = 0;
-        // First call reports the buffer size.
-        let _ = unsafe { GetDefaultPrinterW(None, &mut len) };
-        if len == 0 {
-            return Err(CoreError::Invalid("no printer name set and no default printer".into()));
-        }
-        let mut buf = vec![0u16; len as usize];
-        if !unsafe { GetDefaultPrinterW(Some(PWSTR(buf.as_mut_ptr())), &mut len) }.as_bool() {
-            return Err(err("GetDefaultPrinter"));
-        }
-        let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-        Ok(String::from_utf16_lossy(&buf[..end]))
+        printers::get_default_printer()
+            .map(|p| p.system_name)
+            .ok_or_else(|| CoreError::Invalid("no printer name set and no default printer".into()))
     }
 
     impl RawPrinter for WinSpooler {
         fn open(&mut self, printer: &str) -> Result<()> {
-            let name = HSTRING::from(printer);
-            let mut h = PRINTER_HANDLE::default();
-            unsafe { OpenPrinterW(PCWSTR(name.as_ptr()), &mut h, None) }
-                .map_err(|e| CoreError::Invalid(format!("printer {printer}: {e}")))?;
-            self.handle = Some(h);
+            let p = printers::get_printer_by_name(printer).ok_or_else(|| CoreError::Invalid(format!("printer {printer} not found")))?;
+            self.printer = Some(p);
+            self.buf.clear();
             Ok(())
         }
         fn start_doc(&mut self, doc_name: &str, datatype: &str) -> Result<()> {
-            let h = self.handle.ok_or_else(|| err("open"))?;
-            let doc = HSTRING::from(doc_name);
-            let dt = HSTRING::from(datatype);
-            let info = DOC_INFO_1W {
-                pDocName: PWSTR(doc.as_ptr() as *mut u16),
-                pOutputFile: PWSTR::null(),
-                pDatatype: PWSTR(dt.as_ptr() as *mut u16),
-            };
-            if unsafe { StartDocPrinterW(h, 1, &info) } == 0 {
-                return Err(err("StartDocPrinter"));
+            if self.printer.is_none() {
+                return Err(CoreError::Invalid("printer is not open".into()));
             }
-            if !unsafe { StartPagePrinter(h) }.as_bool() {
-                let _ = unsafe { EndDocPrinter(h) };
-                return Err(err("StartPagePrinter"));
-            }
-            self.in_page = true;
+            self.doc_name = doc_name.to_string();
+            self.datatype = datatype.to_string();
             Ok(())
         }
         fn write(&mut self, bytes: &[u8]) -> Result<usize> {
-            let h = self.handle.ok_or_else(|| err("open"))?;
-            let mut written: u32 = 0;
-            let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-            if !unsafe { WritePrinter(h, bytes.as_ptr().cast(), len, &mut written) }.as_bool() {
-                return Err(err("WritePrinter"));
-            }
-            Ok(written as usize)
+            self.buf.extend_from_slice(bytes);
+            Ok(bytes.len())
         }
         fn end_doc(&mut self) -> Result<()> {
-            let h = self.handle.ok_or_else(|| err("open"))?;
-            if self.in_page {
-                self.in_page = false;
-                let _ = unsafe { EndPagePrinter(h) };
-            }
-            if !unsafe { EndDocPrinter(h) }.as_bool() {
-                return Err(err("EndDocPrinter"));
-            }
-            Ok(())
+            let p = self
+                .printer
+                .as_ref()
+                .ok_or_else(|| CoreError::Invalid("printer is not open".into()))?;
+            let props = [("document-format", self.datatype.as_str())];
+            let options = PrinterJobOptions {
+                name: Some(self.doc_name.as_str()),
+                raw_properties: &props,
+                converter: Converter::None,
+            };
+            // A job id of 0 is reported as an error by the crate; the cashier can reprint.
+            p.print(&self.buf, options)
+                .map(|_job_id| ())
+                .map_err(|e| CoreError::Invalid(format!("printer: {}", e.message)))
         }
         fn close(&mut self) {
-            if let Some(h) = self.handle.take() {
-                let _ = unsafe { ClosePrinter(h) };
-            }
+            self.printer = None;
+            self.buf.clear();
         }
     }
 }
