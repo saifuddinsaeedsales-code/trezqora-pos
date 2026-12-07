@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./invoke";
 
 export const DOSAGE_FORMS = ["TABLET", "CAPSULE", "SYRUP", "INJECTION_VIAL", "INJECTION_AMP", "DRIP_IV", "DROPS", "CREAM_GEL", "INHALER", "SURGICAL", "GENERAL"] as const;
 export const STORAGE_TEMPS = ["ROOM_15_25C", "COOL_8_15C", "FRIDGE_2_8C", "FREEZER_MINUS_20C"] as const;

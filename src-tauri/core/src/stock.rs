@@ -112,6 +112,35 @@ pub fn append_narcotics(conn: &Connection, env: &Env, n: &NarcoticsEntry<'_>, no
     if n.entry_type == "SALE" {
         return Err(CoreError::Invalid("sale rows need patient details".into()));
     }
+    write_narcotics(conn, env, n, &PatientRef::default(), now)
+}
+
+/// Patient / prescription details required on a narcotics `SALE` row (Blueprint 4 Controlled Drug Guard).
+#[derive(Default)]
+pub struct PatientRef<'a> {
+    pub name: &'a str,
+    pub id_phone: &'a str,
+    pub doctor: &'a str,
+    pub prescription_ref: &'a str,
+}
+
+/// Chained narcotics `SALE` row for one batch of a controlled drug sold at the counter.
+pub fn append_narcotics_sale(conn: &Connection, env: &Env, n: &NarcoticsEntry<'_>, p: &PatientRef<'_>, now: &str) -> Result<i64> {
+    if n.entry_type != "SALE" {
+        return Err(CoreError::Invalid("not a sale row".into()));
+    }
+    if [p.name, p.id_phone, p.doctor, p.prescription_ref]
+        .iter()
+        .any(|v| v.trim().is_empty())
+    {
+        return Err(CoreError::Invalid(
+            "controlled drug: enter patient name, phone/CNIC, doctor and prescription ref".into(),
+        ));
+    }
+    write_narcotics(conn, env, n, p, now)
+}
+
+fn write_narcotics(conn: &Connection, env: &Env, n: &NarcoticsEntry<'_>, p: &PatientRef<'_>, now: &str) -> Result<i64> {
     let table = "narcotics_register";
     let link = next_link(conn, &env.chain_key, table, env.counter_id, &env.counter_code)?;
     let fields = [
@@ -121,10 +150,10 @@ pub fn append_narcotics(conn: &Connection, env: &Env, n: &NarcoticsEntry<'_>, no
         FieldVal::Int(n.qty_in_ea),
         FieldVal::Int(n.qty_out_ea),
         FieldVal::text(n.ref_number),
-        FieldVal::text(""),
-        FieldVal::text(""),
-        FieldVal::text(""),
-        FieldVal::text(""),
+        FieldVal::text(p.name),
+        FieldVal::text(p.id_phone),
+        FieldVal::text(p.doctor),
+        FieldVal::text(p.prescription_ref),
         FieldVal::Int(n.user_id),
         FieldVal::text(now),
     ];
@@ -132,8 +161,8 @@ pub fn append_narcotics(conn: &Connection, env: &Env, n: &NarcoticsEntry<'_>, no
     let id = next_id(conn, table, env.counter_id)?;
     conn.execute(
         "INSERT INTO narcotics_register(id, counter_id, chain_seq, entry_type, medicine_id, batch_id, qty_in_ea, qty_out_ea, ref_number,
-            created_by, prev_hash, row_hash, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            patient_name, patient_id_phone, doctor_name, prescription_ref, created_by, prev_hash, row_hash, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             id,
             env.counter_id,
@@ -144,6 +173,10 @@ pub fn append_narcotics(conn: &Connection, env: &Env, n: &NarcoticsEntry<'_>, no
             n.qty_in_ea,
             n.qty_out_ea,
             n.ref_number,
+            p.name,
+            p.id_phone,
+            p.doctor,
+            p.prescription_ref,
             n.user_id,
             link.prev_hash,
             hash,

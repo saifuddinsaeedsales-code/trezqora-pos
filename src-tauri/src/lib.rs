@@ -69,6 +69,22 @@ pub fn run() {
             commands::stock_write_off,
             commands::recall_record,
             commands::recall_radar,
+            commands::shift_current,
+            commands::shift_open,
+            commands::pos_scan,
+            commands::pos_quote,
+            commands::pos_dose,
+            commands::pos_post,
+            commands::pos_reprint,
+            commands::pos_hold,
+            commands::pos_held_list,
+            commands::pos_recall,
+            commands::pos_line_cancel,
+            commands::cust_search,
+            commands::cust_create,
+            commands::cust_set_limit,
+            commands::cret_lookup,
+            commands::cret_post,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TREZQORA");

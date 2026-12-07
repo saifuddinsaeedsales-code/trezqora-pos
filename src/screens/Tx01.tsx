@@ -20,7 +20,7 @@ export default function Tx01() {
     setText("");
     setNote("");
     if (cmd.kind === "tcode") {
-      if (cmd.code === "TD01" || cmd.code === "TX01") go(cmd.code);
+      if (["TX01", "TD01", "TP01", "TM01", "TS01"].includes(cmd.code)) go(cmd.code);
       else setNote(`${cmd.code} arrives in a later stage.`);
     } else if (cmd.kind === "item") addLine(cmd.qty, cmd.query);
     else if (cmd.kind === "command") {
@@ -36,18 +36,17 @@ export default function Tx01() {
           ref={ref}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Scan barcode or type: 3*panadol, TD, /clear"
+          placeholder="Scan barcode or type: 3*panadol, TS, TD, /clear"
           className="w-full rounded border-2 border-[#0b1f3a] p-3 text-lg"
         />
       </form>
       {note && <p className="mt-1 text-sm text-amber-700">{note}</p>}
-      <p className="mt-2 text-xs text-slate-500">Medicine search and pricing arrive in the Stock/Sales stages; lines below are placeholders for the in-progress bill.</p>
-      <ul className="mt-4 divide-y rounded border bg-white">
-        {cart.length === 0 && <li className="p-3 text-slate-500">Empty bill</li>}
-        {cart.map((l) => (
-          <li key={l.id} className="flex justify-between p-3"><span>{l.query}</span><b>× {l.qty}</b></li>
-        ))}
-      </ul>
+      <p className="mt-2 text-xs text-slate-500">An item (scan or 3*panadol) opens TS01 with it on the bill.</p>
+      {cart.length > 0 && (
+        <button className="mt-3 w-full rounded border bg-white p-3 text-left" onClick={() => go("TS01")}>
+          Bill in progress: <b>{cart.length}</b> line(s). Open TS01
+        </button>
+      )}
       <div className="mt-6 grid grid-cols-2 gap-3 text-sm">
         <div className="rounded border bg-white p-3">Held bills: <b>{tx01?.heldBills ?? "—"}</b></div>
         <div className="rounded border bg-white p-3">Expiring in 30 days: <b>{tx01?.expiryAlerts ?? "—"}</b></div>

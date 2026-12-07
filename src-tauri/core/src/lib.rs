@@ -10,8 +10,11 @@ pub mod backup;
 pub mod chain;
 pub mod clock;
 pub mod crypto;
+pub mod customers;
+pub mod custret;
 pub mod db;
 pub mod discount;
+pub mod dose;
 pub mod drug;
 pub mod error;
 pub mod expiry;
@@ -29,9 +32,13 @@ pub mod money;
 pub mod pdf;
 pub mod perms;
 pub mod po;
+pub mod pos;
+pub mod print;
+pub mod receipt;
 pub mod recovery;
 pub mod returns;
 pub mod session;
+pub mod shift;
 pub mod signed;
 pub mod stock;
 pub mod suppliers;
@@ -42,6 +49,8 @@ mod tests;
 mod tests_stage2;
 #[cfg(test)]
 mod tests_stage3;
+#[cfg(test)]
+mod tests_stage4;
 pub mod units;
 pub mod util;
 #[cfg(any(test, feature = "vendor"))]

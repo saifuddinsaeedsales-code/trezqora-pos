@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./invoke";
 
 export interface Permissions { [k: string]: boolean }
 export interface UserDto { id: number; username: string; fullName: string; role: string; permissions: Permissions }

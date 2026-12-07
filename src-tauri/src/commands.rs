@@ -1,11 +1,14 @@
 use crate::os;
 use crate::state::{ensure_boot, AppState, Boot, Inner};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 use trezqora_core::app::{self, SetupInput};
 use trezqora_core::auth::{self, AuthUser, Permissions};
 use trezqora_core::chain;
+use trezqora_core::customers::{self, Customer, CustomerInput};
+use trezqora_core::custret::{self, CustomerReturnInput, CustomerReturnResult, InvoiceView};
 use trezqora_core::discount::{DiscountInput, DiscountRule};
+use trezqora_core::dose::DoseResult;
 use trezqora_core::drug::{Medicine, MedicineHit, MedicineInput};
 use trezqora_core::grn::{self, GrnInput, GrnResult, GrnView, UrgentInput};
 use trezqora_core::importer::{ImportResult, Preview};
@@ -13,10 +16,14 @@ use trezqora_core::kits::{Kit, KitInput, SaltPair};
 use trezqora_core::license;
 use trezqora_core::machine::SystemProbe;
 use trezqora_core::po::{self, AutoPoResult, PendingShare, Po, PoInput, ShareInfo};
+use trezqora_core::pos::{self, HeldBill, Quote, SaleInput, SaleResult, ScanHit};
+use trezqora_core::print;
+use trezqora_core::receipt;
 use trezqora_core::recovery::Purpose;
 use trezqora_core::returns::{
     self, Claim, RecallInput, RecalledBatch, ReturnLineInput, ReturnResult, SettlementInput, StockBatch, WriteOffInput, WriteOffResult,
 };
+use trezqora_core::shift::{self, Shift};
 use trezqora_core::suppliers::{self, Supplier, SupplierInput};
 use trezqora_core::td;
 use trezqora_core::units::PackQty;
@@ -689,4 +696,143 @@ pub async fn recall_radar(state: State<'_, AppState>) -> Cmd<Vec<RecalledBatch>>
     let g = lock(&state)?;
     let (ctx, u) = td_ctx(&g)?;
     returns::recall_radar(ctx, &u).map_err(err)
+}
+
+// ------------------------------------------------------------------ Stage 4: TS01 POS & returns
+
+#[tauri::command]
+pub async fn shift_current(state: State<'_, AppState>) -> Cmd<Option<Shift>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    shift::current(&ctx.conn, ctx.env.counter_id, u.id).map_err(err)
+}
+
+#[tauri::command]
+pub async fn shift_open(state: State<'_, AppState>, opening_float_paisa: i64) -> Cmd<Shift> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    shift::open(ctx, &u, opening_float_paisa, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn pos_scan(state: State<'_, AppState>, code: String) -> Cmd<Vec<ScanHit>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    pos::scan(ctx, &u, &code).map_err(err)
+}
+
+#[tauri::command]
+pub async fn pos_quote(state: State<'_, AppState>, input: SaleInput) -> Cmd<Quote> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    pos::quote(ctx, &u, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn pos_dose(state: State<'_, AppState>, medicine_id: i64, pattern: String, duration: String) -> Cmd<DoseResult> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    pos::dose_for(ctx, &u, medicine_id, &pattern, &duration).map_err(err)
+}
+
+/// Sends a receipt on a background thread so `Ctrl+S` never waits on the printer. A failure is reported to the
+/// window as a `print_failed` event (the sale is already committed; the cashier can reprint).
+fn print_in_background(app: AppHandle, setup: print::PrinterSetup, job: String, bytes: Vec<u8>) {
+    std::thread::spawn(move || {
+        if let Err(e) = print::submit(&setup, &job, &bytes) {
+            let _ = app.emit("print_failed", serde_json::json!({ "invoiceNumber": job, "error": e.to_string() }));
+        }
+    });
+}
+
+/// `Ctrl+S`: post (atomic) then hand the receipt to the printer in the background.
+#[tauri::command]
+pub async fn pos_post(app: AppHandle, state: State<'_, AppState>, input: SaleInput) -> Cmd<SaleResult> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    let now = now_of(&g);
+    let sale = pos::post_sale(ctx, &u, &input, &now).map_err(err)?;
+    match receipt::build(&ctx.conn, sale.invoice_id, false).and_then(|r| Ok((r, print::setup(&ctx.conn)?))) {
+        Ok((r, setup)) => print_in_background(app, setup, sale.invoice_number.clone(), receipt::escpos(&r)),
+        Err(e) => {
+            let _ = app.emit(
+                "print_failed",
+                serde_json::json!({ "invoiceNumber": sale.invoice_number, "error": e.to_string() }),
+            );
+        }
+    }
+    Ok(sale)
+}
+
+#[tauri::command]
+pub async fn pos_reprint(app: AppHandle, state: State<'_, AppState>, invoice_number: String) -> Cmd<receipt::Receipt> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    let r = pos::receipt_for(ctx, &u, &invoice_number, true, &now_of(&g)).map_err(err)?;
+    let setup = print::setup(&ctx.conn).map_err(err)?;
+    print_in_background(app, setup, r.invoice_number.clone(), receipt::escpos(&r));
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn pos_hold(state: State<'_, AppState>, customer_id: Option<i64>, cart_json: String) -> Cmd<HeldBill> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    pos::hold(ctx, &u, customer_id, &cart_json, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn pos_held_list(state: State<'_, AppState>) -> Cmd<Vec<HeldBill>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    pos::list_held(ctx, &u).map_err(err)
+}
+
+#[tauri::command]
+pub async fn pos_recall(state: State<'_, AppState>, id: i64) -> Cmd<HeldBill> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    pos::recall_held(ctx, &u, id, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn pos_line_cancel(state: State<'_, AppState>, medicine_id: i64, qty_ea: i64) -> Cmd<()> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    pos::log_line_cancel(ctx, &u, medicine_id, qty_ea, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn cust_search(state: State<'_, AppState>, text: String) -> Cmd<Vec<Customer>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    customers::search(ctx, &u, &text).map_err(err)
+}
+
+#[tauri::command]
+pub async fn cust_create(state: State<'_, AppState>, input: CustomerInput) -> Cmd<Customer> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    customers::create(ctx, &u, &input, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn cust_set_limit(state: State<'_, AppState>, id: i64, limit_paisa: i64) -> Cmd<Customer> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    customers::set_credit_limit(ctx, &u, id, limit_paisa, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn cret_lookup(state: State<'_, AppState>, invoice_ref: String) -> Cmd<InvoiceView> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    custret::lookup(ctx, &u, &invoice_ref).map_err(err)
+}
+
+#[tauri::command]
+pub async fn cret_post(state: State<'_, AppState>, input: CustomerReturnInput) -> Cmd<CustomerReturnResult> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    custret::post(ctx, &u, &input, &now_of(&g)).map_err(err)
 }

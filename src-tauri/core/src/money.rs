@@ -85,3 +85,25 @@ pub fn mul(a: i64, b: i64, what: &str) -> Result<i64> {
 pub fn add(a: i64, b: i64, what: &str) -> Result<i64> {
     a.checked_add(b).ok_or_else(|| CoreError::Invalid(format!("{what} is too large")))
 }
+
+/// Upper bound for a single amount typed at the counter (PKR 100 billion); keeps every product inside i64.
+pub const MAX_PAISA: i64 = 10_000_000_000_000;
+
+/// `n / d` rounded half up, for `n >= 0`, `d > 0` (Blueprint 1.1: line discount, tax, refunds).
+pub fn div_half_up(n: i128, d: i128, what: &str) -> Result<i64> {
+    if n < 0 || d <= 0 {
+        return Err(CoreError::Invalid(format!("{what}: negative amount")));
+    }
+    let q = n / d + if (n % d) * 2 >= d { 1 } else { 0 };
+    i64::try_from(q).map_err(|_| CoreError::Invalid(format!("{what} is too large")))
+}
+
+/// Difference that brings `paisa` to the nearest whole rupee (50 paisa rounds up). Result is in -49..=50.
+pub fn rupee_rounding_diff(paisa: i64) -> i64 {
+    let r = paisa.rem_euclid(100);
+    if r >= 50 {
+        100 - r
+    } else {
+        -r
+    }
+}
