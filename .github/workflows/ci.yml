@@ -101,7 +101,7 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
-            - name: Install Perl & NASM for OpenSSL build
+      - name: Install Perl & NASM for OpenSSL build
         shell: pwsh
         run: choco install strawberryperl nasm -y --no-progress
 
