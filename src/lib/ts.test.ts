@@ -39,9 +39,9 @@ describe("browser preview fallback", () => {
     expect(isTauri()).toBe(false);
     const s = await invoke<{ boot: string; plan: string; user: { fullName: string } }>("app_status");
     expect(s.boot).toBe("READY");
-    expect(s.plan).toBe("PREVIEW");
-    expect(s.user.fullName).toContain("fake");
-    await expect(invoke("pos_post_anything_unknown")).rejects.toContain("nothing is saved");
+    expect(s.plan).toBe("DEMO");
+    expect(s.user.fullName).toContain("DEMO");
+    await expect(invoke("pos_post_anything_unknown")).rejects.toContain("DEMO DATA preview");
   });
   it("detects Tauri", () => {
     (globalThis as Record<string, unknown>).window = { __TAURI_INTERNALS__: {} };

@@ -34,13 +34,13 @@ use trezqora_core::units::PackQty;
 use trezqora_core::util::Clock;
 use trezqora_core::CoreError;
 
-type Cmd<T> = Result<T, String>;
+pub(crate) type Cmd<T> = Result<T, String>;
 
-fn lock<'a>(s: &'a State<'_, AppState>) -> Cmd<std::sync::MutexGuard<'a, Inner>> {
+pub(crate) fn lock<'a>(s: &'a State<'_, AppState>) -> Cmd<std::sync::MutexGuard<'a, Inner>> {
     s.0.lock().map_err(|_| "internal error: state is unavailable".to_string())
 }
 
-fn err(e: CoreError) -> String {
+pub(crate) fn err(e: CoreError) -> String {
     e.to_string()
 }
 
@@ -387,7 +387,7 @@ pub async fn rehost_installation(state: State<'_, AppState>, recovery_code: Stri
 // role (Owner-only writes, Owner PIN for discount matrix and import) and the posting lock.
 
 /// Signed-in, unlocked user plus the ready context; every TD01 command starts here.
-fn td_ctx(g: &Inner) -> Cmd<(&trezqora_core::app::CoreContext, AuthUser)> {
+pub(crate) fn td_ctx(g: &Inner) -> Cmd<(&trezqora_core::app::CoreContext, AuthUser)> {
     let user = g.session.require_user().map_err(err)?.clone();
     let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
     Ok((ctx, user))
@@ -542,7 +542,7 @@ pub async fn td_import_commit(
 // ------------------------------------------------------------------ TP01 / TM01 (Stage 3)
 // Each command re-checks the session here; the core functions re-check role/permission and the posting lock.
 
-fn now_of(g: &Inner) -> String {
+pub(crate) fn now_of(g: &Inner) -> String {
     g.clock.now_utc()
 }
 

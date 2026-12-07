@@ -118,15 +118,38 @@ pub struct CoreContext {
     pub index: MedicineIndex,
 }
 
-fn secrets_key(db_key: &[u8; 32]) -> [u8; 32] {
-    hkdf32(db_key, None, b"TREZQORA_SECRETS_V1")
+fn secrets_key(db_key: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(hkdf32(db_key, None, b"TREZQORA_SECRETS_V1"))
+}
+
+/// Seals a 32-byte secret under the DB-derived secrets key; `label` is bound as associated data.
+pub(crate) fn seal_secret(db_key: &[u8; 32], label: &str, secret: &[u8; 32]) -> Result<Vec<u8>> {
+    seal(&secrets_key(db_key), label.as_bytes(), secret)
+}
+
+pub(crate) fn open_secret(db_key: &[u8; 32], label: &str, sealed: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    let plain = Zeroizing::new(open(&secrets_key(db_key), label.as_bytes(), sealed)?);
+    let arr = <[u8; 32]>::try_from(plain.as_slice()).map_err(|_| CoreError::Crypto(format!("{label} is damaged")))?;
+    Ok(Zeroizing::new(arr))
+}
+
+/// Reads a named 32-byte secret from the `secrets` table.
+pub(crate) fn load_secret(conn: &Connection, db_key: &[u8; 32], name: &str) -> Result<Zeroizing<[u8; 32]>> {
+    let sealed: Vec<u8> = conn.query_row("SELECT value_enc FROM secrets WHERE name = ?1", params![name], |r| r.get(0))?;
+    open_secret(db_key, name, &sealed)
 }
 
 fn load_chain_secret(conn: &Connection, db_key: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
-    let sealed: Vec<u8> = conn.query_row("SELECT value_enc FROM secrets WHERE name = 'chain_master_secret'", [], |r| r.get(0))?;
-    let plain = open(&secrets_key(db_key), b"chain_master_secret", &sealed)?;
-    let arr = <[u8; 32]>::try_from(plain.as_slice()).map_err(|_| CoreError::Crypto("chain secret is damaged".into()))?;
-    Ok(Zeroizing::new(arr))
+    load_secret(conn, db_key, "chain_master_secret")
+}
+
+/// This installation's own counter (id, code). Counter 1 unless it joined a shop as a secondary (Stage 6).
+pub fn self_counter(conn: &Connection) -> Result<(i64, String)> {
+    Ok(conn.query_row(
+        "SELECT c.id, c.counter_code FROM lan_local l JOIN counters c ON c.id = l.self_counter_id WHERE l.id = 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
 }
 
 fn state_text(s: LicenseState) -> &'static str {
@@ -214,7 +237,7 @@ pub fn first_time_setup(
         )?;
         tx.execute(
             "INSERT INTO secrets(name, value_enc, created_at) VALUES ('chain_master_secret', ?1, ?2)",
-            params![seal(&secrets_key(&master), b"chain_master_secret", chain_secret.as_slice())?, now],
+            params![seal_secret(&master, "chain_master_secret", &chain_secret)?, now],
         )?;
         let owner_id = auth::create_user(
             &tx,
@@ -282,6 +305,134 @@ pub fn first_time_setup(
     ))
 }
 
+#[derive(Deserialize, Clone, Debug)]
+pub struct JoinInput {
+    /// This computer's own machine-bound license (Owner decision 2026-12-07: one license per counter PC).
+    pub license_key: String,
+    #[serde(default)]
+    pub counter_name: String,
+}
+
+/// Sets up this computer as a secondary counter from a pairing grant (Blueprint 1.7). The DB gets its own random
+/// master key and recovery code; users, medicines and settings arrive with the first sync.
+pub fn join_setup(
+    paths: &AppPaths,
+    input: &JoinInput,
+    grant: &crate::lan::JoinGrant,
+    probe: &dyn HardwareProbe,
+    pk: &VerifyingKey,
+    clock: &dyn Clock,
+) -> Result<(CoreContext, SetupResult)> {
+    require(!is_initialized(paths), "this computer is already set up")?;
+    require(grant.counter_id > 1, "bad pairing grant")?;
+    let now = clock.now_utc();
+    let machine = MachineId::from_parts(&probe.probe());
+    let info = license::verify_license(pk, &input.license_key, &machine, date_part(&now))?;
+    let existing = anchor::read(&paths.anchor_dir).unwrap_or(None);
+    anchor::check_trial(existing.as_ref(), &info.payload.plan)?;
+    if !info.allows_posting() {
+        return Err(license::LicenseError::BadPlan.into());
+    }
+    let chain_secret = grant.chain_master_secret()?;
+    let lan_secret = grant.lan_shared_secret()?;
+    std::fs::create_dir_all(&paths.data_dir)?;
+    let (keyring, master, recovery_code) = Keyring::create(&machine)?;
+    let env = || Env {
+        chain_key: ChainKey::derive(&chain_secret),
+        counter_id: grant.counter_id,
+        counter_code: grant.counter_code.clone(),
+    };
+    let name = if input.counter_name.trim().is_empty() {
+        grant.counter_code.clone()
+    } else {
+        input.counter_name.trim().to_string()
+    };
+    let result = (|| -> Result<Connection> {
+        let mut conn = db::open(&paths.db_path(), &master)?;
+        migrations::run(&mut conn, &|| Ok(()))?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO counters(id, counter_code, machine_id, counter_name, is_primary, last_seen_at) VALUES (1, ?1, ?2, 'Main Counter', 1, ?3)",
+            params![grant.primary_counter_code, grant.primary_machine_id, now],
+        )?;
+        tx.execute(
+            "INSERT INTO counters(id, counter_code, machine_id, counter_name, is_primary, paired_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)",
+            params![grant.counter_id, grant.counter_code, machine.to_string(), name, now],
+        )?;
+        tx.execute(
+            "INSERT INTO app_settings(id, pharmacy_name, is_initialized, created_at) VALUES (1, ?1, 1, ?2)",
+            params![grant.pharmacy_name, now],
+        )?;
+        tx.execute(
+            "INSERT INTO license_state(id, machine_id, license_key_b64, plan_tier, max_counters, expiry_date, highest_tx_timestamp, last_verified_timestamp, clock_state, lock_state)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?6, 'OK', 'NONE')",
+            params![machine.to_string(), input.license_key.trim(), info.payload.plan, info.payload.max_counters, info.payload.expiry_date, now],
+        )?;
+        tx.execute(
+            "INSERT INTO secrets(name, value_enc, created_at) VALUES ('chain_master_secret', ?1, ?2), ('lan_shared_secret', ?3, ?2)",
+            params![
+                seal_secret(&master, "chain_master_secret", &chain_secret)?,
+                now,
+                seal_secret(&master, "lan_shared_secret", &lan_secret)?
+            ],
+        )?;
+        tx.execute(
+            "UPDATE lan_local SET self_counter_id = ?1, lan_enabled = 1 WHERE id = 1",
+            params![grant.counter_id],
+        )?;
+        audit::log(
+            &tx,
+            &env(),
+            "COUNTER_JOINED",
+            None,
+            &grant.counter_code,
+            &format!("{name} joined; machine {machine}"),
+            &now,
+        )?;
+        tx.commit()?;
+        Ok(conn)
+    })();
+    let conn = match result {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(paths.db_path());
+            for ext in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{ext}", paths.db_path().display()));
+            }
+            return Err(e);
+        }
+    };
+    keyring.save(&paths.keyring_path())?;
+    anchor::write(
+        &paths.anchor_dir,
+        &AnchorData {
+            highest_tx_timestamp: now.clone(),
+            trial_started: (info.payload.plan == "TRIAL_7D")
+                .then(|| now.clone())
+                .or(existing.and_then(|a| a.trial_started)),
+            counter: 1,
+        },
+    )?;
+    let ctx = CoreContext {
+        conn,
+        env: env(),
+        db_key: master,
+        keyring,
+        paths: paths.clone(),
+        machine: machine.clone(),
+        license: info,
+        clock_state: ClockState::Ok,
+        index: MedicineIndex::new(),
+    };
+    Ok((
+        ctx,
+        SetupResult {
+            recovery_code,
+            machine_id: machine.to_string(),
+        },
+    ))
+}
+
 /// Normal boot. `Err(HardwareMismatch)` means this is a different computer: use `rehost` with the recovery code.
 pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, clock: &dyn Clock) -> Result<CoreContext> {
     require(is_initialized(paths), "TREZQORA is not set up on this computer")?;
@@ -295,12 +446,12 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
     }
     let mut conn = db::open(&paths.db_path(), &master)?;
     let db_path = paths.db_path();
-    migrations::run(&mut conn, &|| conn_checkpoint_copy(&db_path, &now))?;
+    migrations::run(&mut conn, &|| conn_checkpoint_copy(&db_path, &master, &now))?;
     let secret = load_chain_secret(&conn, &master)?;
-    let counter_code: String = conn.query_row("SELECT counter_code FROM counters WHERE id = 1", [], |r| r.get(0))?;
+    let (counter_id, counter_code) = self_counter(&conn)?;
     let env = Env {
         chain_key: ChainKey::derive(&secret),
-        counter_id: 1,
+        counter_id,
         counter_code,
     };
 
@@ -368,12 +519,19 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
 }
 
 /// Verified pre-migration safety copy of the encrypted database file (refuses the migration if it fails).
-fn conn_checkpoint_copy(db_path: &Path, now: &str) -> Result<()> {
+/// `migrations::run` checkpoints the WAL first, so the main file holds every committed row. The copy is opened
+/// with the same key and must pass `quick_check`. Rollback path: each migration runs in its own transaction, and
+/// this copy (`trezqora.premigrate-<utc>`) can be put back in place of `trezqora.db` by hand.
+pub fn conn_checkpoint_copy(db_path: &Path, key: &[u8; 32], now: &str) -> Result<()> {
     let stamp: String = now.chars().filter(|c| c.is_ascii_digit()).collect();
     let dest = db_path.with_extension(format!("premigrate-{stamp}"));
     std::fs::copy(db_path, &dest)?;
     let (a, b) = (std::fs::metadata(db_path)?.len(), std::fs::metadata(&dest)?.len());
-    if a != b {
+    let check = (|| -> Result<String> {
+        let c = db::open(&dest, key)?;
+        Ok(c.query_row("PRAGMA quick_check", [], |r| r.get(0))?)
+    })();
+    if a != b || !matches!(check.as_deref(), Ok("ok")) {
         return Err(CoreError::Invalid("pre-migration backup verification failed".into()));
     }
     Ok(())
@@ -394,20 +552,25 @@ pub fn rehost(
     let master = keyring.unwrap_recovery(recovery_code)?;
     let info = license::verify_license(pk, new_license_key, &machine, date_part(&now))?;
     let mut conn = db::open(&paths.db_path(), &master)?;
-    migrations::run(&mut conn, &|| Ok(()))?;
+    let db_path = paths.db_path();
+    migrations::run(&mut conn, &|| conn_checkpoint_copy(&db_path, &master, &now))?;
     let secret = load_chain_secret(&conn, &master)?;
+    let (counter_id, counter_code) = self_counter(&conn)?;
     let env = Env {
         chain_key: ChainKey::derive(&secret),
-        counter_id: 1,
-        counter_code: "C1".into(),
+        counter_id,
+        counter_code: counter_code.clone(),
     };
     let tx = conn.transaction()?;
-    tx.execute("UPDATE counters SET machine_id = ?1 WHERE id = 1", params![machine.to_string()])?;
+    tx.execute(
+        "UPDATE counters SET machine_id = ?1 WHERE id = ?2",
+        params![machine.to_string(), counter_id],
+    )?;
     tx.execute(
         "UPDATE license_state SET machine_id = ?1, license_key_b64 = ?2, plan_tier = ?3, max_counters = ?4, expiry_date = ?5, lock_state = 'NONE' WHERE id = 1",
         params![machine.to_string(), new_license_key.trim(), info.payload.plan, info.payload.max_counters, info.payload.expiry_date],
     )?;
-    audit::log(&tx, &env, "REHOST", None, "C1", &format!("moved to {machine}"), &now)?;
+    audit::log(&tx, &env, "REHOST", None, &counter_code, &format!("moved to {machine}"), &now)?;
     tx.commit()?;
     keyring.rewrap_hw(&machine, &master)?;
     keyring.save(&paths.keyring_path())?;
@@ -515,6 +678,11 @@ impl CoreContext {
         tx.commit()?;
         self.clock_state = ClockState::Ok;
         Ok(())
+    }
+
+    /// The shop-wide chain master secret (shared with paired counters at pairing time).
+    pub fn chain_master_secret(&self) -> Result<Zeroizing<[u8; 32]>> {
+        load_chain_secret(&self.conn, &self.db_key)
     }
 
     pub fn challenge(&self, purpose: Purpose, clock: &dyn Clock) -> Result<String> {

@@ -20,8 +20,7 @@ export default function Tx01() {
     setText("");
     setNote("");
     if (cmd.kind === "tcode") {
-      if (["TX01", "TD01", "TP01", "TM01", "TS01"].includes(cmd.code)) go(cmd.code);
-      else setNote(`${cmd.code} arrives in a later stage.`);
+      go(cmd.code);
     } else if (cmd.kind === "item") addLine(cmd.qty, cmd.query);
     else if (cmd.kind === "command") {
       if (cmd.name === "clear") clearCart();
