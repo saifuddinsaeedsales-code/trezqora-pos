@@ -3,7 +3,7 @@ import { parseOmni } from "../lib/omnibar";
 import { useApp } from "../store/app";
 
 export default function Tx01() {
-  const { cart, addLine, clearCart, tx01, loadTx01, status } = useApp();
+  const { cart, addLine, clearCart, tx01, loadTx01, status, go } = useApp();
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   const ref = useRef<HTMLInputElement>(null);
@@ -19,7 +19,10 @@ export default function Tx01() {
     const cmd = parseOmni(text);
     setText("");
     setNote("");
-    if (cmd.kind === "item") addLine(cmd.qty, cmd.query);
+    if (cmd.kind === "tcode") {
+      if (cmd.code === "TD01" || cmd.code === "TX01") go(cmd.code);
+      else setNote(`${cmd.code} arrives in a later stage.`);
+    } else if (cmd.kind === "item") addLine(cmd.qty, cmd.query);
     else if (cmd.kind === "command") {
       if (cmd.name === "clear") clearCart();
       else setNote(`Command "/${cmd.name}" is not available yet.`);
@@ -33,7 +36,7 @@ export default function Tx01() {
           ref={ref}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Scan barcode or type: 3*panadol, /clear"
+          placeholder="Scan barcode or type: 3*panadol, TD, /clear"
           className="w-full rounded border-2 border-[#0b1f3a] p-3 text-lg"
         />
       </form>

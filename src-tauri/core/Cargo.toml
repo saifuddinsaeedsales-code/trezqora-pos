@@ -14,11 +14,14 @@ vendor = []
 aes-gcm = "0.10"
 argon2 = "0.5"
 base64 = "0.23.1"
+calamine = { version = "0.40", default-features = false }
+csv = "1.4"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 dashmap = "6.2.1"
 ed25519-dalek = { version = "2.1", features = ["rand_core"] }
 hkdf = "0.12"
 hmac = "0.12"
+icu_normalizer = "2.4"
 rand = "0.8"
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl", "backup"] }
 serde = { version = "1.0.229", features = ["derive"] }

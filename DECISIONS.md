@@ -16,3 +16,16 @@
 - Stage 1: Core logic lives in `src-tauri/core` (crate `trezqora-core`, no Tauri dependency, fully unit-tested); the Tauri crate is a thin command layer that re-checks session/role in Rust.
 - Stage 1: `trezqora-keygen` is its own workspace under `tools/`; the vendor private key is never in the repo or client build. `VENDOR_PUBLIC_KEY_HEX` in `license.rs` is a zero placeholder until the Owner runs `init-keys` and pastes the public key.
 - Stage 1: PIN checks run inside a SAVEPOINT so failed-attempt counters persist while successful-login side effects roll back on error.
+- Stage 2: Scope follows Blueprint 6 Stage 2 (TD01). FEFO/paid-before-FOC selection stays in Stage 4, double-entry ledger and shift guard in Stage 5, supplier GRN against a PO in Stage 3.
+- Stage 2: New crates `calamine` (xlsx) and `csv`, both named in Blueprint 2. `icu_normalizer` added for the NFKC the dedup signature requires; it was already in the app's dependency tree (via tauri/url/idna) but is not named in 1.10, so it needs Owner confirmation (open item).
+- Stage 2: Importer `Opening_Cost_PKR` / `Opening_MRP_PKR` are per EA (UOM = EA). Excel number cells are read as their shortest decimal text and then parsed as decimal, so no float arithmetic touches money.
+- Stage 2: Opening stock uses document type `GRN-OPENING` (`GRN-OPENING-000001`, own sequence), one `OPENING_IMPORT` PO created as `COMPLETED_LOCKED` approved by the Owner, no supplier ledger entry for `SYS-OPENING` (not a creditor), and a narcotics `RECEIPT` row for controlled drugs.
+- Stage 2: A new batch is inserted with `remaining_ea = 0`; its chained movement adds the quantity, so the cache always equals the movement sum.
+- Stage 2: Import template is CSV only (no xlsx writer crate in the stack). Reader accepts csv/xlsx/xlsm/xls/ods. Unknown columns are a file error. Expired opening batches (local date) are red. Rows matching an existing medicine are red (the importer creates new medicines only).
+- Stage 2: Local date supports `Asia/Karachi` as fixed UTC+05:00 (no DST since 2009) and `UTC`; other zones are refused until a timezone crate is approved.
+- Stage 2: Barcode `pack_multiplier_ea` is derived from its label (UNIT = 1, STRIP = ea_per_strip, BOX = ea_per_box) and recomputed when the pack changes. Barcodes are 4 to 64 ASCII letters/digits.
+- Stage 2: TD01 writes are Owner-only and primary-counter-only; reads are open to any signed-in user (no cost exposed). Discount edits and import commit need the Owner PIN, checked in its own step so failed attempts persist even though the write rolls back. All TD01 writes are refused while posting is blocked.
+- Stage 2: Normalization deletes punctuation (except `. % /`) instead of replacing it with a space, as written ("Co-Amoxiclav" equals "CoAmoxiclav", not "Co Amoxiclav").
+- Stage 2: Salt tokens split `generic_formula` on `+ , ; / &`; a pair is flagged only when its two salts come from two different medicines.
+- Stage 2: Limits: EA per box <= 100,000, ml per bottle <= 100,000, opening qty <= 10,000,000 EA, 50,000 rows and 25 MB per import file. All quantity and money arithmetic is checked (overflow is an error).
+- Stage 2: Omni-Bar accepts T-codes (`TD`, `TD01`); other modules answer "later stage".

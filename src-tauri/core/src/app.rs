@@ -7,6 +7,7 @@ use crate::chain::ChainKey;
 use crate::clock::{self, ClockState};
 use crate::crypto::{hkdf32, open, random_bytes, seal};
 use crate::db::{self, DbKey};
+use crate::index::MedicineIndex;
 use crate::keyring::Keyring;
 use crate::license::{self, LicenseInfo, LicenseState};
 use crate::machine::{HardwareProbe, MachineId};
@@ -113,6 +114,8 @@ pub struct CoreContext {
     pub machine: MachineId,
     pub license: LicenseInfo,
     pub clock_state: ClockState,
+    /// In-memory medicine/barcode index (kept in sync by `td`).
+    pub index: MedicineIndex,
 }
 
 fn secrets_key(db_key: &[u8; 32]) -> [u8; 32] {
@@ -268,6 +271,7 @@ pub fn first_time_setup(
         machine: machine.clone(),
         license: info,
         clock_state: ClockState::Ok,
+        index: MedicineIndex::new(),
     };
     Ok((
         ctx,
@@ -349,6 +353,7 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
             },
         )?;
     }
+    let index = MedicineIndex::load(&conn)?;
     Ok(CoreContext {
         conn,
         env,
@@ -358,6 +363,7 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
         machine,
         license,
         clock_state: state,
+        index,
     })
 }
 

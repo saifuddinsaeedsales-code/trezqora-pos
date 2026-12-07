@@ -1,8 +1,8 @@
 //! In-memory medicine index (DashMap) for sub-millisecond barcode lookups (Blueprint 0 performance targets).
-//! Stage 2 fills the medicines table and keeps this index in sync; Stage 1 provides and benchmarks the structure.
+//! Stage 2 keeps it in sync: every TD01 write calls `refresh_medicine` (or `load` after a bulk import).
 use crate::Result;
 use dashmap::DashMap;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MedicineSummary {
@@ -51,6 +51,37 @@ impl MedicineIndex {
             idx.by_barcode.insert(code, (mid, mult));
         }
         Ok(idx)
+    }
+
+    /// Re-reads one medicine and its barcodes after a TD01 write (inactive medicines drop out of the index).
+    pub fn refresh_medicine(&self, conn: &Connection, id: i64) -> Result<()> {
+        self.remove_medicine(id);
+        let row = conn
+            .query_row(
+                "SELECT id, product_code, brand_name, generic_formula, strength, is_controlled_drug FROM medicines WHERE id = ?1 AND is_active = 1",
+                [id],
+                |r| {
+                    Ok(MedicineSummary {
+                        id: r.get(0)?,
+                        product_code: r.get(1)?,
+                        brand_name: r.get(2)?,
+                        generic_formula: r.get(3)?,
+                        strength: r.get(4)?,
+                        is_controlled: r.get::<_, i64>(5)? == 1,
+                    })
+                },
+            )
+            .optional()?;
+        if let Some(m) = row {
+            self.by_id.insert(m.id, m);
+            let mut st = conn.prepare("SELECT barcode, pack_multiplier_ea FROM medicine_barcodes WHERE medicine_id = ?1")?;
+            let rows = st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for b in rows {
+                let (code, mult) = b?;
+                self.by_barcode.insert(code, (id, mult));
+            }
+        }
+        Ok(())
     }
 
     pub fn upsert_medicine(&self, m: MedicineSummary) {

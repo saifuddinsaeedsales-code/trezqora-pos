@@ -16,6 +16,12 @@ pub enum CoreError {
     Auth(crate::auth::AuthError),
     /// Postings are blocked (clock lock or license expired); read-only still works.
     PostingBlocked(String),
+    /// Duplicate hard-block (Blueprint 4 TD01): the same normalized medicine already exists.
+    Duplicate {
+        existing_code: String,
+    },
+    /// The signed-in user's role or permission does not allow this action (re-checked in Rust).
+    Forbidden(String),
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;
@@ -33,6 +39,8 @@ impl fmt::Display for CoreError {
             CoreError::License(e) => write!(f, "license: {e}"),
             CoreError::Auth(e) => write!(f, "{e}"),
             CoreError::PostingBlocked(m) => write!(f, "posting blocked: {m}"),
+            CoreError::Duplicate { existing_code } => write!(f, "duplicate blocked: this medicine already exists as {existing_code}"),
+            CoreError::Forbidden(m) => write!(f, "not allowed: {m}"),
         }
     }
 }

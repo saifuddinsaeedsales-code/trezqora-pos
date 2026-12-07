@@ -86,7 +86,22 @@ fn width(doc_type: &str) -> usize {
 }
 
 pub const DOC_TYPES: &[&str] = &[
-    "INV", "RET-INV", "GRN", "RET-GP", "WO", "CRV", "SPV", "EXP", "HOLD", "CNT", "PO", "CUST", "SUP", "MED", "KIT",
+    "INV",
+    "RET-INV",
+    "GRN",
+    "GRN-OPENING",
+    "RET-GP",
+    "WO",
+    "CRV",
+    "SPV",
+    "EXP",
+    "HOLD",
+    "CNT",
+    "PO",
+    "CUST",
+    "SUP",
+    "MED",
+    "KIT",
 ];
 
 /// `INV-000123` on C1, `INV-C2-000123` on other counters.

@@ -4,9 +4,15 @@ use tauri::State;
 use trezqora_core::app::{self, SetupInput};
 use trezqora_core::auth::{self, AuthUser, Permissions};
 use trezqora_core::chain;
+use trezqora_core::discount::{DiscountInput, DiscountRule};
+use trezqora_core::drug::{Medicine, MedicineHit, MedicineInput};
+use trezqora_core::importer::{ImportResult, Preview};
+use trezqora_core::kits::{Kit, KitInput, SaltPair};
 use trezqora_core::license;
 use trezqora_core::machine::SystemProbe;
 use trezqora_core::recovery::Purpose;
+use trezqora_core::td;
+use trezqora_core::units::PackQty;
 use trezqora_core::util::Clock;
 use trezqora_core::CoreError;
 
@@ -356,4 +362,161 @@ pub async fn rehost_installation(state: State<'_, AppState>, recovery_code: Stri
     g.boot = Boot::NotBooted;
     ensure_boot(&mut g);
     Ok(())
+}
+
+// ------------------------------------------------------------------ TD01 Drug Master (Stage 2)
+// Each command re-checks the session here (locked/not signed in fails), and `trezqora_core::td` re-checks the
+// role (Owner-only writes, Owner PIN for discount matrix and import) and the posting lock.
+
+/// Signed-in, unlocked user plus the ready context; every TD01 command starts here.
+fn td_ctx(g: &Inner) -> Cmd<(&trezqora_core::app::CoreContext, AuthUser)> {
+    let user = g.session.require_user().map_err(err)?.clone();
+    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+    Ok((ctx, user))
+}
+
+#[tauri::command]
+pub async fn td_search(
+    state: State<'_, AppState>,
+    text: String,
+    limit: Option<i64>,
+    include_inactive: Option<bool>,
+) -> Cmd<Vec<MedicineHit>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::search(ctx, &u, &text, limit.unwrap_or(50), include_inactive.unwrap_or(false)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_get_medicine(state: State<'_, AppState>, id: i64) -> Cmd<Medicine> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::get(ctx, &u, id).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_create_medicine(state: State<'_, AppState>, input: MedicineInput, barcodes: Option<Vec<td::NewBarcode>>) -> Cmd<Medicine> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::create(ctx, &u, &input, &barcodes.unwrap_or_default(), &g.clock.now_utc()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_update_medicine(state: State<'_, AppState>, id: i64, expected_version: i64, input: MedicineInput) -> Cmd<Medicine> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::update(ctx, &u, id, expected_version, &input, &g.clock.now_utc()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_set_medicine_active(state: State<'_, AppState>, id: i64, active: bool) -> Cmd<Medicine> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::set_active(ctx, &u, id, active, &g.clock.now_utc()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_add_barcode(state: State<'_, AppState>, medicine_id: i64, barcode: td::NewBarcode) -> Cmd<Medicine> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::add_barcode(ctx, &u, medicine_id, &barcode, &g.clock.now_utc()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_remove_barcode(state: State<'_, AppState>, barcode_id: i64) -> Cmd<Medicine> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::remove_barcode(ctx, &u, barcode_id, &g.clock.now_utc()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_lookup_barcode(state: State<'_, AppState>, barcode: String) -> Cmd<Option<td::BarcodeHit>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    Ok(td::lookup_barcode(&ctx.index, &u, &barcode))
+}
+
+#[tauri::command]
+pub async fn td_pack_breakdown(state: State<'_, AppState>, medicine_id: i64, ea: i64) -> Cmd<PackQty> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::pack_breakdown(ctx, &u, medicine_id, ea).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_list_discounts(state: State<'_, AppState>) -> Cmd<Vec<DiscountRule>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::list_discounts(ctx, &u).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_save_discount(state: State<'_, AppState>, owner_pin: String, input: DiscountInput) -> Cmd<DiscountRule> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::save_discount(ctx, &u, &owner_pin, &input, &g.clock.now_utc()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_list_kits(state: State<'_, AppState>) -> Cmd<Vec<Kit>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::list_kits(ctx, &u).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_save_kit(state: State<'_, AppState>, input: KitInput) -> Cmd<Kit> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::save_kit(ctx, &u, &input, &g.clock.now_utc()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_list_salts(state: State<'_, AppState>) -> Cmd<Vec<SaltPair>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::list_salts(ctx, &u).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_save_salt(state: State<'_, AppState>, input: SaltPair) -> Cmd<SaltPair> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::save_salt(ctx, &u, &input, &g.clock.now_utc()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_remove_salt(state: State<'_, AppState>, id: i64) -> Cmd<()> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::remove_salt(ctx, &u, id, &g.clock.now_utc()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_import_template(state: State<'_, AppState>) -> Cmd<String> {
+    let g = lock(&state)?;
+    let (_, u) = td_ctx(&g)?;
+    td::import_template(&u).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_import_preview(state: State<'_, AppState>, file_name: String, bytes: Vec<u8>) -> Cmd<Preview> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    td::import_preview(ctx, &u, &file_name, &bytes, &g.clock.now_utc()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn td_import_commit(
+    state: State<'_, AppState>,
+    owner_pin: String,
+    file_name: String,
+    bytes: Vec<u8>,
+    file_digest: String,
+) -> Cmd<ImportResult> {
+    let mut g = lock(&state)?;
+    let u = g.session.require_user().map_err(err)?.clone();
+    let now = g.clock.now_utc();
+    let ctx = g.ctx.as_mut().ok_or("the system is not ready")?;
+    td::import_commit(ctx, &u, &owner_pin, &file_name, &bytes, &file_digest, &now).map_err(err)
 }
