@@ -1,0 +1,8 @@
+node_modules/
+dist/
+target/
+src-tauri/gen/
+*.log
+.env
+*.key
+!tools/trezqora-keygen/Cargo.lock

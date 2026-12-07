@@ -12,3 +12,7 @@
 - v5.2: Rust toolchain pinned to 1.88.0 in `rust-toolchain.toml`; bump deliberately.
 - v5.2: CI actions still use version tags (`@v4`, `@v2`, `@v0`). Commit SHAs could not be looked up from this environment; pin them to SHAs before first release (open item).
 - v5.2: FBR Tier-1, DRAP track-and-trace, code-signing certificate and salt-interaction data are research/approval items (Blueprint section 10), not assumed solved.
+- Stage 1: Rust toolchain bumped 1.88.0 -> 1.97.0 (new crate versions need it); bump again only deliberately.
+- Stage 1: Core logic lives in `src-tauri/core` (crate `trezqora-core`, no Tauri dependency, fully unit-tested); the Tauri crate is a thin command layer that re-checks session/role in Rust.
+- Stage 1: `trezqora-keygen` is its own workspace under `tools/`; the vendor private key is never in the repo or client build. `VENDOR_PUBLIC_KEY_HEX` in `license.rs` is a zero placeholder until the Owner runs `init-keys` and pastes the public key.
+- Stage 1: PIN checks run inside a SAVEPOINT so failed-attempt counters persist while successful-login side effects roll back on error.
