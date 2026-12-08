@@ -9,9 +9,10 @@ import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
 import { clockText } from "../lib/deck";
 import { PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { COPY_MAX, loadCopy, resetCopy, saveCopy, type HomeCopy } from "../lib/copy";
 import { profileApi, PROFILE_FIELDS, profileProblems, type PharmacyProfile } from "../lib/profile";
 
-const TABS = ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile"] as const;
+const TABS = ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile", "Screen text"] as const;
 
 /** TV01 — Compliance, Granular Rights, Verifier, Backup Vault + Disaster Recovery, LAN Sync Center, Pharmacy Profile (Owner only). */
 export default function Tv01({ initialTab }: EntryProps = {}) {
@@ -32,6 +33,7 @@ export default function Tv01({ initialTab }: EntryProps = {}) {
       {tab === "Backup vault" && <Vault {...props} />}
       {tab === "LAN sync" && <Lan {...props} />}
       {tab === "Pharmacy profile" && <ProfileForm {...props} />}
+      {tab === "Screen text" && <ScreenText />}
     </div>
   );
 }
@@ -410,6 +412,44 @@ function ProfileForm({ onError, onOk }: P) {
           <div className="my-2 border-y border-dashed border-black py-2">items, totals, payment</div>
           <div>{form.footer}</div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ Front page and dashboard wording (TV08)
+
+const TEXT_GROUPS: { title: string; fields: [keyof HomeCopy, string][] }[] = [
+  { title: "Front page", fields: [["frontKicker", "Small heading"], ["frontLine1", "Headline, first line"], ["frontLine2", "Headline, second line"], ["frontNote", "Note under headline"]] },
+  { title: "Dashboard", fields: [["dashLine1", "Headline, first line"], ["dashLine2", "Headline, second line"], ["dashNote", "Note under headline"]] },
+];
+
+function ScreenText() {
+  const [saved, setSaved] = useState(loadCopy);
+  const [form, setForm] = useState(saved);
+  const [note, setNote] = useState("");
+  useUnsaved("screen text", (Object.keys(form) as (keyof HomeCopy)[]).some((k) => form[k] !== saved[k]));
+  const apply = (next: HomeCopy, text: string) => { setSaved(next); setForm(next); setNote(text); };
+  return (
+    <div className="space-y-3 text-sm">
+      <p className="text-slate-500">Saved on this computer. A line left empty shows the default text.</p>
+      <div className="grid gap-3 md:grid-cols-2">
+        {TEXT_GROUPS.map((g) => (
+          <fieldset key={g.title} className="space-y-2 rounded border bg-panel p-3">
+            <legend className="px-1 font-bold">{g.title}</legend>
+            {g.fields.map(([k, label]) => (
+              <label key={k} className="block">
+                {g.title}: {label.toLowerCase()}
+                <input className={`${input} mt-1 w-full`} maxLength={COPY_MAX} value={form[k]} onChange={(e) => { setForm({ ...form, [k]: e.target.value }); setNote(""); }} />
+              </label>
+            ))}
+          </fieldset>
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        <button className={btn} onClick={() => { saveCopy(form); apply(loadCopy(), "Saved."); }}>Save text</button>
+        <button className={btnLight} onClick={() => apply(resetCopy(), "Default text restored.")}>Reset to default</button>
+        {note && <span role="status" className="text-green-700">{note}</span>}
       </div>
     </div>
   );

@@ -57,7 +57,7 @@ function quote(input: { lines: { medicineId: number; qtyEa: number; dosePattern:
 const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
   app_status: () => ({
     boot: "READY", error: null, machineId: "DEMO-MACHINE-0000", vendorKeyConfigured: false, plan: "DEMO", licenseState: "DEMO",
-    licenseDaysLeft: 99, clockState: "OK", postingAllowed: true, user, locked,
+    licenseDaysLeft: 99, clockState: "OK", postingAllowed: true, user, locked, counterCode: "C1",
   }),
   login: () => user,
   logout: () => undefined,
@@ -89,7 +89,21 @@ const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
     return m ? [{ medicineId: m.id, qtyEa: 1 }] : [];
   },
   pos_quote: (a) => quote(a.input as Parameters<typeof quote>[0]),
-  pos_dose: () => { throw "DEMO DATA preview: the dose calculator runs in the desktop app"; },
+  // Preview only: the real calculator is Rust (dose.rs).
+  pos_dose: (a) => {
+    const med = MEDS.find((x) => x.id === a.medicineId);
+    const liquid = med?.form === "SYRUP" || med?.form === "DROPS";
+    const ml = /^(\d+(\.\d)?)ML\s+/.exec(String(a.pattern).trim().toUpperCase());
+    if (liquid !== !!ml) throw liquid ? "liquids need the dose in ml, like 5ml 1-1-1" : "ml doses are only for syrups and drops";
+    const pattern = String(a.pattern).trim().toUpperCase().slice(ml ? ml[0].length : 0);
+    const freq: Record<string, number> = { OD: 1, BD: 2, TDS: 3, QID: 4, Q4H: 6, Q6H: 4, Q8H: 3, Q12H: 2, Q24H: 1 };
+    const perDay = freq[pattern] ?? (/^(\d+(\.5)?)(-\d+(\.5)?){1,3}$/.test(pattern) ? pattern.split("-").reduce((t, n) => t + Number(n), 0) : 0);
+    const m = /^(\d{1,4})([DWM]?)$/.exec(String(a.duration).trim().toUpperCase());
+    const days = m ? Number(m[1]) * (m[2] === "W" ? 7 : m[2] === "M" ? 30 : 1) : 0;
+    if (!perDay || !days) throw "DEMO DATA preview: use a dose like 1-0-1 or BD, and days like 5";
+    const totalMl = ml ? Math.ceil(Number(ml[1]) * perDay * days) : 0;
+    return { daysSupply: days, qtyEa: ml ? Math.ceil(totalMl / (med?.ml || 1)) : Math.ceil(perDay * days), totalMl, scheduleEn: "", scheduleRomanUr: "" };
+  },
   pos_post: (a) => {
     const q = quote(a.input as Parameters<typeof quote>[0]);
     const n = `INV-DEMO-${String(invSeq++).padStart(6, "0")}`;

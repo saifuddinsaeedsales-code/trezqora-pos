@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { GlobeCross } from "../brand/TrezqoraLogo";
 import { api, message, type UserDto } from "../lib/api";
-import { COPY_MAX, loadCopy, resetCopy, saveCopy, type HomeCopy } from "../lib/copy";
+import { loadCopy, type HomeCopy } from "../lib/copy";
+import { clampNav, loadNavWidth, NAV_DEFAULT, saveNavWidth } from "../lib/navWidth";
 import { clockText, ledgerFromChain } from "../lib/deck";
-import { useEscLayer, useUnsaved } from "../lib/guard";
 import { findTcode, hasRight } from "../lib/tcodes";
 import { displayText } from "../lib/terms";
 import { formatPaisa } from "../lib/td";
@@ -12,7 +12,7 @@ import { tm, tp } from "../lib/tp";
 import { useApp } from "../store/app";
 import { openTcode } from "../store/nav";
 import CommandTree from "./CommandTree";
-import { btn, btnLight, input, mono } from "./ui";
+import { btnLight, mono } from "./ui";
 
 /** Rust returns at most this many stock rows; a full page means a total could be incomplete. */
 const STOCK_ROW_LIMIT = 5000;
@@ -26,72 +26,66 @@ export default function Tx01() {
   const homeTab = useApp((s) => s.homeTab);
   const cart = useApp((s) => s.cart);
   const loadTx01 = useApp((s) => s.loadTx01);
-  const [copy, setCopy] = useState(loadCopy);
-  const [editing, setEditing] = useState(false);
+  const [copy] = useState(loadCopy);
+  const [navWidth, setNavWidth] = useState(loadNavWidth);
   useEffect(() => { void loadTx01(); }, [loadTx01]);
-  useEffect(() => { setEditing(false); }, [homeTab]);
   if (!user) return null;
-  const owner = user.role === "OWNER";
-  const editButton = owner && <button className="text-xs text-mute underline" onClick={() => setEditing(true)}>Edit text</button>;
+  const front = homeTab === "front";
   return (
-    <div className={homeTab === "front" ? "home" : "home home-full"}>
-      {homeTab === "front" && <CommandTree user={user} />}
+    <div className={front ? "home" : "home home-full"} style={{ "--nav": `${navWidth}rem` } as React.CSSProperties}>
+      {front && <CommandTree user={user} />}
+      {front && <Resizer width={navWidth} onChange={(w) => { setNavWidth(w); saveNavWidth(w); }} />}
       <div className="home-main">
         {cart.length > 0 && (
           <button className="rounded-xl border-2 border-accent bg-panel px-3 py-1.5 text-left text-sm" onClick={() => openTcode("TS01")}>
             ● Bill in progress: <b className={mono}>{cart.length}</b> line(s) kept. Open the bill
           </button>
         )}
-        {editing && <CopyEditor copy={copy} tab={homeTab} onClose={(c) => { if (c) setCopy(c); setEditing(false); }} />}
-        {homeTab === "front" ? <Front copy={copy} edit={editButton} /> : <Dashboard user={user} copy={copy} edit={editButton} />}
+        {front ? <Front copy={copy} /> : <Dashboard user={user} copy={copy} />}
       </div>
     </div>
   );
 }
 
-function Front({ copy, edit }: { copy: HomeCopy; edit: React.ReactNode }) {
-  const pharmacy = useApp((s) => s.profile?.name);
+/** Drag the edge of the command tree (or use the arrow keys) to size it; double-click restores the default. */
+function Resizer({ width, onChange }: { width: number; onChange: (rem: number) => void }) {
+  const drag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const left = e.currentTarget.parentElement?.getBoundingClientRect().left ?? 0;
+    onChange(clampNav((e.clientX - left) / rem));
+  };
+  return (
+    <div
+      role="separator" aria-orientation="vertical" aria-label="Resize navigation" aria-valuenow={Math.round(width)} tabIndex={0}
+      title="Drag to resize. Double-click to reset." className="nav-resizer"
+      onPointerDown={(e) => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); }}
+      onPointerMove={drag}
+      onDoubleClick={() => onChange(NAV_DEFAULT)}
+      onKeyDown={(e) => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        onChange(clampNav(width + (e.key === "ArrowRight" ? 1 : -1)));
+      }}
+    />
+  );
+}
+
+function Front({ copy }: { copy: HomeCopy }) {
+  const profile = useApp((s) => s.profile);
   return (
     <section className="deck-card hero">
-      <div className="min-w-0 flex-1">
-        <p className="text-xs font-bold tracking-[0.25em] text-mute">{copy.frontKicker}</p>
-        <h2 className="hero-title">{copy.frontLine1}<br /><span className="text-accent">{copy.frontLine2}</span></h2>
-        <p className="text-sm text-mute">{copy.frontNote}</p>
-        <div className="mt-3">{edit}</div>
+      <div className="hero-text">
+        <p className="hero-kicker">{copy.frontKicker}</p>
+        <h2 className="hero-title">{copy.frontLine1}<br /><span className="hero-glow">{copy.frontLine2}</span></h2>
+        <p className="text-mute">{copy.frontNote}</p>
       </div>
-      <div className="flex shrink-0 flex-col items-center gap-3">
-        <GlobeCross className="hero-art" label="Globe with pharmacy plus" />
-        <p className="max-w-[18rem] text-center text-xl font-bold tracking-[0.3em] break-words">{(pharmacy || "PHARMACY").toUpperCase()}</p>
+      <div className="hero-emblem">
+        <div className="hero-rings"><GlobeCross className="hero-art" label="Globe with pharmacy plus" /></div>
+        <p className="max-w-[20rem] text-center text-xl font-extrabold tracking-[0.28em] break-words">{(profile?.name || "PHARMACY").toUpperCase()}</p>
+        {profile?.tagline && <p className="text-sm text-mute">{profile.tagline}</p>}
       </div>
     </section>
-  );
-}
-
-const COPY_LABELS: Record<keyof HomeCopy, string> = {
-  frontKicker: "Small heading", frontLine1: "Headline, first line", frontLine2: "Headline, second line", frontNote: "Note under headline",
-  dashLine1: "Headline, first line", dashLine2: "Headline, second line", dashNote: "Note under headline",
-};
-
-function CopyEditor({ copy, tab, onClose }: { copy: HomeCopy; tab: "front" | "dashboard"; onClose: (saved: HomeCopy | null) => void }) {
-  const [form, setForm] = useState(copy);
-  const keys = (Object.keys(COPY_LABELS) as (keyof HomeCopy)[]).filter((k) => k.startsWith(tab === "front" ? "front" : "dash"));
-  useUnsaved("front page text", keys.some((k) => form[k] !== copy[k]));
-  useEscLayer(true, "modal", () => onClose(null));
-  return (
-    <div className="deck-card space-y-2 p-3 text-sm">
-      <b>Edit text (saved on this computer)</b>
-      {keys.map((k) => (
-        <label key={k} className="block">
-          {COPY_LABELS[k]}
-          <input className={`${input} mt-1 w-full`} maxLength={COPY_MAX} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
-        </label>
-      ))}
-      <div className="flex gap-2">
-        <button className={btn} onClick={() => { saveCopy(form); onClose(loadCopy()); }}>Save</button>
-        <button className={btnLight} onClick={() => onClose(resetCopy())}>Reset to default</button>
-        <button className={btnLight} onClick={() => onClose(null)}>Cancel</button>
-      </div>
-    </div>
   );
 }
 
@@ -117,7 +111,7 @@ const ready = <T,>(v: Load<T>): v is T => v !== undefined && v !== null && v !==
 const stateText = <T,>(v: Load<T>) => (v === undefined ? "…" : v === null ? "Not available" : "Error");
 const countText = <T,>(v: Load<T[]>) => (ready(v) ? String(v.length) : stateText(v));
 
-function Dashboard({ user, copy, edit }: { user: UserDto; copy: HomeCopy; edit: React.ReactNode }) {
+function Dashboard({ user, copy }: { user: UserDto; copy: HomeCopy }) {
   const owner = user.role === "OWNER";
   const canStock = hasRight(user, "ti_view_stock");
   const stock = useLoad<StockRow[]>(canStock, () => ti.stock({ text: "", coldOnly: false, lowOnly: false }));
@@ -140,7 +134,7 @@ function Dashboard({ user, copy, edit }: { user: UserDto; copy: HomeCopy; edit: 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="border-l-4 border-accent pl-4">
           <h2 className="dash-title">{copy.dashLine1}<br /><span className="text-accent">{copy.dashLine2}</span></h2>
-          <p className="text-sm text-mute">{copy.dashNote} {edit}</p>
+          <p className="text-sm text-mute">{copy.dashNote}</p>
         </div>
         <div className="insights">
           <div className="insight insight-1"><b className="text-xs">Today's Insight</b><span className="text-lg font-bold text-accent">{sales}</span><span className="text-xs text-mute">sales trend</span></div>

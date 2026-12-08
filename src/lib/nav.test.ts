@@ -42,7 +42,7 @@ describe("T-Code directory", () => {
       TM01: ["Receive (GRN)", "Urgent receive", "Return to supplier", "Claims", "Write-off", "Recall"],
       TI01: ["Stock", "Expiry radar", "Blocked / recalled", "Dead stock", "Discrepancies", "Cycle count"],
       TF01: ["Blind closing", "Customer Credit recovery", "Expense", "Supplier payment", "Statements", "Shift reports"],
-      TV01: ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile"],
+      TV01: ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile", "Screen text"],
     };
     for (const [screen, list] of Object.entries(tabs)) for (const tab of list) expect(views).toContain(`${screen}:${tab}`);
     for (const t of ALL_TCODES) expect(tabs[t.screen]).toContain(t.tab);
