@@ -12,6 +12,7 @@ export interface StatusDto {
   licenseState: string | null;
   licenseDaysLeft: number | null;
   clockState: string | null;
+  counterCode?: string | null;
   postingAllowed: boolean;
   user: UserDto | null;
   locked: boolean;

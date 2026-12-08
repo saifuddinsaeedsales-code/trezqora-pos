@@ -79,6 +79,7 @@ pub struct StatusDto {
     posting_allowed: bool,
     user: Option<UserDto>,
     locked: bool,
+    counter_code: Option<String>,
 }
 
 fn status_of(g: &Inner) -> StatusDto {
@@ -102,6 +103,7 @@ fn status_of(g: &Inner) -> StatusDto {
         posting_allowed: st.as_ref().is_some_and(|s| s.posting_allowed),
         user: g.session.user().map(user_dto),
         locked: g.session.is_locked(),
+        counter_code: g.ctx.as_ref().map(|c| c.env.counter_code.clone()),
     }
 }
 

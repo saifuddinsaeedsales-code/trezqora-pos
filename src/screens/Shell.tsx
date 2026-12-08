@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import TrezqoraLogo from "../brand/TrezqoraLogo";
+import TrezqoraLogo, { GlobeCross } from "../brand/TrezqoraLogo";
 import { closeTopLayer, useEscLayer } from "../lib/guard";
-import { ALL_TCODES } from "../lib/tcodes";
+import { ALL_TCODES, BRANCHES } from "../lib/tcodes";
 import { HOME, OWNER_PANEL, useApp } from "../store/app";
 import { goHome, openOwnerPanel, signOut } from "../store/nav";
 import LeaveDialog from "./LeaveDialog";
 import OmniBar, { OMNI_ID } from "./OmniBar";
 import Tx01 from "./Tx01";
+import { ModuleIcon } from "./moduleIcon";
 import Owner from "./Owner";
 import Td01 from "./Td01";
 import Tp01 from "./Tp01";
@@ -69,18 +70,17 @@ export default function Shell() {
   const entry = ALL_TCODES.find((t) => t.code === screen);
   const Screen = entry ? SCREENS[entry.screen] : null;
   const title = screen === OWNER_PANEL ? "Licence & backup" : entry?.label ?? "";
+  const branch = BRANCHES.find((b) => b.items.some((t) => t.code === screen));
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex items-center gap-3 border-b border-edge/50 bg-field px-4 py-2">
-        {front ? <HomeHeader /> : screen === HOME ? <DashboardHeader /> : (
-          <div className="flex min-w-0 flex-1 items-center gap-3">
-            <button aria-label="Back to the front page" title="Front page (Esc)" onClick={() => goHome(focusOmni)} className="shrink-0 rounded-lg border px-3 py-1 hover:bg-sel">←</button>
-            <h1 className="truncate text-lg font-bold">{title}</h1>
-          </div>
+        {screen === "TS01" ? <PosHeader /> : front ? <HomeHeader /> : screen === HOME ? <DashboardHeader /> : (
+          <ModuleHeading branch={branch?.no ?? "06"} section={branch?.title ?? "ADMINISTRATION"} title={title} />
         )}
         <ShiftPill />
         <UserPill isOwner={isOwner} />
+        {screen === "TS01" && <CounterPills />}
       </header>
       {banner && <div role="alert" className="bg-amber-200 px-4 py-1 text-sm font-bold">⚠ {banner}</div>}
       <main className={`min-h-0 flex-1 overflow-auto ${entry?.screen === "TS01" ? "flex flex-col px-3 py-2" : screen === HOME ? "p-3" : "p-4"}`}>
@@ -94,12 +94,55 @@ export default function Shell() {
   );
 }
 
+export const POS_SCAN_SLOT = "pos-scan-slot";
+
+const counterNo = (code: string | null | undefined) => Number(code?.replace(/\D/g, "") || 1);
+
+/** TS01 only: brand and the scan box (filled by the counter screen). */
+function PosHeader() {
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-4">
+      <button title="Front page (Esc)" aria-label="TREZQORA, back to the front page" onClick={() => goHome(focusOmni)} className="flex shrink-0 items-center gap-3 rounded-lg">
+        <GlobeCross className="h-10 w-10" />
+        <h1 className="whitespace-nowrap text-lg font-extrabold">TREZ<span className="text-accent">Q</span>ORA PHARMACY</h1>
+      </button>
+      <div id={POS_SCAN_SLOT} className="relative min-w-0 flex-1" />
+    </div>
+  );
+}
+
+function CounterPills() {
+  const code = useApp((s) => s.status?.counterCode);
+  const ready = useApp((s) => s.status?.postingAllowed);
+  return (
+    <>
+      <span className="pos-pill pos-counter">Counter {counterNo(code)}</span>
+      <span className={`pos-pill ${ready ? "text-green-700" : "text-bad"}`}>● {ready ? "Ready" : "Blocked"}</span>
+    </>
+  );
+}
+
+/** Modules show their own name only, with no back arrow: Esc (or clicking the heading) returns to the front page. */
+function ModuleHeading({ branch, section, title }: { branch: string; section: string; title: string }) {
+  return (
+    <div className="flex min-w-0 flex-1 items-center">
+      <button title="Front page (Esc)" onClick={() => goHome(focusOmni)} className="module-heading">
+        <span className="module-badge"><ModuleIcon branch={branch} className="h-5 w-5" /></span>
+        <span className="min-w-0">
+          <span className="block text-[0.65rem] font-bold tracking-[0.22em] text-accent">{section}</span>
+          <h1 className="truncate text-xl font-extrabold leading-tight">{title}</h1>
+        </span>
+      </button>
+    </div>
+  );
+}
+
 /** Front page only: brand and the Omni-Bar. */
 function HomeHeader() {
   return (
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
       <TrezqoraLogo />
-      <div className="flex min-w-[16rem] flex-1 justify-center"><div className="flex w-full max-w-2xl"><OmniBar /></div></div>
+      <div className="ml-4 flex min-w-[15rem] max-w-md flex-1"><OmniBar /></div>
     </div>
   );
 }

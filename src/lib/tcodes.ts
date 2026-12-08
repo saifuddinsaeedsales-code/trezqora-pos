@@ -15,7 +15,7 @@ export interface Branch { no: string; title: string; items: TCode[] }
 
 export const BRANCHES: Branch[] = [
   { no: "01", title: "COUNTER SALES", items: [
-    { code: "TS01", label: "Counter POS Billing", screen: "TS01", tab: "Counter sale", need: ["pos_sale"] },
+    { code: "TS01", label: "POS", screen: "TS01", tab: "Counter sale", need: ["pos_sale"] },
     { code: "TS02", label: "Held / Parked Bills", screen: "TS01", tab: "Counter sale", intent: "held", need: ["pos_sale"] },
     { code: "TS03", label: "Customer Return & Credit Reversal", screen: "TS01", tab: "Customer return", need: ["pos_sale", "pos_return"] },
   ] },
@@ -64,6 +64,7 @@ export const BRANCHES: Branch[] = [
     { code: "TV05", label: "Chain Verifier", screen: "TV01", tab: "Verifier", need: [] },
     { code: "TV06", label: "Narcotics & Recall Reports", screen: "TV01", tab: "Reports", need: [] },
     { code: "TV07", label: "Pharmacy Profile", screen: "TV01", tab: "Pharmacy profile", need: [] },
+    { code: "TV08", label: "Front & Dashboard Text", screen: "TV01", tab: "Screen text", need: [] },
   ] },
 ];
 

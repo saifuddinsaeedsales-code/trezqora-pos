@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { message } from "../lib/api";
 import { isTauri } from "../lib/invoke";
 import { formatPaisa, td, type MedicineHit } from "../lib/td";
 import { rupeesToPaisa } from "../lib/tp";
 import {
-  CHANNELS, REFUND_MODES, changeDue, emptyPatient, errorTarget, fillPayments, looksLikeCode, toSaleInput, ts,
+  CHANNELS, REFUND_MODES, changeDue, emptyPatient, errorTarget, fillPayments, looksLikeCode, toSaleInput, ts, unitName,
   type CartLine, type Channel, type Customer, type HeldBill, type InvoiceView, type PatientInput, type Quote, type Receipt, type SaleResult, type Shift,
 } from "../lib/ts";
 import { parseOmni } from "../lib/omnibar";
 import { useEscLayer, useUnsaved } from "../lib/guard";
 import { useApp } from "../store/app";
-import { openTcode } from "../store/nav";
+import { goHome, openTcode } from "../store/nav";
+import { findTcode } from "../lib/tcodes";
 import ReceiptPreview from "./ReceiptPreview";
 import { NoRight, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
 
@@ -140,7 +142,7 @@ function Sale({ onError }: ErrProps) {
 
   const addMedicine = useCallback(async (medicineId: number, qty: number) => {
     const m = await td.get(medicineId);
-    setCart((c) => [...c, { key: keySeq++, medicineId, label: `${m.brandName} ${m.strength}`.trim(), qtyEa: qty, dosePattern: "", durationCode: "", verify: [] }]);
+    setCart((c) => [...c, { key: keySeq++, medicineId, label: `${m.brandName} ${m.strength}`.trim(), formula: m.genericFormula, form: m.dosageForm, qtyEa: qty, dosePattern: "", durationCode: "", verify: [] }]);
     setDone(null);
   }, [setCart]);
 
@@ -167,6 +169,17 @@ function Sale({ onError }: ErrProps) {
     scanRef.current?.focus();
   }, [takePending, resolve, pendingCount]);
   useEffect(() => { setOnCounter(true); return () => setOnCounter(false); }, [setOnCounter]);
+  const user = useApp((s) => s.status?.user);
+  const [slot] = useState(() => document.getElementById("pos-scan-slot"));
+  const [heldCount, setHeldCount] = useState<number | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const refreshHeld = useCallback(() => { ts.held().then((h) => setHeldCount(h.length)).catch(() => setHeldCount(null)); }, []);
+  useEffect(() => { refreshHeld(); }, [refreshHeld]);
+  useEffect(() => {
+    if (!confirmClear) return;
+    const h = setTimeout(() => setConfirmClear(false), 4000);
+    return () => clearTimeout(h);
+  }, [confirmClear]);
 
   useUnsaved("TS01 bill", cart.length > 0 || customer !== null || Object.values(legs).some((v) => v?.trim()) || tendered.trim() !== "" || Object.values(patient).some((v) => v.trim()) || refillPhone.trim() !== "");
   useEscLayer(hits.length > 0, "dropdown", () => setHits([]));
@@ -247,21 +260,32 @@ function Sale({ onError }: ErrProps) {
     setCart((c) => c.filter((_, j) => j !== i));
   }, [setCart]);
 
+  const holdBill = useCallback(() => {
+    const c = useApp.getState().cart;
+    if (!c.length) return;
+    ts.hold(customer?.id ?? null, JSON.stringify(c)).then(() => { setCart(() => []); setCustomer(null); onError(""); refreshHeld(); }).catch((er) => onError(message(er)));
+  }, [customer, setCart, onError, refreshHeld]);
+  const showHeld = useCallback(() => { ts.held().then(setHeld).catch((er) => onError(message(er))); }, [onError]);
+  const removeSelected = useCallback(() => removeLine(badLine ?? useApp.getState().cart.length - 1), [removeLine, badLine]);
+
+  /** Second click confirms; every removed line is audit-logged like F8. */
+  function clearCart() {
+    if (!confirmClear) { setConfirmClear(true); return; }
+    for (const l of useApp.getState().cart) void ts.lineCancel(l.medicineId, l.qtyEa).catch(() => undefined);
+    setCart(() => []); setBadLine(null); setConfirmClear(false); scanRef.current?.focus();
+  }
+
   // Locked key-map for this screen.
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); void post(); }
-      else if (e.key === "F2") {
-        e.preventDefault();
-        const c = useApp.getState().cart;
-        if (!c.length) return;
-        ts.hold(customer?.id ?? null, JSON.stringify(c)).then(() => { setCart(() => []); setCustomer(null); onError(""); }).catch((er) => onError(message(er)));
-      } else if (e.key === "F3") { e.preventDefault(); ts.held().then(setHeld).catch((er) => onError(message(er))); }
-      else if (e.key === "F8") { e.preventDefault(); removeLine(badLine ?? useApp.getState().cart.length - 1); }
+      else if (e.key === "F2") { e.preventDefault(); holdBill(); }
+      else if (e.key === "F3") { e.preventDefault(); showHeld(); }
+      else if (e.key === "F8") { e.preventDefault(); removeSelected(); }
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [post, removeLine, badLine, customer, setCart, onError]);
+  }, [post, holdBill, showHeld, removeSelected]);
 
   // Printer problems arrive as an event after the sale has committed.
   useEffect(() => {
@@ -277,23 +301,38 @@ function Sale({ onError }: ErrProps) {
     try {
       await recallInto(h, setCart);
       setHeld(null);
+      refreshHeld();
       scanRef.current?.focus();
     } catch (e) { onError(message(e)); }
   }
 
   function setLine(i: number, patch: Partial<CartLine>) { setCart((c) => c.map((l, j) => (j === i ? { ...l, ...patch } : l))); }
-  async function calc(i: number) {
-    const l = cart[i];
-    try { const d = await ts.dose(l.medicineId, l.dosePattern, l.durationCode); setLine(i, { qtyEa: d.qtyEa }); onError(""); }
-    catch (e) { onError(`Line ${i + 1}: ${message(e)}`); setBadLine(i); }
+  /** Dose + Days fill the quantity (Rust calculator). While typing it fills silently; on leaving the box (`report`) it only
+   *  shows what is wrong and never writes Qty, so a hand-changed quantity is not overwritten. */
+  async function autoQty(key: number, report: boolean) {
+    const at = useApp.getState().cart.findIndex((x) => x.key === key);
+    const l = useApp.getState().cart[at];
+    if (!l || !l.dosePattern.trim() || !l.durationCode.trim()) return;
+    const same = (x: CartLine) => x.key === key && x.dosePattern === l.dosePattern && x.durationCode === l.durationCode;
+    try {
+      const d = await ts.dose(l.medicineId, l.dosePattern, l.durationCode);
+      if (report) onError("");
+      else setCart((c) => c.map((x) => (same(x) ? { ...x, qtyEa: d.qtyEa } : x)));
+    } catch (e) {
+      if (report) { onError(`Line ${at + 1}: ${message(e)}`); setBadLine(at); }
+    }
+  }
+  function setCourse(i: number, patch: Pick<Partial<CartLine>, "dosePattern" | "durationCode">) {
+    const key = cart[i].key;
+    setLine(i, patch);
+    void autoQty(key, false);
   }
   const qLine = (i: number) => quote?.lines[i];
   const needsRefill = quote?.lines.some((l) => l.daysSupply >= 15) ?? false;
 
-  return (
-    <div className="pos text-sm" onMouseUp={(e) => { if (!(e.target as HTMLElement).closest("input,select,textarea,button,li,label,tr")) scanRef.current?.focus(); }}>
-      <div className="pos-work">
-        <div className="relative">
+  const scanBox = (
+    <div className="relative">
+      <svg aria-hidden="true" viewBox="0 0 24 24" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-accent" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" /></svg>
           <input ref={scanRef} autoFocus aria-label="Medicine or barcode" value={text} onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") { e.preventDefault(); setSel((s) => Math.min(s + 1, hits.length - 1)); }
@@ -305,7 +344,7 @@ function Sale({ onError }: ErrProps) {
                 else void resolve(text);
               }
             }}
-            placeholder="Scan barcode / KIT code, or type 2*panadol and Enter" className="w-full rounded-lg border-2 border-accent p-2 text-base" />
+            placeholder="Scan barcode / KIT code, or type 2*panadol and Enter" className="pos-scan" />
           {hits.length > 0 && (
             <ul className="absolute z-10 mt-1 max-h-72 w-full divide-y overflow-auto rounded border bg-panel shadow">
               {hits.map((h, i) => (
@@ -316,50 +355,92 @@ function Sale({ onError }: ErrProps) {
               ))}
             </ul>
           )}
-        </div>
+    </div>
+  );
+  const units = cart.reduce((a, l) => a + l.qtyEa, 0);
+  const mode: Channel | "SPLIT" = !Object.values(legPaisa).some((v) => v) ? "CASH" : total > 0 && legPaisa.CARD === total ? "CARD" : total > 0 && legPaisa.BANK_ONLINE === total ? "BANK_ONLINE" : "SPLIT";
+  const payAll = (c: "CASH" | "CARD" | "BANK_ONLINE") => setLegs(c === "CASH" || !total ? {} : { [c]: (total / 100).toFixed(2) });
+  const canOpenCode = (code: string) => !!user && findTcode(user, code) !== null;
+
+  return (
+    <div className="pos text-sm" onMouseUp={(e) => { if (!(e.target as HTMLElement).closest("input,select,textarea,button,li,label,tr")) scanRef.current?.focus(); }}>
+      {slot ? createPortal(scanBox, slot) : <div className="pos-fallback">{scanBox}</div>}
+      <div className="pos-work">
         {quote && quote.saltAdvisories.length > 0 && (
           <div className="rounded bg-amber-100 px-3 py-2">⚠ Salt advisory: {quote.saltAdvisories.map((s) => `${s.saltA} + ${s.saltB} (${s.severity}) ${s.warningNote}`).join("; ")}</div>
         )}
         {quote && quote.coldChain.length > 0 && (
           <div className="rounded bg-blue-600 px-3 py-2 font-semibold text-white">❄ Cold chain: give an ice pack with {quote.coldChain.join(", ")}</div>
         )}
-        <div className={`pos-lines rounded-xl border bg-panel ${flash ? "ring-4 ring-green-500" : ""}`}>
-        <table className="w-full">
-          <thead className="sticky top-0 z-[1] bg-panel text-left text-xs text-slate-500">
-            <tr><th className="p-2">#</th><th>Item</th><th>Qty EA</th><th>Dose</th><th>Days</th><th />{(quote?.verifyRequired || cart.length > 0) && <th>Verify scans</th>}<th className="pr-2 text-right">Amount</th></tr>
-          </thead>
-          <tbody>
-            {cart.length === 0 && <tr><td colSpan={8} className="p-3 text-slate-500">Empty bill. F3 recalls a held bill.</td></tr>}
-            {cart.map((l, i) => {
-              const ql = qLine(i);
-              return (
-                <tr key={l.key} className={`border-t ${badLine === i ? "bg-red-100" : ""}`} onClick={() => setBadLine(i)}>
-                  <td className={`p-2 ${mono}`}>{badLine === i && <span title="Selected / check this line">▶ </span>}{i + 1}</td>
-                  <td>{l.label} {ql?.controlled && <span className="rounded bg-red-200 px-1 text-xs">CONTROLLED</span>} {ql?.coldChain && "❄"}
-                    {ql?.schedule && <div className="text-xs text-slate-500">{ql.schedule}</div>}</td>
-                  <td><input className={`${input} w-16`} value={l.qtyEa} onChange={(e) => setLine(i, { qtyEa: Number(e.target.value.replace(/\D/g, "")) || 0 })} /></td>
-                  <td><input className={`${input} w-24`} value={l.dosePattern} placeholder="1-0-1" onChange={(e) => setLine(i, { dosePattern: e.target.value })} /></td>
-                  <td><input className={`${input} w-14`} value={l.durationCode} placeholder="5D" onChange={(e) => setLine(i, { durationCode: e.target.value })} /></td>
-                  <td><button className="text-xs underline disabled:opacity-40" disabled={!l.dosePattern || !l.durationCode} onClick={() => void calc(i)}>calc</button></td>
-                  <td>
-                    <input className={`${input} w-40`} placeholder={ql ? `${l.verify.length}/${ql.verifyNeeded} scanned` : "scan pack"}
-                      onKeyDown={(e) => {
-                        if (e.key !== "Enter") return;
-                        e.preventDefault();
-                        const v = (e.target as HTMLInputElement).value.trim();
-                        if (v) setLine(i, { verify: [...l.verify, v] });
-                        (e.target as HTMLInputElement).value = "";
-                      }} />
-                    {l.verify.length > 0 && <button className="ml-1 text-xs underline" onClick={() => setLine(i, { verify: [] })}>clear {l.verify.length}</button>}
-                  </td>
-                  <td className={`${mono} pr-2 text-right`}>{ql ? formatPaisa(ql.lineTotalPaisa) : "—"}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        </div>
+        <section className={`pos-box pos-cart ${flash ? "ring-4 ring-green-500" : ""}`}>
+          <h2 className="pos-title">ACTIVE CART / BILLING TABLE</h2>
+          <div className="pos-lines">
+            <datalist id="dose-solid">{["1-0-1", "1-1-1", "1-0-0", "0-0-1", "0.5-0-0.5", "1-1-1-1", "OD", "BD", "TDS", "QID", "Q6H", "Q8H", "Q12H"].map((d) => <option key={d} value={d} />)}</datalist>
+            <datalist id="dose-liquid">{["5ml 1-0-1", "5ml 1-1-1", "5ml 0-0-1", "2.5ml BD", "2.5ml TDS", "10ml TDS"].map((d) => <option key={d} value={d} />)}</datalist>
+            <table className="pos-table">
+              <thead>
+                <tr><th>#</th><th>Item Name / Formula</th><th>Batch/Exp scan</th><th>Unit</th><th className="text-right">Price</th><th>Dose</th><th>Days</th><th className="text-center">Qty</th><th className="text-right">Total (Rs.)</th></tr>
+              </thead>
+              <tbody>
+                {cart.length === 0 && <tr><td colSpan={9} className="text-mute">Empty bill. F3 recalls a held bill.</td></tr>}
+                {cart.map((l, i) => {
+                  const ql = qLine(i);
+                  return (
+                    <tr key={l.key} className={badLine === i ? "bg-red-100" : ""} onClick={() => setBadLine(i)}>
+                      <td className={mono}>{badLine === i && <span title="Selected / check this line">▶ </span>}{i + 1}</td>
+                      <td>
+                        <b className="block">{l.label} {ql?.controlled && <span className="rounded bg-red-200 px-1 text-xs">CONTROLLED</span>} {ql?.coldChain && "❄"}</b>
+                        {l.formula && <span className="block text-xs text-mute">Formula: {l.formula}</span>}
+                        {ql?.schedule && <span className="block text-xs text-mute">{ql.schedule}</span>}
+                      </td>
+                      <td>
+                        <input className={`${input} w-28`} aria-label={`Line ${i + 1} batch and expiry scan`} placeholder={ql ? `${l.verify.length}/${ql.verifyNeeded} scanned` : "scan pack"}
+                          onKeyDown={(e) => {
+                            if (e.key !== "Enter") return;
+                            e.preventDefault();
+                            const v = (e.target as HTMLInputElement).value.trim();
+                            if (v) setLine(i, { verify: [...l.verify, v] });
+                            (e.target as HTMLInputElement).value = "";
+                          }} />
+                        {l.verify.length > 0 && <button className="ml-1 text-xs underline" onClick={() => setLine(i, { verify: [] })}>clear {l.verify.length}</button>}
+                      </td>
+                      <td>{unitName(l.form)}</td>
+                      <td className={`${mono} text-right`}>{ql && ql.qtyEa > 0 ? formatPaisa(Math.round(ql.grossPaisa / ql.qtyEa)) : "—"}</td>
+                      <td>
+                        <input className={`${input} w-28`} list={l.form === "SYRUP" || l.form === "DROPS" ? "dose-liquid" : "dose-solid"} aria-label={`Line ${i + 1} dose`} value={l.dosePattern} placeholder="select"
+                          onChange={(e) => setCourse(i, { dosePattern: e.target.value })} onBlur={() => void autoQty(l.key, true)} />
+                      </td>
+                      <td>
+                        <input className={`${input} w-14`} aria-label={`Line ${i + 1} duration`} value={l.durationCode} placeholder="days"
+                          onChange={(e) => setCourse(i, { durationCode: e.target.value })} onBlur={() => void autoQty(l.key, true)} />
+                      </td>
+                      <td>
+                        <div className="qty">
+                          <button aria-label={`Line ${i + 1} less`} disabled={l.qtyEa <= 1} onClick={() => setLine(i, { qtyEa: l.qtyEa - 1 })}>−</button>
+                          <input aria-label={`Line ${i + 1} quantity`} value={l.qtyEa} onChange={(e) => setLine(i, { qtyEa: Number(e.target.value.replace(/\D/g, "")) || 0 })} />
+                          <button aria-label={`Line ${i + 1} more`} onClick={() => setLine(i, { qtyEa: l.qtyEa + 1 })}>+</button>
+                        </div>
+                      </td>
+                      <td className={`${mono} text-right font-bold`}>{ql ? formatPaisa(ql.lineTotalPaisa) : "—"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="pos-foot">
+            <b>{cart.length} {cart.length === 1 ? "Item" : "Items"} <span className="px-2 text-edge">|</span> {units} Units Total</b>
+            {done ? (
+              <span className="text-green-700">
+                <b className={mono}>{done.invoiceNumber}</b> posted · PKR {formatPaisa(done.grandTotalPaisa)}
+                <button className="ml-2 underline" onClick={() => ts.reprint(done.invoiceNumber).then(setReceipt).catch((e) => onError(message(e)))}>Reprint &amp; preview</button>
+              </span>
+            ) : <span className="text-mute">New bill</span>}
+          </div>
+        </section>
         {quoteErr && <p className="text-xs text-red-700">⚠ {quoteErr}</p>}
+        {done?.refillSkipped && <p className="text-xs text-amber-700">No phone given, so no refill reminder was registered.</p>}
+        {printErr && <p className="rounded bg-amber-100 p-2 text-xs">⚠ Printer problem ({printErr}). The sale is saved; use Reprint.</p>}
         {held && (
           <div className="rounded-xl border-2 border-accent bg-panel p-2">
             <b>Held bills</b> <button className="ml-2 text-xs underline" onClick={() => setHeld(null)}>close</button>
@@ -367,63 +448,90 @@ function Sale({ onError }: ErrProps) {
             {held.map((h) => <button key={h.id} className={`${btnLight} m-1`} onClick={() => void recall(h)}>{h.holdCode} · {h.createdAt.slice(11, 16)}</button>)}
           </div>
         )}
-        <p className="text-xs text-slate-500"><kbd>Ctrl+S</kbd> post &amp; print · <kbd>F2</kbd> hold · <kbd>F3</kbd> recall · <kbd>F8</kbd> remove line · <kbd>Esc</kbd> front page</p>
+        <div className="pos-box pos-keys">
+          <button onClick={holdBill}>[F2] Hold Bill</button>
+          <button onClick={showHeld}>[F3] Recall{heldCount === null ? "" : ` (${heldCount})`}</button>
+          <button onClick={removeSelected} disabled={!cart.length}>[F8] Remove Line</button>
+          {canOpenCode("TS03") && <button onClick={() => openTcode("TS03")}>Sale Return</button>}
+          <button onClick={clearCart} disabled={!cart.length} className={confirmClear ? "text-bad" : ""}>{confirmClear ? "Click again to clear" : "Clear Cart"}</button>
+          {canOpenCode("TI01") && <button onClick={() => openTcode("TI01")}>Stock Query</button>}
+          <button className="ml-auto" onClick={() => goHome()}>[Esc] Front Page</button>
+        </div>
       </div>
 
       <div className="pos-side">
-        <div className="pos-extras space-y-2">
-        <CustomerPicker customer={customer} setCustomer={setCustomer} highlight={focusPart === "customer"} onError={onError} />
-        <div className={`rounded border bg-panel p-3 ${focusPart === "payment" ? "ring-2 ring-red-500" : ""}`}>
-          <b>Payment</b>
-          <div className="mt-1 grid grid-cols-3 gap-1">
-            {(["CARD", "BANK_ONLINE", "CREDIT"] as const).map((c) => (
-              <label key={c} className="flex min-w-0 flex-col text-xs">
-                <span>{c.replace("_", " ")}</span>
-                <input className={`${input} w-full min-w-0 text-right text-sm ${mono} ${legPaisa[c] === -1 ? "bg-red-50" : ""}`} value={legs[c] ?? ""} placeholder="0" onChange={(e) => setLegs({ ...legs, [c]: e.target.value })} disabled={c === "CREDIT" && !customer} />
+        <section className="pos-box pos-checkout">
+          <h2 className="pos-title">CHECKOUT &amp; SUMMARY</h2>
+          <div className="pos-checkout-body">
+            <div className={`pos-card ${focusPart === "patient" ? "ring-2 ring-red-500" : ""}`}>
+              <h3>Customer Details</h3>
+              <CustomerPicker customer={customer} setCustomer={setCustomer} highlight={focusPart === "customer"} onError={onError} />
+              <label className="mt-2 flex items-center gap-2">
+                <span className="shrink-0">Ref/Doctor:</span>
+                <input className={`${input} min-w-0 flex-1`} disabled={!quote?.needsPatient} placeholder={quote?.needsPatient ? "Doctor name" : "Only for controlled drugs"} value={patient.doctor} onChange={(e) => setPatient({ ...patient, doctor: e.target.value })} />
               </label>
-            ))}
-          </div>
-          {!payments && <p className="mt-1 text-xs text-red-700">⚠ Card/bank/credit are more than the bill.</p>}
-          {!legsOk && <p className="mt-1 text-xs text-red-700">⚠ One amount is not a valid number.</p>}
-        </div>
-        {quote?.needsPatient && (
-          <div className={`grid grid-cols-2 gap-1 rounded border bg-panel p-2 ${focusPart === "patient" ? "ring-2 ring-red-500" : ""}`}>
-            <b className="col-span-2 text-red-800">Controlled drug: prescription details</b>
-            {([["name", "Patient name"], ["idPhone", "Phone or CNIC"], ["doctor", "Doctor"], ["prescriptionRef", "Prescription ref"]] as const).map(([k, ph]) => (
-              <input key={k} className={`${input} w-full min-w-0`} placeholder={ph} value={patient[k]} onChange={(e) => setPatient({ ...patient, [k]: e.target.value })} />
-            ))}
-          </div>
-        )}
-        {needsRefill && (
-          <div className="rounded border bg-panel p-3">
-            <b>Refill reminder</b> <span className="text-xs text-slate-500">(course of 15+ days)</span>
-            <input className={`${input} mt-1 w-full`} placeholder={customer ? `Phone (default ${customer.phone})` : "Patient phone"} value={refillPhone} onChange={(e) => setRefillPhone(e.target.value)} />
-          </div>
-        )}
-        {done && (
-          <div className="rounded bg-green-50 p-3">
-            <b className={mono}>{done.invoiceNumber}</b> posted · PKR {formatPaisa(done.grandTotalPaisa)}
-            {done.refillSkipped && <p className="text-xs text-amber-700">No phone given, so no refill reminder was registered.</p>}
-            <button className={`${btnLight} mt-2`} onClick={() => ts.reprint(done.invoiceNumber).then(setReceipt).catch((e) => onError(message(e)))}>Reprint &amp; preview</button>
-          </div>
-        )}
-        {printErr && <p className="rounded bg-amber-100 p-2 text-xs">⚠ Printer problem ({printErr}). The sale is saved; use Reprint.</p>}
-        </div>
+              {quote?.needsPatient && (
+                <div className="mt-2 grid grid-cols-2 gap-1">
+                  <b className="col-span-2 text-red-800">Controlled drug: prescription details</b>
+                  {([["name", "Patient name"], ["idPhone", "Phone or CNIC"], ["prescriptionRef", "Prescription ref"]] as const).map(([k, ph]) => (
+                    <input key={k} className={`${input} w-full min-w-0`} placeholder={ph} value={patient[k]} onChange={(e) => setPatient({ ...patient, [k]: e.target.value })} />
+                  ))}
+                </div>
+              )}
+              {needsRefill && (
+                <input className={`${input} mt-2 w-full`} aria-label="Refill reminder phone" placeholder={customer ? `Refill reminder phone (default ${customer.phone})` : "Refill reminder: patient phone"} value={refillPhone} onChange={(e) => setRefillPhone(e.target.value)} />
+              )}
+            </div>
 
-        <div className="pos-checkout rounded-xl border-2 border-accent bg-panel p-3">
-          <Row k="Subtotal" v={quote?.subtotalPaisa} />
-          {!!quote?.discountTotalPaisa && <Row k="Discount" v={-quote.discountTotalPaisa} />}
-          {!!quote?.taxTotalPaisa && <Row k="Tax" v={quote.taxTotalPaisa} />}
-          {!!quote?.roundingDiffPaisa && <Row k="Rounding" v={quote.roundingDiffPaisa} />}
-          <div className="mt-1 border-t pt-1">
-            <div className="text-xs font-bold tracking-wider text-mute">GRAND TOTAL · PKR</div>
-            <div data-testid="grand-total" className={`pos-total text-right font-bold text-accent ${mono} break-all`}>{formatPaisa(total)}</div>
+            <div className="pos-card">
+              <h3>Billing Summary</h3>
+              <Row k="Subtotal:" v={quote?.subtotalPaisa} />
+              <Row k="Discount (rules):" v={quote?.discountTotalPaisa} />
+              <Row k="Tax / GST:" v={quote?.taxTotalPaisa} />
+              {!!quote?.roundingDiffPaisa && <Row k="Rounding:" v={quote.roundingDiffPaisa} />}
+            </div>
+
+            <div className="pos-net">
+              <b>NET PAYABLE</b>
+              <span>Rs. <span data-testid="grand-total" className={`pos-total ${mono}`}>{formatPaisa(total)}</span></span>
+            </div>
+
+            <div className={`pos-card ${focusPart === "payment" ? "ring-2 ring-red-500" : ""}`}>
+              <h3>Payment &amp; Change</h3>
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span>Split Payment Mode:</span>
+                <span className="flex gap-1">
+                  {([["CASH", "Cash"], ["CARD", "Card"], ["BANK_ONLINE", "Online / JazzCash"]] as const).map(([c, label]) => (
+                    <button key={c} aria-pressed={mode === c} className={`pos-chip ${mode === c ? "is-on" : ""}`} onClick={() => payAll(c)}>{label}</button>
+                  ))}
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-2">
+                {(["CARD", "BANK_ONLINE", "CREDIT"] as const).map((c) => (
+                  <label key={c} className="flex min-w-0 flex-col text-xs text-mute">
+                    <span>{c.replace("_", " ")}:</span>
+                    <input className={`${input} w-full min-w-0 text-right text-sm ${mono} ${legPaisa[c] === -1 ? "bg-red-50" : ""}`} value={legs[c] ?? ""} placeholder="0.00" onChange={(e) => setLegs({ ...legs, [c]: e.target.value })} disabled={c === "CREDIT" && !customer} />
+                  </label>
+                ))}
+              </div>
+              {!payments && <p className="mt-1 text-xs text-red-700">⚠ Card/bank/credit are more than the bill.</p>}
+              {!legsOk && <p className="mt-1 text-xs text-red-700">⚠ One amount is not a valid number.</p>}
+              <div className="mt-2 flex justify-between border-t border-edge/40 pt-2"><span>Cash Leg:</span><b className={mono}>Rs. {formatPaisa(cashLeg)}</b></div>
+              <label className="mt-1 flex items-center justify-between gap-2"><span>Cash Received:</span><input className={`${input} w-36 text-right text-base ${mono}`} value={tendered} onChange={(e) => setTendered(e.target.value)} placeholder={formatPaisa(cashLeg)} /></label>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-1">
+                <span>Quick Cash:</span>
+                <span className="flex gap-1">
+                  <button className="pos-chip" onClick={() => setTendered("")}>Exact</button>
+                  {["500", "1000", "5000"].map((v) => <button key={v} className="pos-chip" onClick={() => setTendered(v)}>{Number(v).toLocaleString("en-US")}</button>)}
+                </span>
+              </div>
+              <div className={`pos-change ${change === null ? "is-short" : ""}`}><span>Change Return:</span><b className={mono}>{change === null ? "⚠ short" : `Rs. ${formatPaisa(change)}`}</b></div>
+            </div>
           </div>
-          <div className={`flex justify-between ${mono}`}><span>Cash leg</span><b>{formatPaisa(cashLeg)}</b></div>
-          <div className="mt-1 flex items-center justify-between"><span>Cash given</span><input className={`${input} w-32 text-right ${mono}`} value={tendered} onChange={(e) => setTendered(e.target.value)} placeholder={formatPaisa(cashLeg)} /></div>
-          <div className={`mt-1 flex justify-between text-lg ${mono}`}><span>Change</span><b className={change === null ? "text-red-700" : ""}>{change === null ? "⚠ short" : formatPaisa(change)}</b></div>
-          <button className={`${btn} mt-2 w-full py-3 text-base`} disabled={!cart.length || !quote} onClick={() => void post()}>Post &amp; print (Ctrl+S)</button>
-        </div>
+        </section>
+        <button className="pos-post" disabled={!cart.length || !quote} onClick={() => void post()}>
+          <span>PRINT &amp; SAVE BILL (&gt;&gt;&gt;)</span><small>(Ctrl+S)</small>
+        </button>
       </div>
       {receipt && <ReceiptPreview receipt={receipt} onClose={() => { setReceipt(null); scanRef.current?.focus(); }} />}
     </div>
@@ -448,19 +556,26 @@ function CustomerPicker({ customer, setCustomer, highlight, onError }: { custome
   }, [q, onError]);
   if (customer) {
     return (
-      <div className={`rounded border bg-panel p-3 ${highlight ? "ring-2 ring-red-500" : ""}`}>
-        Credit Account: <b>{customer.name}</b> <span className="text-xs text-slate-500">{customer.customerCode} · {customer.phone}</span>
-        <button className="ml-2 text-xs underline" onClick={() => setCustomer(null)}>remove</button>
+      <div className={`rounded-lg ${highlight ? "ring-2 ring-red-500" : ""}`}>
+        <div className="flex items-center justify-between gap-2">
+          <b className="min-w-0 truncate">{customer.name}</b>
+          <button className="pos-chip" onClick={() => setCustomer(null)}>Walk-in</button>
+        </div>
+        <span className="text-xs text-mute">Credit Account · {customer.customerCode} · {customer.phone}</span>
       </div>
     );
   }
   return (
-    <div className={`rounded border bg-panel p-3 ${highlight ? "ring-2 ring-red-500" : ""}`}>
-      <input className={`${input} w-full`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Customer Credit customer (name or phone), optional" />
-      {list.map((c) => <button key={c.id} className="block w-full p-1 text-left hover:bg-slate-50" onClick={() => { setCustomer(c); setQ(""); }}>{c.name} · {c.phone}</button>)}
-      {!adding ? <button className="mt-1 text-xs underline" onClick={() => setAdding(true)}>New customer</button> : (
+    <div className={`rounded-lg ${highlight ? "ring-2 ring-red-500" : ""}`}>
+      <b>Walk-in Customer</b>
+      <div className="mt-1 flex gap-2">
+        <input className={`${input} min-w-0 flex-1`} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Customer name or phone" placeholder="Name or Phone..." />
+        <button className="pos-chip shrink-0" onClick={() => setAdding(!adding)}>+ New Customer</button>
+      </div>
+      {list.map((c) => <button key={c.id} className="block w-full rounded p-1.5 text-left hover:bg-sel" onClick={() => { setCustomer(c); setQ(""); }}>{c.name} · {c.phone}</button>)}
+      {adding && (
         <div className="mt-1 flex gap-1">
-          <input className={`${input} w-28`} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone" />
+          <input className={`${input} min-w-0 flex-1`} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone of the new customer" />
           <button className={btnLight} disabled={!q.trim() || !phone.trim()} onClick={() => ts.createCustomer({ name: q, phone, cnic: "", creditLimitPaisa: 0 }).then((c) => { setCustomer(c); setAdding(false); setQ(""); setPhone(""); }).catch((e) => onError(message(e)))}>Add</button>
         </div>
       )}

@@ -47,20 +47,21 @@ export default function OmniBar() {
 
   return (
     <form onSubmit={submit} role="search" className="relative flex min-w-0 flex-1 items-stretch">
-      <div className="flex min-w-0 flex-1 items-center rounded-lg border-2 border-accent bg-field">
+      <div className="omni">
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="ml-3 h-4 w-4 shrink-0 text-accent" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" /></svg>
         <input
           id={OMNI_ID} autoFocus autoComplete="off" spellCheck={false} aria-label="Command or medicine"
           value={text} onChange={(e) => { setText(e.target.value); setNote(""); setList(null); }}
-          placeholder="T-Code, barcode or 3*panadol   (Ctrl+K)"
-          className="min-w-0 flex-1 bg-transparent px-3 py-1.5 font-mono text-sm outline-none"
+          placeholder="T-Code, barcode or 3*panadol"
+          className="min-w-0 flex-1 bg-transparent px-2 py-1.5 font-mono text-sm outline-none"
         />
         {text && (
           <button type="button" aria-label="Clear command" className="px-2 text-lg leading-none text-mute" onClick={() => { setText(""); setNote(""); document.getElementById(OMNI_ID)?.focus(); }}>×</button>
         )}
         <button
-          type="button" aria-label="Recent T-Codes" aria-expanded={list !== null} className="border-l px-2 py-1 text-xs text-mute"
+          type="button" aria-label="Recent T-Codes" aria-expanded={list !== null} title="Recent T-Codes (Ctrl+K focuses this box)" className="mr-1 shrink-0 rounded-full px-2 py-1 text-xs text-mute hover:bg-sel"
           onClick={() => { setNote(""); setList(list === null && user ? history(user) : null); }}
-        >▾ Recent</button>
+        >Recent ▾</button>
       </div>
       {list !== null && (
         <ul className="absolute right-0 left-0 top-full z-30 mt-1 max-h-[60vh] overflow-auto rounded-lg border bg-panel text-sm shadow-xl">

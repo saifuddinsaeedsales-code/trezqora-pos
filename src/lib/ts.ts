@@ -65,7 +65,22 @@ export const ts = {
 };
 
 /** One bill line as the cashier edits it (kept in the UI store so it survives the Lock Shield). */
-export interface CartLine { key: number; medicineId: number; label: string; qtyEa: number; dosePattern: string; durationCode: string; verify: string[] }
+export interface CartLine {
+  key: number; medicineId: number; label: string; qtyEa: number; dosePattern: string; durationCode: string; verify: string[];
+  /** Shown on the bill table only; bills held before these existed do not carry them. */
+  formula?: string; form?: string;
+}
+
+/** What one EA of a dosage form is, for the Unit column. */
+export function unitName(form: string | undefined): string {
+  if (!form) return "EA";
+  if (/TABLET/.test(form)) return "Tablet";
+  if (/CAPSULE/.test(form)) return "Capsule";
+  if (/SYRUP|SUSPENSION|DROPS|SOLUTION|LIQUID/.test(form)) return "Bottle";
+  if (/VIAL/.test(form)) return "Vial";
+  if (/AMPOULE|AMPULE/.test(form)) return "Ampoule";
+  return "EA";
+}
 
 export const emptyPatient = (): PatientInput => ({ name: "", idPhone: "", doctor: "", prescriptionRef: "" });
 
