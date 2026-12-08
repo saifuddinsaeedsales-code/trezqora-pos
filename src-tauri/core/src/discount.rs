@@ -82,9 +82,12 @@ fn normalized(input: &DiscountInput) -> Result<DiscountInput> {
 pub fn save_rule(conn: &Connection, env: &Env, owner_id: i64, owner_pin: &str, input: &DiscountInput, now: &str) -> Result<DiscountRule> {
     require_primary(conn, env)?;
     let input = normalized(input)?;
+    // Fail fast before the PIN step; db::posting re-checks inside the transaction.
+    crate::guard::check(conn, now)?;
     auth::approve_with_owner_pin(conn, env, owner_id, owner_pin, "DISCOUNT_MATRIX_EDIT", &input.scope_type, now)?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             if let Some(mid) = input.medicine_id {

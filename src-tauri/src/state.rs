@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use trezqora_core::app::{self, AppPaths, CoreContext};
-use trezqora_core::lan::{PairingSession, ReplayGuard};
+use trezqora_core::lan::PairingSession;
 use trezqora_core::license;
 use trezqora_core::machine::{HardwareProbe, MachineId, SystemProbe};
 use trezqora_core::session::Session;
@@ -25,9 +25,9 @@ pub struct Inner {
     pub session: Session,
     pub machine: Option<MachineId>,
     pub clock: SystemClock,
-    /// Stage 6 LAN: open pairing window (primary), replay guard and the running sync server.
+    /// Stage 6 LAN: open pairing window (primary) and the running sync server. The replay guard and the paired
+    /// counters' keys live in `lan_net::Gate`, outside this lock (audit fix 3e).
     pub pairing: Option<PairingSession>,
-    pub guard: ReplayGuard,
     pub server: Option<crate::lan_net::ServerHandle>,
     pub last_sync: Option<crate::lan_net::SyncStatus>,
 }
@@ -44,7 +44,6 @@ impl AppState {
             machine: None,
             clock: SystemClock,
             pairing: None,
-            guard: ReplayGuard::new(),
             server: None,
             last_sync: None,
         }))

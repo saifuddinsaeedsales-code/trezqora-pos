@@ -71,3 +71,15 @@ pub fn atomic<T>(conn: &Connection, keep_on_err: impl Fn(&CoreError) -> bool, f:
     })?;
     r
 }
+
+/// Every posting runs through here (audit fix B1): one SAVEPOINT that first runs the shared posting guard
+/// (licence validity/grace and the monotonic clock, checked against `now` and the stored state, not a boot-time
+/// copy), then the work, then raises `highest_tx_timestamp`. A refusal rolls everything back: no partial rows.
+pub fn posting<T>(conn: &Connection, now: &str, keep_on_err: impl Fn(&CoreError) -> bool, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    atomic(conn, keep_on_err, || {
+        crate::guard::check(conn, now)?;
+        let r = f()?;
+        crate::clock::record_tx(conn, now)?;
+        Ok(r)
+    })
+}

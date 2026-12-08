@@ -1,4 +1,4 @@
-//! TF01 Finance (Blueprint 4): `TF01-A02` Khata Recovery (`CRV`), `TF01-A03` Supplier payment (`SPV`), shift
+//! TF01 Finance (Blueprint 4): `TF01-A02` Customer Credit recovery (`CRV`), `TF01-A03` Supplier payment (`SPV`), shift
 //! `EXPENSE` vouchers, and party statements from `v_party_statement`. Every voucher is a chained, immutable
 //! `ledger_vouchers` row; CRV/SPV also write the chained party ledger in the same transaction.
 use crate::app::CoreContext;
@@ -90,8 +90,9 @@ pub fn post_voucher(ctx: &CoreContext, u: &AuthUser, input: &VoucherInput, now: 
     let category = clean_text(&input.expense_category, 60, "expense category")?;
     let conn = &ctx.conn;
     let env = &ctx.env;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let open = shift::current(conn, env.counter_id, u.id)?;

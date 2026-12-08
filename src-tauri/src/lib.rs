@@ -14,6 +14,7 @@ pub fn run() {
         .setup(|app| {
             let paths = state::resolve_paths(app.handle())?;
             app.manage(AppState::new(paths));
+            app.manage(lan_net::Gate::new());
             lan_net::spawn_workers(app.handle().clone());
             Ok(())
         })
@@ -123,6 +124,7 @@ pub fn run() {
             tv_cmd::tv_restore,
             tv_cmd::restore_from_backup,
             tv_cmd::lan_status,
+            tv_cmd::lan_quarantine,
             tv_cmd::lan_pairing_start,
             tv_cmd::lan_pairing_cancel,
             tv_cmd::lan_set_listen,

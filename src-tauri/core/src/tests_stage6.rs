@@ -25,12 +25,11 @@ use crate::verifier;
 use crate::{vendor, CoreError, Result};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use rusqlite::params;
-use std::cell::RefCell;
 
 const T0: &str = "2026-12-07 10:00:00";
 
-struct Shop {
-    f: Fx,
+pub(crate) struct Shop {
+    pub(crate) f: Fx,
     paths: AppPaths,
     sk: SigningKey,
     pk: VerifyingKey,
@@ -76,7 +75,7 @@ fn paths_in(root: &std::path::Path, name: &str) -> AppPaths {
 }
 
 /// Primary shop on a PRO license allowing `max` counters, with a cashier `cash` (PIN 4321, POS only).
-fn shop(max: i64) -> Shop {
+pub(crate) fn shop(max: i64) -> Shop {
     let dir = tempfile::tempdir().unwrap();
     let paths = paths_in(dir.path(), "primary");
     let sk = vendor::new_signing_key();
@@ -122,23 +121,34 @@ fn shop(max: i64) -> Shop {
     }
 }
 
-/// In-memory transport: the secondary's bytes go straight into the primary's request handler.
-struct Direct<'a> {
+/// In-memory transport: the secondary's request goes straight into the primary's handler (header-first
+/// authentication against the key cache, then the DB re-check under the "lock").
+pub(crate) struct Direct<'a> {
     primary: &'a Fx,
-    guard: RefCell<ReplayGuard>,
+    guard: std::sync::Mutex<ReplayGuard>,
 }
 
 impl LanTransport for Direct<'_> {
-    fn post(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
-        sync::serve(&self.primary.ctx, &mut self.guard.borrow_mut(), path, &body, &self.primary.now())
+    fn post(&self, path: &str, req: &lan::WireRequest) -> Result<Vec<u8>> {
+        let cache = lan::KeyCache::new();
+        cache.refresh(&self.primary.ctx.conn, &self.primary.ctx.db_key)?;
+        sync::serve_wire(&self.primary.ctx, &cache, &self.guard, path, req, &self.primary.now())
     }
 }
 
-fn direct(p: &Fx) -> Direct<'_> {
+pub(crate) fn direct(p: &Fx) -> Direct<'_> {
     Direct {
         primary: p,
-        guard: RefCell::new(ReplayGuard::new()),
+        guard: std::sync::Mutex::new(ReplayGuard::new()),
     }
+}
+
+/// Test helper: an old-style envelope JSON sent as a header-authenticated request.
+fn serve(ctx: &app::CoreContext, guard: &std::sync::Mutex<ReplayGuard>, path: &str, raw: &[u8], now: &str) -> Result<Vec<u8>> {
+    let cache = lan::KeyCache::new();
+    cache.refresh(&ctx.conn, &ctx.db_key)?;
+    let e: lan::Envelope = serde_json::from_slice(raw).map_err(|_| lan::unauthenticated())?;
+    sync::serve_wire(ctx, &cache, guard, path, &lan::WireRequest::from_envelope(&e), now)
 }
 
 /// Full SPAKE2 pairing with the right code. Returns the grant for the new counter.
@@ -153,7 +163,7 @@ fn pair(s: &Shop, p: &FixedProbe) -> lan::JoinGrant {
 }
 
 /// Pairs and sets up a secondary counter (its own SINGLE license), then runs the first sync.
-fn secondary(s: &Shop, tag: &str) -> Fx {
+pub(crate) fn secondary(s: &Shop, tag: &str) -> Fx {
     let p2 = probe(tag);
     let grant = pair(s, &p2);
     let dir = tempfile::tempdir().unwrap();
@@ -184,7 +194,7 @@ fn secondary(s: &Shop, tag: &str) -> Fx {
     }
 }
 
-fn round(s: &Shop, c: &mut Fx) -> sync::SyncReport {
+pub(crate) fn round(s: &Shop, c: &mut Fx) -> sync::SyncReport {
     let r = sync::sync_round(&c.ctx, &direct(&s.f), &s.f.now()).unwrap();
     if r.applied.master_changed {
         c.ctx.index = MedicineIndex::load(&c.ctx.conn).unwrap();
@@ -540,19 +550,13 @@ fn unauthenticated_lan_requests_are_rejected() {
     // Before any pairing the server answers nobody.
     let bogus = LanKeys::derive(&[7u8; 32]);
     let env = lan::seal_envelope(&bogus, "POST", sync::PATH_PULL, 2, &s.f.now(), "", &pull_body()).unwrap();
-    let mut g = ReplayGuard::new();
-    forbidden(sync::serve(
-        &s.f.ctx,
-        &mut g,
-        sync::PATH_PULL,
-        &serde_json::to_vec(&env).unwrap(),
-        &s.f.now(),
-    ));
+    let g = std::sync::Mutex::new(ReplayGuard::new());
+    forbidden(serve(&s.f.ctx, &g, sync::PATH_PULL, &serde_json::to_vec(&env).unwrap(), &s.f.now()));
 
     let c = secondary(&s, "SEC2");
     let now = s.f.now();
     let keys = sec_keys(&c);
-    let send = |raw: Vec<u8>, path: &str, at: &str| sync::serve(&s.f.ctx, &mut ReplayGuard::new(), path, &raw, at);
+    let send = |raw: Vec<u8>, path: &str, at: &str| serve(&s.f.ctx, &std::sync::Mutex::new(ReplayGuard::new()), path, &raw, at);
     let seal = |k: &LanKeys, cid: i64, at: &str| {
         serde_json::to_vec(&lan::seal_envelope(k, "POST", sync::PATH_PULL, cid, at, "", &pull_body()).unwrap()).unwrap()
     };
@@ -597,15 +601,9 @@ fn replayed_lan_requests_are_rejected() {
     let keys = sec_keys(&c);
     let env = lan::seal_envelope(&keys, "POST", sync::PATH_PULL, 2, &now, "", &pull_body()).unwrap();
     let raw = serde_json::to_vec(&env).unwrap();
-    let mut guard = ReplayGuard::new();
-    let resp = sync::serve(&s.f.ctx, &mut guard, sync::PATH_PULL, &raw, &now).unwrap();
-    let m = forbidden(sync::serve(
-        &s.f.ctx,
-        &mut guard,
-        sync::PATH_PULL,
-        &raw,
-        &add_secs(&now, 5).unwrap(),
-    ));
+    let guard = std::sync::Mutex::new(ReplayGuard::new());
+    let resp = serve(&s.f.ctx, &guard, sync::PATH_PULL, &raw, &now).unwrap();
+    let m = forbidden(serve(&s.f.ctx, &guard, sync::PATH_PULL, &raw, &add_secs(&now, 5).unwrap()));
     assert_eq!(m, "replayed LAN request");
     // A push replay is refused the same way (no double apply).
     let push = lan::seal_envelope(
@@ -619,8 +617,8 @@ fn replayed_lan_requests_are_rejected() {
     )
     .unwrap();
     let raw_push = serde_json::to_vec(&push).unwrap();
-    sync::serve(&s.f.ctx, &mut guard, sync::PATH_PUSH, &raw_push, &now).unwrap();
-    forbidden(sync::serve(&s.f.ctx, &mut guard, sync::PATH_PUSH, &raw_push, &now));
+    serve(&s.f.ctx, &guard, sync::PATH_PUSH, &raw_push, &now).unwrap();
+    forbidden(serve(&s.f.ctx, &guard, sync::PATH_PUSH, &raw_push, &now));
     // The response is bound to the request nonce and fresh.
     assert!(lan::open_response(&keys, "POST", sync::PATH_PULL, 2, &env.nonce, &resp, &now).is_ok());
     assert!(lan::open_response(&keys, "POST", sync::PATH_PULL, 2, "00ff", &resp, &now).is_err());
@@ -659,7 +657,7 @@ fn two_counter_sync_converges_with_no_chain_forks() {
     // Master data stays primary-only on the secondary.
     assert!(tv::set_permissions(&c.ctx, &c.owner, OWNER_PIN, c.cashier.id, &Permissions::all(), &c.now()).is_err());
 
-    // Both counters sell at the same time; the secondary also adds a Khata customer.
+    // Both counters sell at the same time; the secondary also adds a Customer Credit customer.
     open(&c, &c.cashier);
     let s2 = sell(&c, &c.cashier, sale(vec![line(m, 10)])).unwrap();
     assert!(s2.invoice_number.contains("C2"), "{}", s2.invoice_number);
@@ -967,7 +965,7 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
     // Fresh.
     let mut fresh = db::open_in_memory(&key()).unwrap();
     let applied = migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
-    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2"]);
+    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3"]);
     assert_eq!(
         fresh
             .query_row("SELECT lan_enabled + applying + listen_lan FROM lan_local", [], |r| r
@@ -987,8 +985,8 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
     })
     .unwrap();
     assert!(called.get());
-    assert_eq!(applied, vec!["5.2.2"]);
-    assert_eq!(versions(&old), vec!["5.2.0", "5.2.1", "5.2.2"]);
+    assert_eq!(applied, vec!["5.2.2", "5.2.3"]);
+    assert_eq!(versions(&old), vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3"]);
     assert_eq!(
         old.query_row("SELECT username FROM users WHERE id = 1", [], |r| r.get::<_, String>(0))
             .unwrap(),

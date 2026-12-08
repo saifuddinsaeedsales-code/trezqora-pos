@@ -168,6 +168,8 @@ pub struct ApplyStats {
     pub applied: usize,
     pub skipped: usize,
     pub ignored_primary_only: usize,
+    /// Rows put in `lan_sync_quarantine` (conflict, invalid, or depending on a held row).
+    pub held: usize,
     /// Medicines/barcodes changed: the in-memory search index must be reloaded.
     pub master_changed: bool,
 }
@@ -217,8 +219,9 @@ pub fn set_listen_lan(ctx: &CoreContext, u: &crate::auth::AuthUser, owner_pin: &
     if !(1024..=65535).contains(&port) {
         return Err(CoreError::Invalid("port must be 1024 to 65535".into()));
     }
-    crate::db::atomic(
+    crate::db::posting(
         &ctx.conn,
+        now,
         |e| matches!(e, CoreError::Auth(_)),
         || {
             crate::auth::approve_with_owner_pin(
@@ -549,8 +552,116 @@ fn apply_one(conn: &Connection, meta: &mut Meta, row: &OutRow, from_secondary: b
     Ok(true)
 }
 
+/// Payload key the primary adds when it relays a row it holds in quarantine, so every counter holds it too.
+const HELD_KEY: &str = "_held";
+
+/// Foreign keys of a synced table: (column, parent table).
+fn foreign_keys(conn: &Connection, table: &str) -> Result<Vec<(String, String)>> {
+    let mut st = conn.prepare(&format!("PRAGMA foreign_key_list({table})"))?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(3)?, r.get::<_, String>(2)?)))?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// Why a row must wait in quarantine without being tried: it refers to (or is) a held row, or a parent row that is
+/// neither here nor later in this batch. Returns (reason, depends_on table, depends_on id).
+fn blocked_by(
+    conn: &Connection,
+    fks: &mut HashMap<String, Vec<(String, String)>>,
+    held: &std::collections::HashSet<(String, i64)>,
+    later: &HashMap<(String, i64), usize>,
+    row: &OutRow,
+    obj: &Map<String, serde_json::Value>,
+) -> Result<Option<(String, String, i64)>> {
+    let table = row.table.as_str();
+    if held.contains(&(table.to_string(), row.entity_id)) {
+        return Ok(Some((
+            format!("an earlier change of {table} {} is held", row.entity_id),
+            table.to_string(),
+            row.entity_id,
+        )));
+    }
+    if !fks.contains_key(table) {
+        fks.insert(table.to_string(), foreign_keys(conn, table)?);
+    }
+    let mut refs: Vec<(String, i64)> = Vec::new();
+    for (col, parent) in fks.get(table).map(|v| v.as_slice()).unwrap_or(&[]) {
+        if let Some(v) = int_of(obj, col) {
+            refs.push((parent.clone(), v));
+        }
+    }
+    if table == "party_ledger_entries" {
+        let parent = match obj.get("party_type").and_then(|v| v.as_str()) {
+            Some("CUSTOMER") => Some("customers"),
+            Some("SUPPLIER") => Some("suppliers"),
+            _ => None,
+        };
+        if let (Some(p), Some(id)) = (parent, int_of(obj, "party_id")) {
+            refs.push((p.to_string(), id));
+        }
+    }
+    for (parent, id) in refs {
+        if held.contains(&(parent.clone(), id)) {
+            return Ok(Some((format!("refers to held {parent} {id}"), parent, id)));
+        }
+        if !SYNCED.contains(&parent.as_str()) || later.contains_key(&(parent.clone(), id)) {
+            continue;
+        }
+        let present = conn
+            .query_row(&format!("SELECT 1 FROM {parent} WHERE id = ?1"), params![id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if !present {
+            return Ok(Some((
+                format!("refers to {parent} {id}, which this counter does not have"),
+                parent,
+                id,
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// A conflict with local data or an invalid row: quarantine it instead of stopping sync. Anything else (disk, lock,
+/// corruption) still stops the batch so nothing is lost.
+fn is_conflict(e: &CoreError) -> bool {
+    match e {
+        CoreError::Db(rusqlite::Error::SqliteFailure(f, _)) => f.code == rusqlite::ErrorCode::ConstraintViolation,
+        CoreError::Invalid(_) | CoreError::Json(_) => true,
+        _ => false,
+    }
+}
+
+fn hold(conn: &Connection, row: &OutRow, reason: &str, dep: Option<(&str, i64)>) -> Result<()> {
+    let reason: String = reason.chars().take(500).collect();
+    conn.execute(
+        "INSERT OR IGNORE INTO lan_sync_quarantine(outbox_id, origin_counter_id, entity_table, entity_id, operation, entity_version,
+            payload_json, reason, depends_on_table, depends_on_id, held_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, datetime('now'))",
+        params![
+            row.id,
+            row.origin,
+            row.table,
+            row.entity_id,
+            if row.op == "UPDATE" { "UPDATE" } else { "INSERT" },
+            row.version,
+            row.payload,
+            reason,
+            dep.map(|d| d.0),
+            dep.map(|d| d.1)
+        ],
+    )?;
+    Ok(())
+}
+
 /// Applies a batch atomically with capture switched off. The primary (`relay`) re-queues what it applied, keeping
 /// the original origin, so other secondaries receive it and the author does not get it back.
+///
+/// Audit fix (HIGH): a row that conflicts with local data (duplicate customer phone, double return, ...) or is
+/// invalid no longer stops sync. It goes to `lan_sync_quarantine` exactly as received, together with every later
+/// row that depends on it (same entity, a foreign key or a party reference to a held row). Nothing is discarded or
+/// merged; independent rows keep applying and the cursor moves on. Chained rows keep their hashes, so the verifier
+/// can still walk each chain through the held rows. The primary relays held rows marked `_held` so secondaries
+/// hold them too.
 pub fn apply_rows(conn: &Connection, rows: &[OutRow], from_secondary: bool, relay: bool) -> Result<ApplyStats> {
     let self_id: i64 = conn.query_row("SELECT self_counter_id FROM lan_local WHERE id = 1", [], |r| r.get(0))?;
     crate::db::atomic(
@@ -560,33 +671,139 @@ pub fn apply_rows(conn: &Connection, rows: &[OutRow], from_secondary: bool, rela
             conn.execute_batch("PRAGMA defer_foreign_keys = ON; UPDATE lan_local SET applying = 1 WHERE id = 1;")?;
             let mut meta = Meta::new();
             let mut stats = ApplyStats::default();
+            let mut fks: HashMap<String, Vec<(String, String)>> = HashMap::new();
+            let mut held: std::collections::HashSet<(String, i64)> = {
+                let mut st = conn.prepare("SELECT entity_table, entity_id FROM lan_sync_quarantine")?;
+                let r = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+                r.collect::<std::result::Result<_, _>>()?
+            };
+            // Rows still to come in this batch (a parent may arrive after its child inside one batch).
+            let mut later: HashMap<(String, i64), usize> = HashMap::new();
+            for r in rows {
+                *later.entry((r.table.clone(), r.entity_id)).or_default() += 1;
+            }
             for row in rows {
+                if let Some(n) = later.get_mut(&(row.table.clone(), row.entity_id)) {
+                    *n -= 1;
+                    if *n == 0 {
+                        later.remove(&(row.table.clone(), row.entity_id));
+                    }
+                }
                 if row.origin == self_id {
                     stats.skipped += 1;
                     continue;
                 }
-                if !["INSERT", "UPDATE"].contains(&row.op.as_str()) {
-                    return Err(CoreError::Invalid("bad sync operation".into()));
-                }
-                let changed = apply_one(conn, &mut meta, row, from_secondary, &mut stats)
-                    .map_err(|e| CoreError::Invalid(format!("sync stopped at {} {}: {e}", row.table, row.entity_id)))?;
-                if changed {
-                    stats.applied += 1;
-                    if relay {
-                        conn.execute(
-                        "INSERT INTO lan_sync_outbox(origin_counter_id, entity_table, entity_id, operation, entity_version, payload_json)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![row.origin, row.table, row.entity_id, row.op, row.version, row.payload],
-                    )?;
+                let mut obj: Map<String, serde_json::Value> = match serde_json::from_str(&row.payload) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        hold(conn, row, &format!("unreadable row: {e}"), None)?;
+                        held.insert((row.table.clone(), row.entity_id));
+                        stats.held += 1;
+                        continue;
                     }
+                };
+                let relayed_hold = obj.remove(HELD_KEY);
+                let verdict = if let Some(why) = relayed_hold {
+                    Some((format!("held on the primary: {}", why.as_str().unwrap_or("conflict")), None))
+                } else if !["INSERT", "UPDATE"].contains(&row.op.as_str()) {
+                    Some(("bad sync operation".to_string(), None))
+                } else if row.table != "app_settings" && !SYNCED.contains(&row.table.as_str()) {
+                    Some((format!("not a synced table: {}", row.table), None))
+                } else if row.table == "app_settings" {
+                    None
                 } else {
-                    stats.skipped += 1;
+                    blocked_by(conn, &mut fks, &held, &later, row, &obj)?.map(|(r, t, i)| (r, Some((t, i))))
+                };
+                // The row as it would be applied (without the relay marker).
+                let clean = OutRow {
+                    payload: serde_json::to_string(&obj)?,
+                    ..row.clone()
+                };
+                let verdict = match verdict {
+                    Some(v) => Some(v),
+                    None => match crate::db::atomic(conn, |_| false, || apply_one(conn, &mut meta, &clean, from_secondary, &mut stats)) {
+                        Ok(changed) => {
+                            if changed {
+                                stats.applied += 1;
+                                if relay {
+                                    conn.execute(
+                                        "INSERT INTO lan_sync_outbox(origin_counter_id, entity_table, entity_id, operation, entity_version, payload_json)
+                                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                                        params![row.origin, row.table, row.entity_id, row.op, row.version, clean.payload],
+                                    )?;
+                                }
+                            } else {
+                                stats.skipped += 1;
+                            }
+                            None
+                        }
+                        Err(e) if is_conflict(&e) => Some((format!("conflict: {e}"), None)),
+                        Err(e) => {
+                            return Err(CoreError::Invalid(format!("sync stopped at {} {}: {e}", row.table, row.entity_id)));
+                        }
+                    },
+                };
+                if let Some((reason, dep)) = verdict {
+                    hold(conn, &clean, &reason, dep.as_ref().map(|(t, i)| (t.as_str(), *i)))?;
+                    held.insert((row.table.clone(), row.entity_id));
+                    stats.held += 1;
+                    if relay {
+                        let mut marked = obj.clone();
+                        marked.insert(
+                            HELD_KEY.into(),
+                            serde_json::Value::from(reason.chars().take(200).collect::<String>()),
+                        );
+                        conn.execute(
+                            "INSERT INTO lan_sync_outbox(origin_counter_id, entity_table, entity_id, operation, entity_version, payload_json)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                            params![row.origin, row.table, row.entity_id, row.op, row.version, serde_json::to_string(&marked)?],
+                        )?;
+                    }
                 }
             }
             conn.execute("UPDATE lan_local SET applying = 0 WHERE id = 1", [])?;
             Ok(stats)
         },
     )
+}
+
+/// One held row, for the Owner's view-only quarantine list in TV01.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct QuarantineRow {
+    pub id: i64,
+    pub origin_counter: String,
+    pub entity_table: String,
+    pub entity_id: i64,
+    pub operation: String,
+    pub reason: String,
+    pub depends_on: String,
+    pub held_at: String,
+    pub payload_json: String,
+}
+
+/// TV01 quarantine list (Owner only, view only). Resolution actions are not part of this release.
+pub fn quarantine_list(ctx: &CoreContext, u: &crate::auth::AuthUser) -> Result<Vec<QuarantineRow>> {
+    crate::perms::owner(u, "the sync quarantine list")?;
+    let mut st = ctx.conn.prepare(
+        "SELECT q.id, COALESCE(c.counter_code, 'C' || q.origin_counter_id), q.entity_table, q.entity_id, q.operation, q.reason,
+            CASE WHEN q.depends_on_table IS NULL THEN '' ELSE q.depends_on_table || ' ' || q.depends_on_id END, q.held_at, q.payload_json
+         FROM lan_sync_quarantine q LEFT JOIN counters c ON c.id = q.origin_counter_id ORDER BY q.id",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok(QuarantineRow {
+            id: r.get(0)?,
+            origin_counter: r.get(1)?,
+            entity_table: r.get(2)?,
+            entity_id: r.get(3)?,
+            operation: r.get(4)?,
+            reason: r.get(5)?,
+            depends_on: r.get(6)?,
+            held_at: r.get(7)?,
+            payload_json: r.get(8)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
 fn read_rows(conn: &Connection, sql: &str, p: impl rusqlite::Params) -> Result<Vec<OutRow>> {
@@ -650,14 +867,26 @@ fn set_cursor(conn: &Connection, remote: i64, last: i64, now: &str) -> Result<()
 pub const PATH_PUSH: &str = "/lan/push";
 pub const PATH_PULL: &str = "/lan/pull";
 
-/// Handles one encrypted request on the primary and returns the encrypted response body.
-/// Every failure before the request is authenticated is the same `unauthenticated` error.
-pub fn serve(ctx: &CoreContext, guard: &mut ReplayGuard, path: &str, raw: &[u8], now: &str) -> Result<Vec<u8>> {
+/// Handles one request on the primary that `lan::pre_authenticate` already accepted (no lock, no DB). Here, under
+/// the app lock, the database is re-checked: this install is the primary with LAN on, and the counter is still an
+/// active paired secondary. Every refusal is the same `unauthenticated` error.
+pub fn serve_authed(ctx: &CoreContext, path: &str, req: lan::Authed, now: &str) -> Result<Vec<u8>> {
     let local = lan_local(&ctx.conn)?;
     if !local.is_primary || !local.lan_enabled {
         return Err(lan::unauthenticated());
     }
-    let req = lan::authenticate(&ctx.conn, &ctx.db_key, guard, "POST", path, raw, now)?;
+    let active = ctx
+        .conn
+        .query_row(
+            "SELECT 1 FROM counters WHERE id = ?1 AND is_active = 1 AND is_primary = 0 AND shared_secret_enc IS NOT NULL",
+            params![req.counter_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if !active {
+        return Err(lan::unauthenticated());
+    }
     let conn = &ctx.conn;
     let body: Vec<u8> = match path {
         PATH_PUSH => {
@@ -711,12 +940,25 @@ pub fn serve(ctx: &CoreContext, guard: &mut ReplayGuard, path: &str, raw: &[u8],
     Ok(serde_json::to_vec(&env)?)
 }
 
+/// Authenticates (no lock, no DB) and then serves. The app splits these two steps around its state lock.
+pub fn serve_wire(
+    ctx: &CoreContext,
+    cache: &lan::KeyCache,
+    guard: &std::sync::Mutex<ReplayGuard>,
+    path: &str,
+    req: &lan::WireRequest,
+    now: &str,
+) -> Result<Vec<u8>> {
+    let authed = lan::pre_authenticate(cache, guard, "POST", path, req, now)?;
+    serve_authed(ctx, path, authed, now)
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Secondary: one sync round
 
 /// Raw byte transport to the primary (HTTP in the app, a direct call in tests).
 pub trait LanTransport {
-    fn post(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>>;
+    fn post(&self, path: &str, req: &lan::WireRequest) -> Result<Vec<u8>>;
 }
 
 /// A secondary's sync identity. The steps below never do I/O, so the app can release its state lock while the
@@ -746,16 +988,16 @@ pub fn client(ctx: &CoreContext) -> Result<Client> {
 /// A sealed request ready to send, and the nonce its answer must echo.
 pub struct Sealed {
     pub path: &'static str,
-    pub body: Vec<u8>,
+    pub req: lan::WireRequest,
     nonce: String,
 }
 
 fn seal_req<T: Serialize>(c: &Client, path: &'static str, req: &T, now: &str) -> Result<Sealed> {
-    let env = lan::seal_envelope(&c.keys, "POST", path, c.me, now, "", &serde_json::to_vec(req)?)?;
+    let wire = lan::seal_request(&c.keys, "POST", path, c.me, now, &serde_json::to_vec(req)?)?;
     Ok(Sealed {
         path,
-        body: serde_json::to_vec(&env)?,
-        nonce: env.nonce,
+        nonce: wire.nonce.clone(),
+        req: wire,
     })
 }
 
@@ -841,17 +1083,18 @@ pub fn sync_round(ctx: &CoreContext, t: &dyn LanTransport, now: &str) -> Result<
     let c = client(ctx)?;
     let mut report = SyncReport::default();
     while let Some((sent, n, before)) = next_push(conn, &c, now)? {
-        let raw = t.post(sent.path, sent.body.clone())?;
+        let raw = t.post(sent.path, &sent.req)?;
         finish_push(conn, &c, &sent, before, &raw, now)?;
         report.pushed += n;
     }
     loop {
         let (sent, after) = next_pull(conn, &c, now)?;
-        let raw = t.post(sent.path, sent.body.clone())?;
+        let raw = t.post(sent.path, &sent.req)?;
         let (n, s, more) = finish_pull(conn, &c, &sent, after, &raw, now)?;
         report.pulled += n;
         report.applied.applied += s.applied;
         report.applied.skipped += s.skipped;
+        report.applied.held += s.held;
         report.applied.master_changed |= s.master_changed;
         if !more {
             break;

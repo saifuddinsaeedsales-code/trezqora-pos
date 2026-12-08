@@ -74,8 +74,9 @@ pub fn post_supplier_return(
     perms::write(ctx, u, perms::tm_supplier_return, "tm_supplier_return")?;
     let conn = &ctx.conn;
     let env = &ctx.env;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let (grn_id, supplier_id, supplier_code): (i64, i64, String) = conn
@@ -253,8 +254,9 @@ pub fn settle_claim(ctx: &CoreContext, u: &AuthUser, input: &SettlementInput, no
     perms::owner_write(ctx, u, "settling supplier claims")?;
     let conn = &ctx.conn;
     let env = &ctx.env;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let (number, supplier_id, paid): (String, i64, i64) = conn
@@ -418,9 +420,12 @@ pub fn write_off(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, input: &Write
             b.remaining_ea, b.batch_number
         )));
     }
+    // Fail fast before the PIN step; db::posting re-checks inside the transaction.
+    crate::guard::check(conn, now)?;
     auth::approve_with_owner_pin(conn, env, u.id, owner_pin, "STOCK_WRITEOFF", &b.batch_number, now)?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let b = batch(conn, input.batch_id)?;
@@ -538,8 +543,9 @@ pub fn record_recall(ctx: &CoreContext, u: &AuthUser, input: &RecallInput, now: 
     }
     let conn = &ctx.conn;
     let env = &ctx.env;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let code: String = conn

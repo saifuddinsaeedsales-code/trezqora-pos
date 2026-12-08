@@ -1,6 +1,6 @@
 //! End-to-end lifecycle tests (Owner-approved extra for Stage 5; tests and test helpers only, no production
 //! logic). One pharmacy day on a fresh temp database with a fixed clock (2026-12-07 10:00 UTC) and clearly synthetic
-//! data: Opening GRN -> PO -> Supplier GRN -> POS sale (Box/Strip/EA, FEFO) -> Split/Khata payment -> Customer
+//! data: Opening GRN -> PO -> Supplier GRN -> POS sale (Box/Strip/EA, FEFO) -> Split/Customer Credit payment -> Customer
 //! Return -> Shift open/close + ledger balance -> tamper detection. Money assertions are exact paisa.
 use crate::chain::{self, ChainIssue};
 use crate::customers;
@@ -209,7 +209,7 @@ fn run_day() -> Day {
         &f.ctx,
         &f.owner,
         &customers::CustomerInput {
-            name: "TEST Khata Customer".into(),
+            name: "TEST Credit Customer".into(),
             phone: "03000000001".into(),
             cnic: String::new(),
             credit_limit_paisa: 1_000_000,
@@ -232,7 +232,7 @@ fn run_day() -> Day {
         })
         .unwrap();
     assert_eq!(qty, 123);
-    // Split + khata: CASH 100.00 + CARD 46.00 + CREDIT 100.00 = 246.00 (123 EA x Rs 2.00, MRP tax-inclusive).
+    // Split + Customer Credit: CASH 100.00 + CARD 46.00 + CREDIT 100.00 = 246.00 (123 EA x Rs 2.00, MRP tax-inclusive).
     let s1 = pos::post_sale(
         &f.ctx,
         &cashier,
@@ -298,7 +298,7 @@ fn run_day() -> Day {
     assert_eq!(r3, vec![("SUP-A".into(), 1, 7), ("SUP-B".into(), 0, 3)]);
     assert_eq!(customers::get(&f.ctx.conn, customer).unwrap().current_balance_paisa, 10_000);
 
-    // 6) Customer return (Owner PIN): 23 of 93 EA to khata = 18,600 * 23 / 93 = 4,600; 10 of 30 EA cash = 2,000.
+    // 6) Customer return (Owner PIN): 23 of 93 EA to Customer Credit = 18,600 * 23 / 93 = 4,600; 10 of 30 EA cash = 2,000.
     let ret = |batch: &str, n: i64, mode: &str| {
         crate::custret::post(
             &f.ctx,
@@ -320,7 +320,7 @@ fn run_day() -> Day {
     assert_eq!(ret("OPN-1", 10, "CASH").refund_amount_paisa, 2_000);
     assert_eq!(customers::get(&f.ctx.conn, customer).unwrap().current_balance_paisa, 5_400);
 
-    // Khata recovery and a shift expense by the cashier; a supplier payment by the Owner (bank, outside the drawer).
+    // Customer Credit recovery and a shift expense by the cashier; a supplier payment by the Owner (bank, outside the drawer).
     let v = |kind: &str, party: Option<i64>, ch: &str, amount: i64, cat: &str| VoucherInput {
         kind: kind.into(),
         party_id: party,
@@ -363,7 +363,7 @@ fn run_day() -> Day {
     );
 
     // 7) Shift close (blind): expected cash = 1,000.00 float + 100.00 + 40.00 cash legs + 4.00 CRV - 20.00 refund
-    // - 3.00 expense = 1,121.00; card 46.00; bank 20.00; credit 100.00 - 46.00 returned to khata = 54.00.
+    // - 3.00 expense = 1,121.00; card 46.00; bank 20.00; credit 100.00 - 46.00 returned to Customer Credit = 54.00.
     let e = shift::expected_for(&f.ctx.conn, sh.id).unwrap();
     assert_eq!(
         (e.cash_paisa, e.card_paisa, e.bank_online_paisa, e.credit_paisa, e.expenses_paisa),
@@ -409,7 +409,7 @@ fn run_day() -> Day {
         )),
         sum("SELECT SUM(refund_amount_paisa) FROM customer_returns WHERE refund_mode = 'CREDIT_ADJUST'")
             + sum("SELECT SUM(amount_paisa) FROM ledger_vouchers WHERE voucher_type = 'CRV_CUSTOMER_RECEIPT'"),
-        "customer credits = khata refunds + recoveries"
+        "customer credits = Customer Credit refunds + recoveries"
     );
     assert_eq!(
         sum(&format!(

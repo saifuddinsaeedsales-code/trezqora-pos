@@ -376,14 +376,14 @@ function CustomerPicker({ customer, setCustomer, highlight, onError }: { custome
   if (customer) {
     return (
       <div className={`rounded border bg-white p-3 ${highlight ? "ring-2 ring-red-500" : ""}`}>
-        Khata: <b>{customer.name}</b> <span className="text-xs text-slate-500">{customer.customerCode} · {customer.phone}</span>
+        Credit Account: <b>{customer.name}</b> <span className="text-xs text-slate-500">{customer.customerCode} · {customer.phone}</span>
         <button className="ml-2 text-xs underline" onClick={() => setCustomer(null)}>remove</button>
       </div>
     );
   }
   return (
     <div className={`rounded border bg-white p-3 ${highlight ? "ring-2 ring-red-500" : ""}`}>
-      <input className={`${input} w-full`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Khata customer (name or phone), optional" />
+      <input className={`${input} w-full`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Customer Credit customer (name or phone), optional" />
       {list.map((c) => <button key={c.id} className="block w-full p-1 text-left hover:bg-slate-50" onClick={() => { setCustomer(c); setQ(""); }}>{c.name} · {c.phone}</button>)}
       {!adding ? <button className="mt-1 text-xs underline" onClick={() => setAdding(true)}>New customer</button> : (
         <div className="mt-1 flex gap-1">

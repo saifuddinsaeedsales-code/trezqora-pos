@@ -753,9 +753,11 @@ fn double_return_is_locked_and_permissions() {
     // A cashier with pos_return approves their own return without a PIN.
     let rr = staff(&f, "c3", r#"{"pos_return":true}"#);
     open(&f, &rr);
-    let b = custret::post(&f.ctx, &rr, &req(1, "", "CASH"), &f.now()).unwrap();
-    assert!(b.full_return);
+    // Credit invoice: the return goes back to the Credit Account, never cash (audit fix 3d).
     assert!(custret::post(&f.ctx, &rr, &req(1, "", "CASH"), &f.now()).is_err());
+    let b = custret::post(&f.ctx, &rr, &req(1, "", "CREDIT_ADJUST"), &f.now()).unwrap();
+    assert!(b.full_return);
+    assert!(custret::post(&f.ctx, &rr, &req(1, "", "CREDIT_ADJUST"), &f.now()).is_err());
     assert_eq!(q(&f, "SELECT returned_ea FROM sales_items"), 4);
     assert_eq!(
         q(&f, "SELECT count(*) FROM narcotics_register WHERE entry_type = 'CUSTOMER_RETURN'"),

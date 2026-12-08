@@ -57,8 +57,9 @@ pub fn save_kit(conn: &Connection, env: &Env, user_id: i64, input: &KitInput, no
             return Err(CoreError::Invalid("a medicine appears twice in the kit".into()));
         }
     }
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             for it in &input.items {
@@ -200,8 +201,9 @@ pub fn save_salt_pair(conn: &Connection, env: &Env, user_id: i64, input: &SaltPa
         return Err(CoreError::Invalid("a warning note is required (up to 500 characters)".into()));
     }
     let (a, b) = if a < b { (a, b) } else { (b, a) };
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let existing: Option<i64> = conn
@@ -250,8 +252,9 @@ pub fn save_salt_pair(conn: &Connection, env: &Env, user_id: i64, input: &SaltPa
 
 pub fn remove_salt_pair(conn: &Connection, env: &Env, user_id: i64, id: i64, now: &str) -> Result<()> {
     require_primary(conn, env)?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let (a, b): (String, String) = conn

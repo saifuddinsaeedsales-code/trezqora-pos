@@ -62,9 +62,9 @@ Posted records are protected by database triggers (see schema Section 17): chain
 - Batches in status `RECALLED`, `QUARANTINE` or `EXPIRED_BLOCKED`, or past expiry, are never selectable by FEFO. A DRAP recall (`batch_recalls`) sets matching batches to `RECALLED` and writes an audit row.
 
 ### 1.6 Licensing, clock guard, PIN security
-- **License:** Ed25519-signed, bound to `Machine ID` (Motherboard UUID + CPU ID + primary disk serial). `trezqora-keygen` is vendor-only; the private key never ships in the app, repo, or any client build — only the public key is embedded. `trezqora-keygen rehost` issues a replacement license when the customer changes hardware.
-- **Anchors outside the DB (anti-rollback):** `highest_tx_timestamp`, the trial-start marker and the license-state counter are also stored in an HMAC-protected file under `%PROGRAMDATA%\TREZQORA` (and a registry mirror). On boot the higher of DB and external values wins, so restoring an old DB or deleting it does not reset the clock guard or the 7-day trial.
-- **Machine ID tolerance:** the ID combines Motherboard UUID, CPU ID and primary disk serial; blank/placeholder values (`To be filled by O.E.M.`, all zeros) are ignored. The license matches when 2 of 3 usable components match; otherwise `HARDWARE_MISMATCH` and the rehost flow.
+- **License:** Ed25519-signed, bound to `Machine ID` (Motherboard UUID + CPU ID + primary disk serial). Option A: each counter PC is licensed separately with its own machine-bound licence key; a secondary joins a shop with its own key, never with the primary's. `trezqora-keygen` is vendor-only; the private key never ships in the app, repo, or any client build — only the public key is embedded. `trezqora-keygen rehost` issues a replacement license when the customer changes hardware.
+- **Anchors outside the DB (anti-rollback):** `highest_tx_timestamp`, the trial-start marker and the license-state counter are also stored in an HMAC-protected file under `%PROGRAMDATA%\TREZQORA` (and a registry mirror under `HKEY_CURRENT_USER\Software\TREZQORA`). On boot the higher of the DB and every external value wins, and the running app moves the external values up about once a minute, so restoring an old DB or deleting it does not reset the clock guard or the 7-day trial. These locations are writable by the Windows user: they raise the bar, they are not tamper-proof against a local administrator.
+- **Machine ID tolerance:** the ID combines Motherboard UUID, CPU ID and primary disk serial; blank/placeholder values (`To be filled by O.E.M.`, all zeros) are ignored. The license matches when at least 2 of the 3 components are usable and equal (strict 2-of-3, on every counter PC); otherwise `HARDWARE_MISMATCH` and the rehost flow.
 - **Clock guard (UTC):** compare now with `highest_tx_timestamp`. Backward jump `<= 10 min` -> ignore. `10 min–24 h` -> `clock_state = WARNING`, banner + audit row, selling continues, `highest_tx_timestamp` is never lowered. `> 24 h` -> `clock_state = LOCKED`: new postings blocked, read-only preserved. Unlock = Owner PIN + vendor-signed `CLOCK_UNLOCK` token bound to a challenge nonce (`recovery_challenges`).
 - **Grace:** warn 15 days before expiry; 7-day grace after expiry; then new postings blocked (read-only) until a signed renewal key is entered.
 - **PIN rules:** Owner PIN >= 6 digits, Cashier PIN 4–6 digits (argon2id). 5 consecutive failures lock *that user*: 1 min, then 5, 15, 60 min (cap); `lockout_level` tracks the step and resets on success. Locking the Owner never blocks cashiers from selling. All Owner-PIN approvals (PO approval, write-off, returns, discount matrix, permission edits, cycle-count approval) are audit-logged.
@@ -95,7 +95,7 @@ Stack from Section 2 plus `hmac` and `hkdf` (keyed chain, key derivation, LAN si
 - **Backend & Core Engine:** Tauri v2 + **Rust** (`rusqlite` with SQLCipher AES-256, WAL, `mmap_size=268435456`, `cache_size=-64000`, FTS5; `dashmap`; `calamine` & `csv`; `ed25519-dalek`; `aes-gcm` & `argon2`; `sha2`, `hmac`, `hkdf`; `qrcode` & `escpos` (ESC/POS byte generation only); `spake2`; `zeroize`; `windows` (raw printing via the Windows print spooler, no driver replacement); `genpdf`; `axum` + UDP LAN auto-discovery; `tokio` background workers). Forbidden: Electron, Node.js backend, ORMs, OS print dialogs. **Tauri hardening:** strict CSP, minimal Tauri v2 capabilities, every Rust command re-checks the session role and permission (the UI is never trusted), no PII in logs.
 - **Frontend UI:** React 19 + TypeScript + Vite + Tailwind CSS + Radix Primitives + Zustand + `@tanstack/react-virtual`. Clean Daylight White & Deep Navy theme with **JetBrains Mono** tabular numerals.
 - **6-Layer Anti-Piracy & Tamper-Evident Security** (deterrence, not DRM: a determined attacker with the binary can patch it; the layers raise cost and make tampering visible):
-  1. Ed25519 hardware-locked license + vendor-only `trezqora-keygen` (Section 1.6). Plans: `TRIAL_7D`, `SINGLE` (1 PC), `PRO` (`max_counters` seats).
+  1. Ed25519 hardware-locked license + vendor-only `trezqora-keygen` (Section 1.6). Plans: `TRIAL_7D`, `SINGLE` (1 PC), `PRO` (`max_counters` seats). Licensing Option A: every counter PC, primary and secondary, holds its own licence bound to that PC's Machine ID; the primary's `max_counters` caps how many counters (primary included) may be active in the shop, and it does not license the other PCs.
   2. Anti-clock-tampering guard with tolerance and signed unlock (Section 1.6).
   3. SQLCipher AES-256 encrypted DB (key derived from hardware + salt stored in the app data header).
   4. Keyed SHA-256 HMAC hash-chain over all financial/audit/stock tables + immutability triggers (Sections 1.3–1.4).
@@ -142,7 +142,7 @@ Stack from Section 2 plus `hmac` and `hkdf` (keyed chain, key derivation, LAN si
 - **`TM01-A04` DRAP Recall:** enter recall ref + medicine + batch number; matching batches become `RECALLED`; Radar lists remaining stock to pull back.
 
 ### `TS01` (`TS`) — High-Speed POS & Returns
-- **`TS01-A01` Counter Sale:** barcode auto-trigger (no `Enter`), Quick-Kit expansion, `EA` math with nearest-rupee rounding, payments `CASH` / `CARD` / `BANK_ONLINE` / `CREDIT` (registered Khata customer) **or SPLIT** across channels (`invoice_payments`; sum must equal grand total; a CREDIT leg needs a customer and respects credit limit).
+- **`TS01-A01` Counter Sale:** barcode auto-trigger (no `Enter`), Quick-Kit expansion, `EA` math with nearest-rupee rounding, payments `CASH` / `CARD` / `BANK_ONLINE` / `CREDIT` (registered Customer Credit customer) **or SPLIT** across channels (`invoice_payments`; sum must equal grand total; a CREDIT leg needs a customer and respects credit limit).
 - **Prescription & Course Calculator:** `Dose Pattern` (`1-0-1`, `1-1-1`, `0-0-1`, `0.5-0-0.5`, `Q8H`, `Q6H`, `BD`, `TDS`, `OD`, or liquid `5ml 1-1-1`) + `Duration` (`5D`, `1W`, `2W`, `1M`, `6M`, custom days). Tablets/vials/drips -> EA; liquids -> `ceil(total_ml / ml_per_bottle)` bottles. Prints English + Roman Urdu schedule; `days_supply >= 15` registers a refill on the Radar.
 - **Salt advisory (amber), Cold-Chain ice-pack warning (blue).**
 - **Multi-batch FEFO/FIFO + 3-in-1 Blind Verification:** earliest expiry first, batch/expiry hidden; one input box accepts DRAP 2D scan, 1D barcode, or manual `MM/YY` batch+expiry; auto-splits across the next batch (one `sales_items` row per batch). Recalled/quarantined/expired batches are skipped.
@@ -157,7 +157,8 @@ Stack from Section 2 plus `hmac` and `hkdf` (keyed chain, key derivation, LAN si
 
 ### `TF01` (`TF`) — Finance, Ledgers & 5-Channel Blind Closing
 - **`TF01-A01` Blind Closing:** cashier enters cash denominations (`cash_denominations_json`), credit sales, shift expenses, card total, bank/online total without seeing expected totals. Expected cash = opening float + cash sales + cash portion of splits + cash CRV - cash refunds - cash expenses - cash SPV. `Ctrl+S` locks the shift (chained) and reveals per-channel `Short` / `Excess` / `Balanced` to the Owner only.
-- **`TF01-A02` Khata Recovery (`CRV`):** cash/bank receipts from customers; ledger credit; shift totals updated.
+- **Accounting model (terminology):** every financial event is one single-source voucher (sales invoice, customer return, GRN, supplier return/claim settlement, `CRV`/`SPV`/expense voucher, write-off, shift close) in a per-counter hash chain; its effect on a customer or supplier is a `party_ledger_entries` row (debit/credit on that party only). There is no double-entry general journal; "ledger" means the party ledger.
+- **`TF01-A02` Customer Credit recovery (`CRV`):** cash/bank receipts from customers against their Credit Account (see `docs/GLOSSARY.md`); party ledger credit; shift totals updated.
 - **`TF01-A03` Supplier Ledger (`SPV`) & claim settlement:** payments by cash/bank/cheque; statements from `v_party_statement`; settle `RET-GP` claims (Credit Note or Replacement).
 - **Expenses:** `EXPENSE` vouchers tied to the open shift.
 
@@ -298,7 +299,7 @@ CREATE TABLE IF NOT EXISTS lan_sync_ack (
     PRIMARY KEY (outbox_id, counter_id)
 );
 
--- 5. Suppliers & credit customers (Khata). Balances are caches rebuilt from party_ledger_entries.
+-- 5. Suppliers & credit customers (Customer Credit). Balances are caches rebuilt from party_ledger_entries.
 CREATE TABLE IF NOT EXISTS suppliers (
     id INTEGER PRIMARY KEY,
     supplier_code TEXT NOT NULL UNIQUE,

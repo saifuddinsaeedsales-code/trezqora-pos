@@ -197,7 +197,7 @@ pub fn first_time_setup(
     let now = clock.now_utc();
     let machine = MachineId::from_parts(&probe.probe());
     let info = license::verify_license(pk, &input.license_key, &machine, date_part(&now))?;
-    let existing = anchor::read(&paths.anchor_dir).unwrap_or(None);
+    let existing = anchor::read_all(&anchor::stores(&paths.anchor_dir)).ok().and_then(|c| c.data);
     anchor::check_trial(existing.as_ref(), &info.payload.plan)?;
     if !info.allows_posting() {
         return Err(license::LicenseError::BadPlan.into());
@@ -271,14 +271,15 @@ pub fn first_time_setup(
         }
     };
     keyring.save(&paths.keyring_path())?;
-    anchor::write(
-        &paths.anchor_dir,
+    // A later anchor left by an earlier install of this PC is kept (deleting the DB must not rewind the guard).
+    anchor::write_all(
+        &anchor::stores(&paths.anchor_dir),
         &AnchorData {
-            highest_tx_timestamp: now.clone(),
+            highest_tx_timestamp: anchor::reconcile_highest(&now, existing.as_ref())?,
             trial_started: (info.payload.plan == "TRIAL_7D")
                 .then(|| now.clone())
-                .or(existing.and_then(|a| a.trial_started)),
-            counter: 1,
+                .or(existing.as_ref().and_then(|a| a.trial_started.clone())),
+            counter: existing.as_ref().map_or(1, |a| a.counter + 1),
         },
     )?;
     let ctx = CoreContext {
@@ -328,7 +329,7 @@ pub fn join_setup(
     let now = clock.now_utc();
     let machine = MachineId::from_parts(&probe.probe());
     let info = license::verify_license(pk, &input.license_key, &machine, date_part(&now))?;
-    let existing = anchor::read(&paths.anchor_dir).unwrap_or(None);
+    let existing = anchor::read_all(&anchor::stores(&paths.anchor_dir)).ok().and_then(|c| c.data);
     anchor::check_trial(existing.as_ref(), &info.payload.plan)?;
     if !info.allows_posting() {
         return Err(license::LicenseError::BadPlan.into());
@@ -403,14 +404,15 @@ pub fn join_setup(
         }
     };
     keyring.save(&paths.keyring_path())?;
-    anchor::write(
-        &paths.anchor_dir,
+    // A later anchor left by an earlier install of this PC is kept (deleting the DB must not rewind the guard).
+    anchor::write_all(
+        &anchor::stores(&paths.anchor_dir),
         &AnchorData {
-            highest_tx_timestamp: now.clone(),
+            highest_tx_timestamp: anchor::reconcile_highest(&now, existing.as_ref())?,
             trial_started: (info.payload.plan == "TRIAL_7D")
                 .then(|| now.clone())
-                .or(existing.and_then(|a| a.trial_started)),
-            counter: 1,
+                .or(existing.as_ref().and_then(|a| a.trial_started.clone())),
+            counter: existing.as_ref().map_or(1, |a| a.counter + 1),
         },
     )?;
     let ctx = CoreContext {
@@ -462,10 +464,11 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
     let _ = expiry;
     let license = license::verify_license(pk, &key_b64, &machine, date_part(&now))?;
 
-    let (anchor_data, anchor_tampered) = match anchor::read(&paths.anchor_dir) {
-        Ok(a) => (a, false),
-        Err(_) => (None, true),
-    };
+    // Effective anchor = the later of the DB and every external store (file + registry mirror, audit fix 3b).
+    let stores = anchor::stores(&paths.anchor_dir);
+    let combined = anchor::read_all(&stores)?;
+    let anchor_data = combined.data.clone();
+    let anchor_tampered = !combined.tampered.is_empty();
     let check = clock::apply(&conn, &now, anchor_data.as_ref().map(|a| a.highest_tx_timestamp.as_str()))?;
     let mut state = check.state;
     if anchor_tampered && state != ClockState::Locked {
@@ -479,7 +482,7 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
             "ANCHOR_TAMPERED",
             None,
             "",
-            "external anchor file failed its integrity check",
+            &format!("external anchor failed its integrity check: {}", combined.tampered.join(", ")),
             &now,
         )?;
         state = ClockState::Locked;
@@ -495,8 +498,24 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
         )?;
     }
     if !anchor_tampered {
-        anchor::write(
-            &paths.anchor_dir,
+        if anchor_data.is_none() {
+            // Every external copy is gone on an installed PC (PROPOSED: recreate from the DB value and record it;
+            // a legitimate new-PC restore also lands here, so this does not lock).
+            audit::log(
+                &conn,
+                &env,
+                "ANCHOR_MISSING",
+                None,
+                "",
+                &format!(
+                    "no external anchor ({}); recreated from the database value",
+                    combined.missing.join(", ")
+                ),
+                &now,
+            )?;
+        }
+        anchor::write_all(
+            &stores,
             &AnchorData {
                 highest_tx_timestamp: check.highest_tx.clone(),
                 trial_started: anchor_data.as_ref().and_then(|a| a.trial_started.clone()),
@@ -601,6 +620,44 @@ impl CoreContext {
             clock_state: self.clock_state.as_str().into(),
             posting_allowed: self.ensure_posting_allowed().is_ok(),
         }
+    }
+
+    /// Status for the UI at `now` (audit fix B1): licence state and the posting guard are re-evaluated, so a
+    /// long-running app shows the same answer that a posting would get.
+    /// Moves the external anchors up to the database's `highest_tx_timestamp` (the app calls this about once a
+    /// minute), so a database copy restored later in the day cannot rewind the guard to the boot-time value.
+    /// Never lowers a store; leaves tampered stores for the next boot to report.
+    pub fn refresh_anchor(&self) -> Result<()> {
+        let stores = anchor::stores(&self.paths.anchor_dir);
+        let combined = anchor::read_all(&stores)?;
+        if !combined.tampered.is_empty() {
+            return Ok(());
+        }
+        let db_highest: String = self
+            .conn
+            .query_row("SELECT highest_tx_timestamp FROM license_state WHERE id = 1", [], |r| r.get(0))?;
+        let highest = anchor::reconcile_highest(&db_highest, combined.data.as_ref())?;
+        if combined.data.as_ref().map(|a| a.highest_tx_timestamp.as_str()) == Some(highest.as_str()) && combined.missing.is_empty() {
+            return Ok(());
+        }
+        anchor::write_all(
+            &stores,
+            &AnchorData {
+                highest_tx_timestamp: highest,
+                trial_started: combined.data.as_ref().and_then(|a| a.trial_started.clone()),
+                counter: combined.data.map_or(1, |a| a.counter),
+            },
+        )
+    }
+
+    pub fn status_at(&self, now: &str) -> AppStatus {
+        let mut s = self.status();
+        if let Ok((state, days)) = license::state_for(&self.license.payload.expiry_date, date_part(now)) {
+            s.license_state = state_text(state).into();
+            s.license_days_left = days;
+        }
+        s.posting_allowed = s.posting_allowed && crate::guard::check(&self.conn, now).is_ok();
+        s
     }
 
     pub fn backup_dirs(&self) -> Result<BackupDirs> {

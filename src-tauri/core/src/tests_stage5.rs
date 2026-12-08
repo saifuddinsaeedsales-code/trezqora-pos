@@ -94,7 +94,7 @@ fn variance_per_channel_with_refund_and_expense_netting() {
     let f = fx();
     let m = medicine(&f, "Brufen", "TABLET", 0, false);
     stock(&f, m, &[("B1", "12/28", 200, 0, 50, 100)]); // MRP Rs 1.00 per EA; GRN payable 10,000
-    let c = customer(&f, "Test Khata", "03000000501", 100_000);
+    let c = customer(&f, "Test Credit Customer", "03000000501", 100_000);
     open(&f, &f.owner); // float 50,000
     let s1 = sell(&f, &f.owner, sale(vec![line(m, 10)])).unwrap(); // CASH 1,000
     let mut i2 = sale(vec![line(m, 20)]);
@@ -105,7 +105,7 @@ fn variance_per_channel_with_refund_and_expense_netting() {
     i3.payments = pays(&[("CASH", 1000), ("CREDIT", 2000)]);
     let s3 = pos::post_sale(&f.ctx, &f.owner, &i3, &f.now()).unwrap();
     let s4 = sell(&f, &f.owner, sale(vec![line(m, 5)])).unwrap(); // CASH 500
-                                                                  // Refunds: 2 of 10 cash (200), 5 of 30 to khata (500), S4 fully by bank (500).
+                                                                  // Refunds: 2 of 10 cash (200), 5 of 30 to Customer Credit (500), S4 fully by bank (500).
     assert_eq!(
         ret(&f, &s1.invoice_number, item_of(&f, s1.invoice_id), 2, "CASH").refund_amount_paisa,
         200
@@ -118,7 +118,7 @@ fn variance_per_channel_with_refund_and_expense_netting() {
         ret(&f, &s4.invoice_number, item_of(&f, s4.invoice_id), 5, "BANK_ONLINE").refund_amount_paisa,
         500
     );
-    // Khata recovery, expenses and supplier payments in the same shift.
+    // Customer Credit recovery, expenses and supplier payments in the same shift.
     let now = f.now();
     finance::post_voucher(&f.ctx, &f.owner, &voucher("CRV", Some(c), "CASH", 700, ""), &now).unwrap();
     finance::post_voucher(&f.ctx, &f.owner, &voucher("CRV", Some(c), "BANK_ONLINE", 300, ""), &now).unwrap();
@@ -190,7 +190,7 @@ fn variance_per_channel_with_refund_and_expense_netting() {
     assert!(matches!(shift::report(&f.ctx, &cashier, sid), Err(CoreError::Forbidden(_))));
     assert!(matches!(shift::list(&f.ctx, &cashier, 10), Err(CoreError::Forbidden(_))));
     assert_eq!(shift::list(&f.ctx, &f.owner, 10).unwrap()[0].status, "CLOSED_LOCKED");
-    // Customer khata after it all: 2,000 credit - 500 return - 700 - 300 recovered.
+    // Customer Credit after it all: 2,000 credit - 500 return - 700 - 300 recovered.
     assert_eq!(customers::get(&f.ctx.conn, c).unwrap().current_balance_paisa, 500);
     healthy(&f);
 }
@@ -351,9 +351,9 @@ fn party_statements_running_balances() {
     let opening = q(&f, "SELECT id FROM suppliers WHERE supplier_code = 'SYS-OPENING'");
     assert!(finance::post_voucher(&f.ctx, &f.owner, &voucher("SPV", Some(opening), "CHEQUE", 1, ""), &f.now()).is_err());
 
-    // Permissions: khata needs tf_khata_recovery; supplier money is Owner-only; cash needs the poster's shift.
+    // Permissions: Customer Credit needs tf_khata_recovery; supplier money is Owner-only; cash needs the poster's shift.
     let plain = staff(&f, "c7", r#"{"pos_sale":true}"#);
-    let khata = staff(&f, "c8", r#"{"tf_khata_recovery":true}"#);
+    let crv_user = staff(&f, "c8", r#"{"tf_khata_recovery":true}"#);
     assert!(matches!(
         finance::post_voucher(&f.ctx, &plain, &voucher("CRV", Some(c), "BANK_ONLINE", 100, ""), &f.now()),
         Err(CoreError::Forbidden(_))
@@ -363,18 +363,18 @@ fn party_statements_running_balances() {
         Err(CoreError::Forbidden(_))
     ));
     assert!(matches!(
-        finance::party_statement(&f.ctx, &khata, "SUPPLIER", sup),
+        finance::party_statement(&f.ctx, &crv_user, "SUPPLIER", sup),
         Err(CoreError::Forbidden(_))
     ));
     assert!(matches!(
-        finance::post_voucher(&f.ctx, &khata, &voucher("SPV", Some(sup), "BANK_ONLINE", 100, ""), &f.now()),
+        finance::post_voucher(&f.ctx, &crv_user, &voucher("SPV", Some(sup), "BANK_ONLINE", 100, ""), &f.now()),
         Err(CoreError::Forbidden(_))
     ));
-    let e = finance::post_voucher(&f.ctx, &khata, &voucher("CRV", Some(c), "CASH", 100, ""), &f.now()).unwrap_err();
+    let e = finance::post_voucher(&f.ctx, &crv_user, &voucher("CRV", Some(c), "CASH", 100, ""), &f.now()).unwrap_err();
     assert!(e.to_string().contains("open your shift"), "{e}");
-    finance::post_voucher(&f.ctx, &khata, &voucher("CRV", Some(c), "BANK_ONLINE", 100, ""), &f.now()).unwrap();
+    finance::post_voucher(&f.ctx, &crv_user, &voucher("CRV", Some(c), "BANK_ONLINE", 100, ""), &f.now()).unwrap();
     assert_eq!(
-        finance::party_statement(&f.ctx, &khata, "CUSTOMER", c)
+        finance::party_statement(&f.ctx, &crv_user, "CUSTOMER", c)
             .unwrap()
             .closing_balance_paisa,
         2_000
@@ -384,7 +384,7 @@ fn party_statements_running_balances() {
     assert!(finance::post_voucher(&f.ctx, &f.owner, &voucher("CRV", Some(c), "CARD", 1, ""), &f.now()).is_err());
     // Vouchers are chained and immutable; cashiers list only their own.
     assert!(f.ctx.conn.execute("UPDATE ledger_vouchers SET amount_paisa = 1", []).is_err());
-    assert_eq!(finance::list_vouchers(&f.ctx, &khata, 50).unwrap().len(), 1);
+    assert_eq!(finance::list_vouchers(&f.ctx, &crv_user, 50).unwrap().len(), 1);
     assert_eq!(finance::list_vouchers(&f.ctx, &f.owner, 50).unwrap().len(), 3);
     healthy(&f);
 }

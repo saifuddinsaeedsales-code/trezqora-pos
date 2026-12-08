@@ -5,7 +5,7 @@ use crate::util::hex_encode;
 use crate::{CoreError, Result};
 use hmac::{Hmac, Mac};
 use rusqlite::types::ValueRef;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -363,10 +363,29 @@ pub fn items_digest_for(conn: &Connection, items: &ItemsSpec, header_id: i64) ->
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChainIssue {
-    SeqGap { expected: i64, found: i64 },
-    PrevHashMismatch { seq: i64 },
-    RowHashMismatch { seq: i64 },
-    ItemsDigestMismatch { seq: i64 },
+    SeqGap {
+        expected: i64,
+        found: i64,
+    },
+    PrevHashMismatch {
+        seq: i64,
+    },
+    RowHashMismatch {
+        seq: i64,
+    },
+    ItemsDigestMismatch {
+        seq: i64,
+    },
+    /// The chain ends before its recorded head (`chain_heads`) or before the latest `chain_anchors` row: rows
+    /// were cut from the tail.
+    Truncated {
+        last_seq: i64,
+        expected_seq: i64,
+    },
+    /// The row at the head/anchor position has a different hash than the one recorded outside the chain.
+    AnchorMismatch {
+        seq: i64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -383,15 +402,160 @@ impl ChainReport {
     }
 }
 
-/// Verifies one (counter, table) chain: continuity, linkage, keyed hashes and items digests.
+fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![name],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn field_from_json(v: Option<&serde_json::Value>) -> Result<FieldVal> {
+    Ok(match v {
+        None | Some(serde_json::Value::Null) => FieldVal::Null,
+        Some(serde_json::Value::Number(n)) => FieldVal::Int(
+            n.as_i64()
+                .ok_or_else(|| CoreError::Invalid("non-integer number in a held row".into()))?,
+        ),
+        Some(serde_json::Value::String(t)) => FieldVal::Text(t.clone()),
+        Some(serde_json::Value::Bool(b)) => FieldVal::Int(*b as i64),
+        Some(_) => return Err(CoreError::Invalid("nested value in a held row".into())),
+    })
+}
+
+/// Held (quarantined) sync rows of one table, as parsed JSON objects. Empty on a database without the table.
+fn held_objects(conn: &Connection, table: &str) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
+    if !table_exists(conn, "lan_sync_quarantine")? {
+        return Ok(Vec::new());
+    }
+    let mut st = conn.prepare("SELECT payload_json FROM lan_sync_quarantine WHERE entity_table = ?1 ORDER BY id")?;
+    let rows = st.query_map(params![table], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for p in rows {
+        if let Ok(serde_json::Value::Object(mut o)) = serde_json::from_str::<serde_json::Value>(&p?) {
+            o.remove("_held");
+            out.push(o);
+        }
+    }
+    Ok(out)
+}
+
+/// `items_digest_for` plus the matching held line rows, so a header whose lines wait in quarantine still verifies.
+fn items_digest_bridged(conn: &Connection, items: &ItemsSpec, header_id: i64) -> Result<String> {
+    if !table_exists(conn, "lan_sync_quarantine")? {
+        return items_digest_for(conn, items, header_id);
+    }
+    let mut lines: Vec<(i64, Vec<FieldVal>)> = Vec::new();
+    for (table, fk, skip) in items.parts {
+        let mut st = conn.prepare(&format!("SELECT * FROM {table} WHERE {fk} = ?1 ORDER BY id"))?;
+        let names: Vec<String> = st.column_names().map(|s| s.to_string()).collect();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut part: Vec<(i64, Vec<FieldVal>)> = Vec::new();
+        {
+            let mut rows = st.query(params![header_id])?;
+            while let Some(r) = rows.next()? {
+                let mut line = Vec::new();
+                let mut id = 0;
+                for (i, n) in names.iter().enumerate() {
+                    if n == "id" {
+                        id = r.get(i)?;
+                    }
+                    if skip.contains(&n.as_str()) {
+                        continue;
+                    }
+                    line.push(field_from_ref(r.get_ref(i)?)?);
+                }
+                seen.insert(id);
+                part.push((id, line));
+            }
+        }
+        for o in held_objects(conn, table)? {
+            let id = o.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+            if o.get(*fk).and_then(|v| v.as_i64()) != Some(header_id) || !seen.insert(id) {
+                continue;
+            }
+            let mut line = Vec::new();
+            for n in &names {
+                if skip.contains(&n.as_str()) {
+                    continue;
+                }
+                line.push(field_from_json(o.get(n.as_str()))?);
+            }
+            part.push((id, line));
+        }
+        part.sort_by_key(|p| p.0);
+        lines.extend(part);
+    }
+    Ok(items_digest_from_lines(&lines.into_iter().map(|l| l.1).collect::<Vec<_>>()))
+}
+
+struct ChainRow {
+    id: i64,
+    seq: i64,
+    prev: String,
+    hash: String,
+    fields: Vec<FieldVal>,
+}
+
+/// Verifies one (counter, table) chain: continuity, linkage, keyed hashes and items digests. Rows held in the LAN
+/// sync quarantine are walked with the applied rows (audit fix HIGH), and the tail is checked against the head kept
+/// in `chain_heads` and the latest `chain_anchors` row (audit fix 3f).
 pub fn verify_chain(conn: &Connection, key: &ChainKey, counter_id: i64, counter_code: &str, table: &str) -> Result<ChainReport> {
     let spec = spec_for(table)?;
     let cols = spec.fields.join(", ");
     let sql = format!(
         "SELECT id, chain_seq, prev_hash, row_hash, {cols} FROM {table} WHERE counter_id = ?1 AND chain_seq IS NOT NULL ORDER BY chain_seq"
     );
-    let mut st = conn.prepare(&sql)?;
-    let mut rows = st.query(params![counter_id])?;
+    let mut chain_rows: Vec<ChainRow> = Vec::new();
+    {
+        let mut st = conn.prepare(&sql)?;
+        let mut rows = st.query(params![counter_id])?;
+        while let Some(r) = rows.next()? {
+            let mut fields = Vec::with_capacity(spec.fields.len());
+            for i in 0..spec.fields.len() {
+                fields.push(field_from_ref(r.get_ref(4 + i)?)?);
+            }
+            chain_rows.push(ChainRow {
+                id: r.get(0)?,
+                seq: r.get(1)?,
+                prev: r.get(2)?,
+                hash: r.get(3)?,
+                fields,
+            });
+        }
+    }
+    // Applied tail (before held rows are merged in), for the head check.
+    let applied_tail: Option<(i64, String)> = chain_rows.last().map(|r| (r.seq, r.hash.clone()));
+    let seqs: std::collections::BTreeSet<i64> = chain_rows.iter().map(|r| r.seq).collect();
+    for o in held_objects(conn, table)? {
+        let (Some(cid), Some(seq), Some(prev), Some(hash), Some(id)) = (
+            o.get("counter_id").and_then(|v| v.as_i64()),
+            o.get("chain_seq").and_then(|v| v.as_i64()),
+            o.get("prev_hash").and_then(|v| v.as_str()),
+            o.get("row_hash").and_then(|v| v.as_str()),
+            o.get("id").and_then(|v| v.as_i64()),
+        ) else {
+            continue;
+        };
+        if cid != counter_id || seqs.contains(&seq) {
+            continue;
+        }
+        let mut fields = Vec::with_capacity(spec.fields.len());
+        for f in spec.fields {
+            fields.push(field_from_json(o.get(*f))?);
+        }
+        chain_rows.push(ChainRow {
+            id,
+            seq,
+            prev: prev.to_string(),
+            hash: hash.to_string(),
+            fields,
+        });
+    }
+    chain_rows.sort_by_key(|r| r.seq);
     let mut report = ChainReport {
         table: table.to_string(),
         counter_code: counter_code.to_string(),
@@ -400,43 +564,82 @@ pub fn verify_chain(conn: &Connection, key: &ChainKey, counter_id: i64, counter_
     };
     let mut expected_seq = 1i64;
     let mut prev = genesis_hash(key, counter_code, table)?;
-    while let Some(r) = rows.next()? {
+    for r in &chain_rows {
         report.rows += 1;
-        let id: i64 = r.get(0)?;
-        let seq: i64 = r.get(1)?;
-        let stored_prev: String = r.get(2)?;
-        let stored_hash: String = r.get(3)?;
+        let seq = r.seq;
         if seq != expected_seq {
             report.issues.push(ChainIssue::SeqGap {
                 expected: expected_seq,
                 found: seq,
             });
         }
-        if stored_prev != prev {
+        if r.prev != prev {
             report.issues.push(ChainIssue::PrevHashMismatch { seq });
         }
-        let mut fields = Vec::with_capacity(spec.fields.len());
-        for i in 0..spec.fields.len() {
-            fields.push(field_from_ref(r.get_ref(4 + i)?)?);
-        }
-        let computed = row_hash(key, &stored_prev, table, counter_id, seq, &fields)?;
-        if computed != stored_hash {
+        let computed = row_hash(key, &r.prev, table, counter_id, seq, &r.fields)?;
+        if computed != r.hash {
             report.issues.push(ChainIssue::RowHashMismatch { seq });
         }
         if let Some(items) = &spec.items {
             let idx = spec.fields.iter().position(|f| *f == "items_digest");
             if let Some(ix) = idx {
-                let stored_digest = match &fields[ix] {
+                let stored_digest = match &r.fields[ix] {
                     FieldVal::Text(t) => t.clone(),
                     _ => String::new(),
                 };
-                if items_digest_for(conn, items, id)? != stored_digest {
+                if items_digest_bridged(conn, items, r.id)? != stored_digest {
                     report.issues.push(ChainIssue::ItemsDigestMismatch { seq });
                 }
             }
         }
-        prev = stored_hash;
+        prev = r.hash.clone();
         expected_seq = seq + 1;
+    }
+    // Tail truncation: the head moves with every chained insert in the same transaction.
+    if table_exists(conn, "chain_heads")? {
+        let head: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT chain_seq, row_hash FROM chain_heads WHERE counter_id = ?1 AND table_name = ?2",
+                params![counter_id, table],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let last = applied_tail.as_ref().map_or(0, |t| t.0);
+        match (&head, &applied_tail) {
+            (Some((hs, _)), _) if last < *hs => report.issues.push(ChainIssue::Truncated {
+                last_seq: last,
+                expected_seq: *hs,
+            }),
+            (Some((hs, hh)), Some((ts, th))) if ts == hs && th != hh => report.issues.push(ChainIssue::AnchorMismatch { seq: *hs }),
+            (None, Some((ts, _))) => report.issues.push(ChainIssue::Truncated {
+                last_seq: *ts,
+                expected_seq: 0,
+            }),
+            _ => {}
+        }
+    }
+    // The latest shift-close/backup anchor must still be in the chain with the same hash.
+    let anchor: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT chain_seq, row_hash FROM chain_anchors WHERE counter_id = ?1 AND table_name = ?2 ORDER BY chain_seq DESC LIMIT 1",
+            params![counter_id, table],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((aseq, ahash)) = anchor {
+        match chain_rows.iter().find(|r| r.seq == aseq) {
+            None => {
+                let last = chain_rows.last().map_or(0, |r| r.seq);
+                if last < aseq {
+                    report.issues.push(ChainIssue::Truncated {
+                        last_seq: last,
+                        expected_seq: aseq,
+                    });
+                }
+            }
+            Some(r) if r.hash != ahash => report.issues.push(ChainIssue::AnchorMismatch { seq: aseq }),
+            _ => {}
+        }
     }
     Ok(report)
 }

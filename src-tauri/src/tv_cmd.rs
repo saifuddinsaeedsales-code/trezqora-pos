@@ -86,6 +86,14 @@ pub async fn tv_compliance_set(state: State<'_, AppState>, owner_pin: String, sw
     tv::set_compliance(ctx, &u, &owner_pin, &switches, &now_of(&g)).map_err(err)
 }
 
+/// TV01 LAN sync quarantine (Owner, view only): rows from other counters held because they conflict with local data.
+#[tauri::command]
+pub async fn lan_quarantine(state: State<'_, AppState>) -> Cmd<Vec<sync::QuarantineRow>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    sync::quarantine_list(ctx, &u).map_err(err)
+}
+
 #[tauri::command]
 pub async fn tv_fbr_queue(state: State<'_, AppState>) -> Cmd<Vec<FbrJob>> {
     let g = lock(&state)?;
@@ -118,6 +126,15 @@ pub async fn tv_recall_report(state: State<'_, AppState>) -> Cmd<Report<RecallRo
     tv::recall_report(ctx, &u, true).map_err(err)
 }
 
+/// A file inside `<data_dir>/Reports`. `starts_with` compares components, so `Reports/../x` would pass it:
+/// any `..` part is refused first (LOW hygiene fix).
+fn is_report_path(reports: &Path, p: &Path) -> bool {
+    use std::path::Component;
+    p.components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::RootDir | Component::Prefix(_)))
+        && p.starts_with(reports)
+}
+
 #[tauri::command]
 pub async fn tv_reveal_report(state: State<'_, AppState>, path: String) -> Cmd<()> {
     let g = lock(&state)?;
@@ -125,8 +142,7 @@ pub async fn tv_reveal_report(state: State<'_, AppState>, path: String) -> Cmd<(
     if !u.is_owner() {
         return Err("reports are Owner-only".into());
     }
-    let reports = ctx.paths.data_dir.join("Reports");
-    if !Path::new(&path).starts_with(&reports) {
+    if !is_report_path(&ctx.paths.data_dir.join("Reports"), Path::new(&path)) {
         return Err("not a TREZQORA report".into());
     }
     crate::os::reveal_file(&path)
@@ -294,13 +310,14 @@ pub struct PairingCodeDto {
 }
 
 #[tauri::command]
-pub async fn lan_pairing_start(state: State<'_, AppState>, owner_pin: String) -> Cmd<PairingCodeDto> {
+pub async fn lan_pairing_start(state: State<'_, AppState>, gate: State<'_, lan_net::Gate>, owner_pin: String) -> Cmd<PairingCodeDto> {
     let mut g = lock(&state)?;
     let (session, code) = {
         let (ctx, u) = td_ctx(&g)?;
         lan::start_pairing(ctx, &u, &owner_pin, &now_of(&g)).map_err(err)?
     };
     g.pairing = Some(session);
+    gate.open_pairing(lan::PAIRING_TTL_SECS);
     Ok(PairingCodeDto {
         code: code.code,
         expires_at: code.expires_at,
@@ -308,13 +325,14 @@ pub async fn lan_pairing_start(state: State<'_, AppState>, owner_pin: String) ->
 }
 
 #[tauri::command]
-pub async fn lan_pairing_cancel(state: State<'_, AppState>) -> Cmd<()> {
+pub async fn lan_pairing_cancel(state: State<'_, AppState>, gate: State<'_, lan_net::Gate>) -> Cmd<()> {
     let mut g = lock(&state)?;
     let (_, u) = td_ctx(&g)?;
     if !u.is_owner() {
         return Err("pairing is Owner-only".into());
     }
     g.pairing = None;
+    gate.close_pairing();
     Ok(())
 }
 
@@ -420,12 +438,18 @@ pub async fn join_shop(app: AppHandle, state: State<'_, AppState>, input: JoinSh
     let addr2 = address.clone();
     let grant = tauri::async_runtime::spawn_blocking(move || -> Cmd<lan::JoinGrant> {
         let (mut client, hello) = PairClient::hello(&code, &machine, &name).map_err(err)?;
-        let raw = lan_net::http_post(&addr2, "/lan/pair/hello", &serde_json::to_vec(&hello).map_err(|e| e.to_string())?)?;
+        let raw = lan_net::http_post(
+            &addr2,
+            "/lan/pair/hello",
+            &[],
+            &serde_json::to_vec(&hello).map_err(|e| e.to_string())?,
+        )?;
         let reply: PairHelloReply = serde_json::from_slice(&raw).map_err(|_| "bad answer from the main counter".to_string())?;
         let confirm = client.confirm(&reply).map_err(err)?;
         let raw = lan_net::http_post(
             &addr2,
             "/lan/pair/confirm",
+            &[],
             &serde_json::to_vec(&confirm).map_err(|e| e.to_string())?,
         )
         .map_err(|_| "pairing refused: check the 6-digit code (5 wrong codes close pairing)".to_string())?;
@@ -466,4 +490,18 @@ pub async fn join_shop(app: AppHandle, state: State<'_, AppState>, input: JoinSh
         counter_code,
         first_sync,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_report_path;
+    use std::path::Path;
+
+    #[test]
+    fn report_reveal_refuses_paths_that_leave_the_reports_folder() {
+        let r = Path::new("/data/Reports");
+        assert!(is_report_path(r, Path::new("/data/Reports/narcotics.pdf")));
+        assert!(!is_report_path(r, Path::new("/data/Reports/../trezqora.db")));
+        assert!(!is_report_path(r, Path::new("/data/Other/x.pdf")));
+    }
 }

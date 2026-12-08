@@ -13,6 +13,7 @@ pub struct Migration {
 const BASELINE: &str = include_str!("../../../schema.sql");
 const M0002: &str = include_str!("../migrations/0002_secrets.sql");
 const M0003: &str = include_str!("../migrations/0003_lan_sync.sql");
+const M0004: &str = include_str!("../migrations/0004_sync_quarantine.sql");
 
 pub fn all() -> Vec<Migration> {
     let baseline: String = BASELINE
@@ -35,6 +36,11 @@ pub fn all() -> Vec<Migration> {
             version: "5.2.2",
             description: "Stage 6: LAN sync capture",
             sql: M0003.to_string(),
+        },
+        Migration {
+            version: "5.2.3",
+            description: "Audit fix: LAN sync quarantine + chain heads",
+            sql: M0004.to_string(),
         },
     ]
 }

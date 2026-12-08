@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { displayText } from "../lib/terms";
 import { message } from "../lib/api";
 import { formatPaisa } from "../lib/td";
 import { rupeesToPaisa, tp, type Supplier } from "../lib/tp";
@@ -10,28 +11,28 @@ import {
 import { useApp } from "../store/app";
 import { Tabs, btn, btnLight, input, mono, type ErrProps } from "./ui";
 
-const TABS = ["Blind closing", "Khata recovery", "Expense", "Supplier payment", "Statements", "Shift reports"] as const;
+const TABS = ["Blind closing", "Customer Credit recovery", "Expense", "Supplier payment", "Statements", "Shift reports"] as const;
 type Tab = (typeof TABS)[number];
 
-/** TF01 — Finance: 5-channel blind closing, Khata recovery (CRV), expenses, supplier payments (SPV), statements. */
+/** TF01 — Finance: 5-channel blind closing, Customer Credit recovery (CRV), expenses, supplier payments (SPV), statements. */
 export default function Tf01() {
   const user = useApp((s) => s.status?.user);
   const isOwner = user?.role === "OWNER";
   const can = (flag: string) => isOwner || !!user?.permissions?.[flag];
   const allowed: Record<Tab, boolean> = {
-    "Blind closing": can("pos_sale") || can("pos_return"), "Khata recovery": can("tf_khata_recovery"), Expense: can("pos_sale"),
+    "Blind closing": can("pos_sale") || can("pos_return"), "Customer Credit recovery": can("tf_khata_recovery"), Expense: can("pos_sale"),
     "Supplier payment": isOwner, Statements: can("tf_khata_recovery"), "Shift reports": isOwner,
   };
   const tabs = TABS.filter((t) => allowed[t]);
   const [tab, setTab] = useState<Tab>(tabs[0] ?? "Statements");
   const [err, setErr] = useState("");
-  if (tabs.length === 0) return <p className="text-slate-600">TF01 needs a sale or khata permission. Ask the Owner.</p>;
+  if (tabs.length === 0) return <p className="text-slate-600">TF01 needs a sale or Customer Credit permission. Ask the Owner.</p>;
   return (
     <div className="mx-auto max-w-5xl">
       <Tabs title="TF01 · Finance" tabs={tabs} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
       {tab === "Blind closing" && <Closing onError={setErr} />}
-      {tab === "Khata recovery" && <VoucherForm kind="CRV" onError={setErr} />}
+      {tab === "Customer Credit recovery" && <VoucherForm kind="CRV" onError={setErr} />}
       {tab === "Expense" && <VoucherForm kind="EXPENSE" onError={setErr} />}
       {tab === "Supplier payment" && isOwner && <VoucherForm kind="SPV" onError={setErr} />}
       {tab === "Statements" && <Statements isOwner={isOwner} onError={setErr} />}
@@ -98,7 +99,7 @@ function Closing({ onError }: ErrProps) {
       </div>
       <div className="space-y-2 rounded border bg-white p-3 text-sm">
         <b>Other channels (your own totals)</b>
-        {field("credit", "Credit (khata) sales")}
+        {field("credit", "Credit sales (Customer Credit)")}
         {field("expenses", "Shift expenses")}
         {field("card", "Card total")}
         {field("bank", "Bank / online total")}
@@ -160,7 +161,7 @@ function VoucherForm({ kind, onError }: { kind: "CRV" | "SPV" | "EXPENSE" } & Er
     const input: VoucherInput = { kind, partyId: party?.id ?? null, expenseCategory: kind === "EXPENSE" ? category : "", paymentChannel: channel, amountPaisa: paisa ?? 0, notes };
     tf.post(input).then((v) => { setLast(v); setAmount(""); setNotes(""); setParty(null); onError(""); void load(); }).catch((e) => onError(message(e)));
   };
-  const title = kind === "CRV" ? "Khata recovery (CRV)" : kind === "SPV" ? "Supplier payment (SPV)" : "Shift expense";
+  const title = kind === "CRV" ? "Customer Credit recovery (CRV)" : kind === "SPV" ? "Supplier payment (SPV)" : "Shift expense";
   const type = kind === "CRV" ? "CRV_CUSTOMER_RECEIPT" : kind === "SPV" ? "SPV_SUPPLIER_PAYMENT" : "EXPENSE";
   return (
     <div className="space-y-3">
@@ -212,7 +213,7 @@ function Statements({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
             <thead><tr className="text-left"><th>At (UTC)</th><th>Type</th><th>Ref</th><th className="text-right">Debit</th><th className="text-right">Credit</th><th className="text-right">Balance</th></tr></thead>
             <tbody>
               {st.rows.map((r) => (
-                <tr key={r.id} className="border-t"><td className={mono}>{r.createdAt}</td><td>{r.refType}</td><td className={mono}>{r.refNumber}</td>
+                <tr key={r.id} className="border-t"><td className={mono}>{r.createdAt}</td><td>{displayText(r.refType)}</td><td className={mono}>{r.refNumber}</td>
                   <td className={`text-right ${mono}`}>{r.debitPaisa ? formatPaisa(r.debitPaisa) : ""}</td><td className={`text-right ${mono}`}>{r.creditPaisa ? formatPaisa(r.creditPaisa) : ""}</td>
                   <td className={`text-right ${mono}`}>{formatPaisa(r.runningBalancePaisa)}</td></tr>
               ))}

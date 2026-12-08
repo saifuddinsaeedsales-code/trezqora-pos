@@ -329,8 +329,9 @@ pub fn start_count(ctx: &CoreContext, u: &AuthUser, medicine_ids: &[i64], now: &
     }
     let conn = &ctx.conn;
     let env = &ctx.env;
-    let id = crate::db::atomic(
+    let id = crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let mut batches: Vec<(i64, i64, i64)> = Vec::new();
@@ -486,8 +487,9 @@ fn require_in_progress(conn: &Connection, id: i64) -> Result<String> {
 pub fn record_counts(ctx: &CoreContext, u: &AuthUser, id: i64, entries: &[CountEntry], now: &str) -> Result<CycleCount> {
     perms::write(ctx, u, perms::ti_view_stock, "ti_view_stock")?;
     let conn = &ctx.conn;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let number = require_in_progress(conn, id)?;
@@ -535,9 +537,12 @@ pub fn approve_count(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, id: i64, 
     let conn = &ctx.conn;
     let env = &ctx.env;
     let number = require_in_progress(conn, id)?;
+    // Fail fast before the PIN step; db::posting re-checks inside the transaction.
+    crate::guard::check(conn, now)?;
     approve_with_owner_pin(conn, env, u.id, owner_pin, "CYCLE_COUNT_APPROVAL", &number, now)?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             require_in_progress(conn, id)?;
@@ -627,8 +632,9 @@ pub fn approve_count(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, id: i64, 
 pub fn refresh_count(ctx: &CoreContext, u: &AuthUser, id: i64, now: &str) -> Result<CycleCount> {
     perms::owner_write(ctx, u, "refreshing a cycle count")?;
     let conn = &ctx.conn;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let number = require_in_progress(conn, id)?;

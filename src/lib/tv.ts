@@ -9,7 +9,7 @@ export const PERMISSION_KEYS = [
   ["tm_supplier_return", "Supplier returns"],
   ["tp_create_po", "Create purchase orders"],
   ["ti_view_stock", "View stock (TI01)"],
-  ["tf_khata_recovery", "Khata recovery (CRV)"],
+  ["tf_khata_recovery", "Customer Credit recovery (CRV)"],
   ["tx_view_sales", "View sales on TX01"],
 ] as const;
 
@@ -42,6 +42,11 @@ export interface LanStatus {
   local: LanLocal; counters: CounterRow[]; serverAddress: string | null; pairingOpen: boolean; pairingWrongAttempts: number;
   lastSync: SyncStatus | null; pendingPush: number;
 }
+/** A row from another counter held in quarantine (view only; nothing is discarded or merged automatically). */
+export interface QuarantineRow {
+  id: number; originCounter: string; entityTable: string; entityId: number; operation: string; reason: string; dependsOn: string;
+  heldAt: string; payloadJson: string;
+}
 export interface Found { address: string; counterCode: string; pairingAvailable: boolean; verified: boolean }
 export interface JoinShopInput { address: string; code: string; licenseKey: string; counterName: string }
 export interface JoinResult { recoveryCode: string; machineId: string; counterCode: string; firstSync: SyncStatus }
@@ -66,6 +71,7 @@ export const tv = {
   restore: (path: string, recoveryCode: string, ownerPin: string) => invoke<RestoreReport>("tv_restore", { path, recoveryCode, ownerPin }),
   restoreFromBackup: (path: string, recoveryCode: string) => invoke<RestoreReport>("restore_from_backup", { path, recoveryCode }),
   lanStatus: () => invoke<LanStatus>("lan_status"),
+  quarantine: () => invoke<QuarantineRow[]>("lan_quarantine"),
   pairingStart: (ownerPin: string) => invoke<{ code: string; expiresAt: string }>("lan_pairing_start", { ownerPin }),
   pairingCancel: () => invoke<void>("lan_pairing_cancel"),
   setListen: (ownerPin: string, on: boolean, port: number) => invoke<void>("lan_set_listen", { ownerPin, on, port }),

@@ -20,6 +20,7 @@ pub mod error;
 pub mod expiry;
 pub mod finance;
 pub mod grn;
+pub mod guard;
 pub mod ids;
 pub mod importer;
 pub mod index;
@@ -50,6 +51,8 @@ pub mod sync;
 pub mod td;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_audit;
 #[cfg(test)]
 mod tests_e2e;
 #[cfg(test)]
