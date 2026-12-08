@@ -111,6 +111,8 @@ pub fn run() {
             tv_cmd::tv_user_permissions,
             tv_cmd::tv_user_active,
             tv_cmd::tv_user_reset_pin,
+            tv_cmd::shop_profile,
+            tv_cmd::shop_profile_set,
             tv_cmd::tv_compliance,
             tv_cmd::tv_compliance_set,
             tv_cmd::tv_fbr_queue,

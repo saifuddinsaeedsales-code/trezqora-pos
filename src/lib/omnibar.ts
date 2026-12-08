@@ -11,7 +11,7 @@ const TCODES = ["TD", "TP", "TM", "TS", "TI", "TF", "TV"];
 export function parseOmni(raw: string): OmniCommand {
   const s = raw.trim();
   if (!s) return { kind: "empty" };
-  const t = /^(T[A-Z])(0[1-4])?$/i.exec(s);
+  const t = /^(T[A-Z])(0[1-9])?$/i.exec(s);
   if (t && TCODES.includes(t[1].toUpperCase())) return { kind: "tcode", code: `${t[1].toUpperCase()}${t[2] ?? "01"}` };
   if (s.startsWith("/")) {
     const [name, ...rest] = s.slice(1).split(/\s+/);

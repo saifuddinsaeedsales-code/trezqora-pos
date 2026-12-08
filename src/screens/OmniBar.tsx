@@ -47,7 +47,7 @@ export default function OmniBar() {
 
   return (
     <form onSubmit={submit} role="search" className="relative flex min-w-0 flex-1 items-stretch">
-      <div className="flex min-w-0 flex-1 items-center rounded-l-lg border-2 border-r-0 border-accent bg-field">
+      <div className="flex min-w-0 flex-1 items-center rounded-lg border-2 border-accent bg-field">
         <input
           id={OMNI_ID} autoFocus autoComplete="off" spellCheck={false} aria-label="Command or medicine"
           value={text} onChange={(e) => { setText(e.target.value); setNote(""); setList(null); }}
@@ -62,7 +62,6 @@ export default function OmniBar() {
           onClick={() => { setNote(""); setList(list === null && user ? history(user) : null); }}
         >▾ Recent</button>
       </div>
-      <button className="rounded-r-lg bg-accent px-4 text-sm font-bold text-onaccent">Execute</button>
       {list !== null && (
         <ul className="absolute right-0 left-0 top-full z-30 mt-1 max-h-[60vh] overflow-auto rounded-lg border bg-panel text-sm shadow-xl">
           {list.length === 0 && <li className="p-3 text-mute">No T-Codes opened yet.</li>}

@@ -27,6 +27,8 @@ let shift: { id: number; cashierId: number; openedAt: string; openingFloatPaisa:
 let invSeq = 1;
 const compliance = { drap2dEnabled: false, fbrPosEnabled: false, srbTaxEnabled: false };
 
+const shopProfile = { name: "DEMO PHARMACY", tagline: "DEMO branch", address: "DEMO address line", phone: "00000000000", drugLicenseNo: "DEMO-LIC-0000", ntnStrn: "DEMO-NTN-0000", footer: "DEMO footer" };
+
 const hit = (m: FakeMed) => ({ id: m.id, productCode: m.code, brandName: m.brand, genericFormula: m.formula, strength: m.strength, manufacturer: "DEMO Maker", dosageForm: m.form, packLabel: m.pack, rackLocation: "DEMO-A1", isControlledDrug: m.controlled, isActive: true });
 
 const medicine = (m: FakeMed) => ({
@@ -63,6 +65,8 @@ const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
   unlock_session: () => { locked = false; },
   tx01_summary: () => ({ heldBills: 0, expiryAlerts: 2, owner: { backups: [{ layer: "LOCAL", status: "OK (demo)", at: nowText(), path: "C:\\DEMO" }], recentEvents: [] } }),
   chain_health: () => ({ ok: true, chainsChecked: 0, rowsChecked: 0, issues: ["DEMO DATA preview: no database"] }),
+  shop_profile: () => ({ ...shopProfile }),
+  shop_profile_set: (a) => { Object.assign(shopProfile, a.profile as object); return { ...shopProfile }; },
   td_search: (a) => {
     const t = String(a.text ?? "").toLowerCase();
     return MEDS.filter((m) => `${m.brand} ${m.formula} ${m.code} ${m.barcode}`.toLowerCase().includes(t)).map(hit);

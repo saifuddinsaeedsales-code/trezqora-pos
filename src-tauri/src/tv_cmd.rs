@@ -14,7 +14,9 @@ use trezqora_core::license;
 use trezqora_core::machine::SystemProbe;
 use trezqora_core::restore::{self, RestoreReport};
 use trezqora_core::sync::{self, LanLocal};
-use trezqora_core::tv::{self, Compliance, ComplianceView, FbrJob, FbrRun, NarcoticsRow, NewCashier, RecallRow, Report, UserRow};
+use trezqora_core::tv::{
+    self, Compliance, ComplianceView, FbrJob, FbrRun, NarcoticsRow, NewCashier, PharmacyProfile, RecallRow, Report, UserRow,
+};
 use trezqora_core::verifier::{self, VerifierReport};
 
 /// Re-reads the signed-in user after a rights change made on this counter.
@@ -84,6 +86,20 @@ pub async fn tv_compliance_set(state: State<'_, AppState>, owner_pin: String, sw
     let g = lock(&state)?;
     let (ctx, u) = td_ctx(&g)?;
     tv::set_compliance(ctx, &u, &owner_pin, &switches, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn shop_profile(state: State<'_, AppState>) -> Cmd<PharmacyProfile> {
+    let g = lock(&state)?;
+    let (ctx, _u) = td_ctx(&g)?;
+    tv::get_profile(ctx).map_err(err)
+}
+
+#[tauri::command]
+pub async fn shop_profile_set(state: State<'_, AppState>, owner_pin: String, profile: PharmacyProfile) -> Cmd<PharmacyProfile> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    tv::set_profile(ctx, &u, &owner_pin, &profile, &now_of(&g)).map_err(err)
 }
 
 /// TV01 LAN sync quarantine (Owner, view only): rows from other counters held because they conflict with local data.

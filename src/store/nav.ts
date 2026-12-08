@@ -21,9 +21,13 @@ export function openTcode(code: string): boolean {
   return true;
 }
 
+/** Home is always the front page. */
 export function goHome(then?: () => void) {
-  guarded(() => { useApp.getState().go(HOME); then?.(); });
+  guarded(() => { useApp.getState().go(HOME); useApp.getState().setHomeTab("front"); then?.(); });
 }
+
+/** The dashboard is its own full screen, opened from the top of the command tree. */
+export const openDashboard = () => guarded(() => useApp.getState().setHomeTab("dashboard"));
 
 export const openOwnerPanel = () => guarded(() => useApp.getState().go(OWNER_PANEL));
 export const signOut = () => guarded(() => void useApp.getState().logout(), true);

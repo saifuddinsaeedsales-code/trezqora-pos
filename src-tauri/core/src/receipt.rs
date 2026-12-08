@@ -161,17 +161,20 @@ pub fn build(conn: &Connection, invoice_id: i64, reprint: bool) -> Result<Receip
     let local = fmt_ts(parse_ts(&created)? + Duration::seconds(tz_offset_secs(&tz)?));
     let mut lines = Vec::new();
     let mut push = |text: String, bold: bool, center: bool| lines.push(Line { text, bold, center });
-    push(ascii(&name), true, true);
+    for l in wrap(&name, w) {
+        push(l, true, true);
+    }
     for t in [addr, phone].iter().filter(|s| !s.is_empty()) {
         for l in wrap(t, w) {
             push(l, false, true);
         }
     }
-    if !drap.is_empty() {
-        push(format!("DRAP Lic: {}", ascii(&drap)), false, true);
-    }
-    if !ntn.is_empty() {
-        push(format!("NTN/STRN: {}", ascii(&ntn)), false, true);
+    for (label, value) in [("DRAP Lic", &drap), ("NTN/STRN", &ntn)] {
+        if !value.is_empty() {
+            for l in wrap(&format!("{label}: {value}"), w) {
+                push(l, false, true);
+            }
+        }
     }
     for l in wrap(&header, w) {
         push(l, false, true);

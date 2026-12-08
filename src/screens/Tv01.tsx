@@ -8,22 +8,21 @@ import {
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
 import { clockText } from "../lib/deck";
-import { PinBox, Tabs, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { profileApi, PROFILE_FIELDS, profileProblems, type PharmacyProfile } from "../lib/profile";
 
-const TABS = ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync"] as const;
-type Tab = (typeof TABS)[number];
+const TABS = ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile"] as const;
 
-/** TV01 — Compliance, Granular Rights, Verifier, Backup Vault + Disaster Recovery, LAN Sync Center (Owner only). */
+/** TV01 — Compliance, Granular Rights, Verifier, Backup Vault + Disaster Recovery, LAN Sync Center, Pharmacy Profile (Owner only). */
 export default function Tv01({ initialTab }: EntryProps = {}) {
   const isOwner = useApp((s) => s.status?.user?.role === "OWNER");
-  const [tab, setTab] = useState<Tab>(pickTab(TABS, initialTab, "Rights"));
+  const tab = pickTab(TABS, initialTab, "Rights");
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
   if (!isOwner) return <p className="text-slate-600">TV01 is Owner-only.</p>;
   const props = { onError: (m: string) => { setOk(""); setErr(m); }, onOk: (m: string) => { setErr(""); setOk(m); } };
   return (
     <div className="mx-auto max-w-6xl">
-      <Tabs title="Compliance & Rights" tabs={TABS} tab={tab} setTab={(t) => { setTab(t); setErr(""); setOk(""); }} />
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
       {ok && <p className="mb-2 rounded bg-green-100 px-3 py-2 text-sm text-green-800">{ok}</p>}
       {tab === "Rights" && <Rights {...props} />}
@@ -32,6 +31,7 @@ export default function Tv01({ initialTab }: EntryProps = {}) {
       {tab === "Verifier" && <Verifier {...props} />}
       {tab === "Backup vault" && <Vault {...props} />}
       {tab === "LAN sync" && <Lan {...props} />}
+      {tab === "Pharmacy profile" && <ProfileForm {...props} />}
     </div>
   );
 }
@@ -357,6 +357,60 @@ function Quarantine({ onError }: { onError: (m: string) => void }) {
           </table>
         </>
       )}
+    </div>
+  );
+}
+
+/** TV07: the pharmacy's own identity, used in the app header and at the top of every customer bill. */
+function ProfileForm({ onError, onOk }: P) {
+  const loadProfile = useApp((s) => s.loadProfile);
+  const [saved, setSaved] = useState<PharmacyProfile | null>(null);
+  const [form, setForm] = useState<PharmacyProfile | null>(null);
+  const [pin, setPin] = useState("");
+  useEffect(() => {
+    profileApi.get().then((p) => { setSaved(p); setForm(p); }).catch((e) => onError(message(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const dirty = !!form && !!saved && PROFILE_FIELDS.some((f) => form[f.key] !== saved[f.key]);
+  useUnsaved("pharmacy profile", dirty);
+  if (!form) return <p>Loading…</p>;
+  const problems = profileProblems(form);
+  async function save() {
+    if (!form) return;
+    try {
+      const p = await profileApi.set(pin, form);
+      setSaved(p); setForm(p); setPin(""); onError(""); onOk("Pharmacy profile saved. New bills and reprints use it.");
+      await loadProfile();
+    } catch (e) { setPin(""); onOk(""); onError(message(e)); }
+  }
+  return (
+    <div className="grid gap-3 text-sm md:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
+      <div className="space-y-2 rounded border bg-panel p-3">
+        {PROFILE_FIELDS.map((f) => (
+          <label key={f.key} className="block">
+            {f.label}
+            <input className={`${input} mt-1 w-full`} maxLength={f.max} value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
+          </label>
+        ))}
+        {problems.map((p) => <p key={p} className="text-red-700">⚠ {p}</p>)}
+        <div className="flex gap-2">
+          <PinBox pin={pin} setPin={setPin} />
+          <button className={btn} disabled={!dirty || !pin || problems.length > 0} onClick={() => void save()}>Save profile</button>
+        </div>
+      </div>
+      <div>
+        <p className="mb-1 text-xs text-mute">Top and bottom of a customer bill</p>
+        <div className="thermal text-center break-words">
+          <div className="font-bold">{form.name}</div>
+          <div>{form.address}</div>
+          <div>{form.phone}</div>
+          {form.drugLicenseNo && <div>DRAP Lic: {form.drugLicenseNo}</div>}
+          {form.ntnStrn && <div>NTN/STRN: {form.ntnStrn}</div>}
+          <div>{form.tagline}</div>
+          <div className="my-2 border-y border-dashed border-black py-2">items, totals, payment</div>
+          <div>{form.footer}</div>
+        </div>
+      </div>
     </div>
   );
 }

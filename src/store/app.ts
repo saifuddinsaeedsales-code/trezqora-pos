@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { profileApi, type PharmacyProfile } from "../lib/profile";
 import { api, message, type StatusDto, type Tx01Dto } from "../lib/api";
 import type { CartLine, Shift } from "../lib/ts";
 import { ts } from "../lib/ts";
@@ -31,6 +32,12 @@ interface S {
   /** undefined = not loaded yet, null = no open shift, "error" = could not be read. */
   shift: Shift | null | undefined | "error";
   loadShift: () => Promise<void>;
+  /** Which home view is showing: the front page or the dashboard. */
+  homeTab: "front" | "dashboard";
+  setHomeTab: (t: "front" | "dashboard") => void;
+  /** The pharmacy's own details; null until loaded (the header then shows the role). */
+  profile: PharmacyProfile | null;
+  loadProfile: () => Promise<void>;
   ledger: LedgerCheck | null;
   setLedger: (l: LedgerCheck | null) => void;
   error: string | null;
@@ -65,13 +72,23 @@ export const useApp = create<S>((set, get) => ({
       set({ shift: "error" });
     }
   },
+  homeTab: "front",
+  setHomeTab: (homeTab) => set({ homeTab }),
+  profile: null,
+  loadProfile: async () => {
+    try {
+      set({ profile: await profileApi.get() });
+    } catch {
+      set({ profile: null });
+    }
+  },
   ledger: null,
   setLedger: (ledger) => set({ ledger }),
   error: null,
   refresh: async () => {
     try {
       const status = await api.status();
-      set(status.user ? { status, error: null } : { status, error: null, ledger: null, shift: undefined, tx01: null });
+      set(status.user ? { status, error: null } : { status, error: null, ledger: null, shift: undefined, tx01: null, profile: null, homeTab: "front" });
     } catch (e) {
       set({ error: message(e) });
     }
@@ -98,7 +115,7 @@ export const useApp = create<S>((set, get) => ({
   },
   logout: async () => {
     await api.logout();
-    set({ cart: [], pending: [], screen: HOME, tx01: null, leave: null, ledger: null, shift: undefined });
+    set({ cart: [], pending: [], screen: HOME, homeTab: "front", profile: null, tx01: null, leave: null, ledger: null, shift: undefined });
     await get().refresh();
   },
   setError: (error) => set({ error }),

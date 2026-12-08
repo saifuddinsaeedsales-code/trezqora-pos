@@ -65,6 +65,8 @@ mod tests_stage4;
 mod tests_stage5;
 #[cfg(test)]
 mod tests_stage6;
+#[cfg(test)]
+mod tests_ui_profile;
 pub mod tv;
 pub mod units;
 pub mod util;

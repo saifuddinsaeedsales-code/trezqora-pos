@@ -7,22 +7,20 @@ import {
 } from "../lib/ti";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { MedPicker, PinBox, Tabs, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
 
 const TABS = ["Stock", "Expiry radar", "Blocked / recalled", "Dead stock", "Discrepancies", "Cycle count"] as const;
-type Tab = (typeof TABS)[number];
 const MAX_SHOWN = 500;
 
 /** TI01 — Inventory & Batch Radar. Cost and system quantities are Owner-only (Rust returns them only to the Owner). */
 export default function Ti01({ initialTab }: EntryProps = {}) {
   const user = useApp((s) => s.status?.user);
   const isOwner = user?.role === "OWNER";
-  const [tab, setTab] = useState<Tab>(pickTab(TABS, initialTab, "Stock"));
+  const tab = pickTab(TABS, initialTab, "Stock");
   const [err, setErr] = useState("");
   if (!(isOwner || user?.permissions?.ti_view_stock)) return <p className="text-slate-600">TI01 needs the ti_view_stock permission. Ask the Owner.</p>;
   return (
     <div className="mx-auto max-w-6xl">
-      <Tabs title="Inventory" tabs={TABS} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
       {tab === "Stock" && <Stock isOwner={isOwner} onError={setErr} />}
       {tab === "Expiry radar" && <Expiry isOwner={isOwner} onError={setErr} />}

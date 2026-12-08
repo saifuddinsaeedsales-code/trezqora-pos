@@ -2,38 +2,22 @@ import { useEffect, useState } from "react";
 import { message } from "../lib/api";
 import { td, type MedicineHit } from "../lib/td";
 import { useEscLayer } from "../lib/guard";
-import { ALL_TCODES } from "../lib/tcodes";
-import { useApp } from "../store/app";
-import { guarded } from "../store/nav";
 
 export const input = "rounded-lg border bg-field px-2 py-1";
 export const btn = "rounded bg-accent px-3 py-1 font-bold text-onaccent disabled:opacity-40";
 export const btnLight = "rounded border bg-panel px-3 py-1 disabled:opacity-40";
 export const mono = "font-mono tabular-nums";
 
-/** What the opened T-Code asks of a screen: which tab, and an optional starting action. */
+/** What the opened T-Code asks of a screen: which view, and an optional starting action. */
 export type EntryProps = { initialTab?: string; intent?: "new" | "held" | "supplier" };
 export const pickTab = <T extends string>(tabs: readonly T[], wanted: string | undefined, fallback: T): T => tabs.find((t) => t === wanted) ?? fallback;
+
+export const NoRight = () => <p className="text-slate-600">Your role does not have this screen. Ask the Owner.</p>;
 
 export type ErrProps = { onError: (m: string) => void };
 
 export function PinBox({ pin, setPin }: { pin: string; setPin: (s: string) => void }) {
   return <input type="password" inputMode="numeric" autoComplete="off" className={`${input} w-32`} value={pin} onChange={(e) => setPin(e.target.value)} placeholder="Owner PIN" />;
-}
-
-export function Tabs<T extends string>({ title, tabs, tab, setTab }: { title: string; tabs: readonly T[]; tab: T; setTab: (t: T) => void }) {
-  const screen = useApp((st) => st.screen);
-  const entry = ALL_TCODES.find((t) => t.code === screen);
-  return (
-    <div className="mb-3 flex flex-wrap gap-2">
-      <h1 className="mr-3 self-center font-bold">
-        {entry && <span className="mr-2 font-mono text-accent">{entry.code}</span>}{entry && entry.tab === tab ? entry.label : title}
-      </h1>
-      {tabs.map((t) => (
-        <button key={t} aria-current={tab === t ? "page" : undefined} onClick={() => { if (t !== tab) guarded(() => setTab(t)); }} className={`rounded-lg px-3 py-1 text-sm ${tab === t ? "bg-accent font-bold text-onaccent" : "border bg-panel"}`}>{t}</button>
-      ))}
-    </div>
-  );
 }
 
 /** Medicine search box with a drop-down of hits; calls onPick and clears. */
