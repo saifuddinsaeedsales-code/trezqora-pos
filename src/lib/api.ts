@@ -1,4 +1,5 @@
 import { invoke } from "./invoke";
+import { displayText } from "./terms";
 
 export interface Permissions { [k: string]: boolean }
 export interface UserDto { id: number; username: string; fullName: string; role: string; permissions: Permissions }
@@ -27,7 +28,7 @@ export interface ChainHealthDto { ok: boolean; chainsChecked: number; rowsChecke
 
 /** Tauri rejects with the Rust error string. */
 export function message(e: unknown): string {
-  return typeof e === "string" ? e : e instanceof Error ? e.message : "Unexpected error";
+  return displayText(typeof e === "string" ? e : e instanceof Error ? e.message : "Unexpected error");
 }
 
 export const api = {

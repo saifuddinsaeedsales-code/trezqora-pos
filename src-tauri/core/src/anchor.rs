@@ -41,27 +41,218 @@ fn mac_for(data: &AnchorData) -> Result<String> {
 
 pub fn write(dir: &Path, data: &AnchorData) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let file = AnchorFile {
-        data: data.clone(),
-        mac: mac_for(data)?,
-    };
     let tmp = dir.join("anchor.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&file)?)?;
+    std::fs::write(&tmp, seal_record(data)?)?;
     std::fs::rename(&tmp, path(dir))?;
     Ok(())
 }
 
-/// `Ok(None)` when no anchor exists yet; `Err(Crypto)` when the file was edited.
+/// `Ok(None)` when no anchor exists yet; `Err(Crypto)` when the file was edited or damaged.
 pub fn read(dir: &Path) -> Result<Option<AnchorData>> {
     let p = path(dir);
     if !p.exists() {
         return Ok(None);
     }
-    let file: AnchorFile = serde_json::from_slice(&std::fs::read(&p)?)?;
+    open_record(&std::fs::read(&p)?).map(Some)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Anchor stores (audit fix 3b). The same HMAC-marked record is kept in the ProgramData file and, on Windows, in a
+// registry mirror under HKEY_CURRENT_USER\Software\TREZQORA (the app runs without admin rights, so HKLM is not
+// writable). The effective anchor is the later of the DB and every store. A user-writable file or registry value
+// raises the bar against restoring an old database to rewind the clock guard; it is not tamper-proof against a
+// local administrator who studies the app.
+
+/// One place the anchor record is kept outside the database.
+pub trait AnchorStore {
+    fn name(&self) -> &'static str;
+    /// `Ok(None)` when absent; `Err(Crypto)` when present but its integrity marker does not match.
+    fn read(&self) -> Result<Option<AnchorData>>;
+    fn write(&self, data: &AnchorData) -> Result<()>;
+}
+
+fn seal_record(data: &AnchorData) -> Result<String> {
+    Ok(serde_json::to_string(&AnchorFile {
+        data: data.clone(),
+        mac: mac_for(data)?,
+    })?)
+}
+
+fn open_record(raw: &[u8]) -> Result<AnchorData> {
+    let file: AnchorFile = serde_json::from_slice(raw).map_err(|_| CoreError::Crypto("anchor record is damaged".into()))?;
     if mac_for(&file.data)? != file.mac {
-        return Err(CoreError::Crypto("anchor file was modified".into()));
+        return Err(CoreError::Crypto("anchor record was modified".into()));
     }
-    Ok(Some(file.data))
+    Ok(file.data)
+}
+
+/// `anchor.json` in the anchor directory (`%PROGRAMDATA%\TREZQORA`).
+pub struct FileAnchor(pub PathBuf);
+
+impl AnchorStore for FileAnchor {
+    fn name(&self) -> &'static str {
+        "file"
+    }
+    fn read(&self) -> Result<Option<AnchorData>> {
+        read(&self.0)
+    }
+    fn write(&self, data: &AnchorData) -> Result<()> {
+        write(&self.0, data)
+    }
+}
+
+/// Windows registry mirror: value `anchor` under `HKEY_CURRENT_USER\<subkey>`.
+#[cfg(windows)]
+pub struct RegistryAnchor {
+    subkey: String,
+}
+
+#[cfg(windows)]
+impl RegistryAnchor {
+    pub const DEFAULT_SUBKEY: &'static str = "Software\\TREZQORA";
+    pub fn new() -> Self {
+        Self::at(Self::DEFAULT_SUBKEY)
+    }
+    pub fn at(subkey: &str) -> Self {
+        RegistryAnchor {
+            subkey: subkey.to_string(),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Default for RegistryAnchor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(windows)]
+impl AnchorStore for RegistryAnchor {
+    fn name(&self) -> &'static str {
+        "registry"
+    }
+    fn read(&self) -> Result<Option<AnchorData>> {
+        use winreg::enums::HKEY_CURRENT_USER;
+        let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
+        let key = match hkcu.open_subkey(&self.subkey) {
+            Ok(k) => k,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        match key.get_value::<String, _>("anchor") {
+            Ok(v) => open_record(v.as_bytes()).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn write(&self, data: &AnchorData) -> Result<()> {
+        use winreg::enums::HKEY_CURRENT_USER;
+        let (key, _) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(&self.subkey)?;
+        key.set_value("anchor", &seal_record(data)?)?;
+        Ok(())
+    }
+}
+
+/// In-memory mirror for tests (one per test thread), so tests never touch the real registry.
+#[cfg(test)]
+pub struct MemAnchor;
+
+#[cfg(test)]
+thread_local! {
+    static MEM_ANCHOR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+impl MemAnchor {
+    pub fn clear() {
+        MEM_ANCHOR.with(|m| *m.borrow_mut() = None);
+    }
+    pub fn set_raw(raw: &str) {
+        MEM_ANCHOR.with(|m| *m.borrow_mut() = Some(raw.to_string()));
+    }
+}
+
+#[cfg(test)]
+impl AnchorStore for MemAnchor {
+    fn name(&self) -> &'static str {
+        "registry"
+    }
+    fn read(&self) -> Result<Option<AnchorData>> {
+        MEM_ANCHOR.with(|m| m.borrow().as_ref().map(|r| open_record(r.as_bytes())).transpose())
+    }
+    fn write(&self, data: &AnchorData) -> Result<()> {
+        let raw = seal_record(data)?;
+        MEM_ANCHOR.with(|m| *m.borrow_mut() = Some(raw));
+        Ok(())
+    }
+}
+
+/// The registry mirror for this build: the real registry on Windows, an in-memory fake in tests, none elsewhere.
+pub fn mirror() -> Option<Box<dyn AnchorStore>> {
+    #[cfg(test)]
+    {
+        Some(Box::new(MemAnchor))
+    }
+    #[cfg(all(windows, not(test)))]
+    {
+        Some(Box::new(RegistryAnchor::new()))
+    }
+    #[cfg(all(not(windows), not(test)))]
+    {
+        None
+    }
+}
+
+/// Every store for this install: the anchor file plus the registry mirror where there is one.
+pub fn stores(anchor_dir: &Path) -> Vec<Box<dyn AnchorStore>> {
+    let mut v: Vec<Box<dyn AnchorStore>> = vec![Box::new(FileAnchor(anchor_dir.to_path_buf()))];
+    if let Some(m) = mirror() {
+        v.push(m);
+    }
+    v
+}
+
+/// What the stores hold together.
+#[derive(Debug, Clone, Default)]
+pub struct Combined {
+    /// The latest value across the stores (highest timestamp, any trial marker, highest counter).
+    pub data: Option<AnchorData>,
+    /// Stores whose record failed its integrity check.
+    pub tampered: Vec<&'static str>,
+    /// Stores with no record.
+    pub missing: Vec<&'static str>,
+}
+
+/// Reads every store and merges them: the later value always wins, so deleting or rolling back one store does
+/// not rewind the guard while another still holds the later value.
+pub fn read_all(stores: &[Box<dyn AnchorStore>]) -> Result<Combined> {
+    let mut out = Combined::default();
+    for s in stores {
+        match s.read() {
+            Ok(Some(d)) => {
+                out.data = Some(match out.data.take() {
+                    None => d,
+                    Some(cur) => AnchorData {
+                        highest_tx_timestamp: reconcile_highest(&cur.highest_tx_timestamp, Some(&d))?,
+                        trial_started: cur.trial_started.or(d.trial_started),
+                        counter: cur.counter.max(d.counter),
+                    },
+                });
+            }
+            Ok(None) => out.missing.push(s.name()),
+            Err(CoreError::Crypto(_)) => out.tampered.push(s.name()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+pub fn write_all(stores: &[Box<dyn AnchorStore>], data: &AnchorData) -> Result<()> {
+    for s in stores {
+        s.write(data)?;
+    }
+    Ok(())
 }
 
 /// The later of the DB value and the external anchor value.

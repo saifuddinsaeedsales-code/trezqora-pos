@@ -52,6 +52,7 @@ fn mac_ok(key: &[u8], parts: &[&[u8]], tag_hex: &str) -> bool {
 }
 
 /// Encryption and signing keys derived from a counter's 32-byte `lan_shared_secret`.
+#[derive(Clone)]
 pub struct LanKeys {
     enc: Zeroizing<[u8; 32]>,
     mac: Zeroizing<[u8; 32]>,
@@ -169,37 +170,129 @@ pub struct Authed {
     pub body: Vec<u8>,
 }
 
-/// Server side: authenticates a request from a paired secondary.
-/// Order: known active paired counter -> signature -> timestamp skew -> nonce replay -> decrypt.
-pub fn authenticate(
-    conn: &Connection,
-    db_key: &[u8; 32],
-    guard: &mut ReplayGuard,
+// ---------------------------------------------------------------------------------------------------------------
+// Request wire format (audit fix 3e). The authentication fields travel in HTTP headers so the primary can refuse a
+// request before it reads or parses the body and before it touches the database or the app lock. The body is the
+// ciphertext (base64 text of `nonce12 || ciphertext`). Responses stay an `Envelope` JSON body.
+
+pub const H_COUNTER: &str = "x-tz-counter";
+pub const H_TS: &str = "x-tz-ts";
+pub const H_NONCE: &str = "x-tz-nonce";
+pub const H_SIG: &str = "x-tz-sig";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireRequest {
+    pub counter_id: i64,
+    pub ts: String,
+    pub nonce: String,
+    pub sig: String,
+    /// Request body: the base64 ciphertext.
+    pub ct: Vec<u8>,
+}
+
+impl WireRequest {
+    pub fn from_envelope(e: &Envelope) -> Self {
+        WireRequest {
+            counter_id: e.counter_id,
+            ts: e.ts.clone(),
+            nonce: e.nonce.clone(),
+            sig: e.sig.clone(),
+            ct: e.ct.as_bytes().to_vec(),
+        }
+    }
+
+    fn envelope(&self) -> Option<Envelope> {
+        Some(Envelope {
+            counter_id: self.counter_id,
+            ts: self.ts.clone(),
+            nonce: self.nonce.clone(),
+            reply_to: String::new(),
+            ct: String::from_utf8(self.ct.clone()).ok()?,
+            sig: self.sig.clone(),
+        })
+    }
+}
+
+/// Client side: encrypts and signs a request.
+pub fn seal_request(keys: &LanKeys, method: &str, path: &str, counter_id: i64, now: &str, body: &[u8]) -> Result<WireRequest> {
+    Ok(WireRequest::from_envelope(&seal_envelope(
+        keys, method, path, counter_id, now, "", body,
+    )?))
+}
+
+/// Keys of the active paired secondaries, held in memory outside the app state lock and the database, so a
+/// request is authenticated without either. Rebuilt from the database after pairing and by the app's
+/// background worker; the database is re-checked after authentication (a retired counter is refused there).
+#[derive(Clone, Default)]
+pub struct KeyCache(std::sync::Arc<std::sync::RwLock<HashMap<i64, LanKeys>>>);
+
+impl KeyCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reloads every active paired secondary's keys from the database.
+    pub fn refresh(&self, conn: &Connection, db_key: &[u8; 32]) -> Result<usize> {
+        let rows: Vec<(i64, Vec<u8>)> = {
+            let mut st = conn.prepare(
+                "SELECT id, shared_secret_enc FROM counters WHERE is_active = 1 AND is_primary = 0 AND shared_secret_enc IS NOT NULL",
+            )?;
+            let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            r.collect::<std::result::Result<_, _>>()?
+        };
+        let mut map = HashMap::new();
+        for (id, sealed) in rows {
+            if let Ok(secret) = open_secret(db_key, &format!("lan_shared_secret|{id}"), &sealed) {
+                map.insert(id, LanKeys::derive(&secret));
+            }
+        }
+        let n = map.len();
+        let mut w = self.0.write().map_err(|_| CoreError::Invalid("key cache unavailable".into()))?;
+        *w = map;
+        Ok(n)
+    }
+
+    /// Adds one counter's keys (used by the app's transport tests).
+    pub fn insert(&self, id: i64, keys: LanKeys) {
+        if let Ok(mut w) = self.0.write() {
+            w.insert(id, keys);
+        }
+    }
+
+    fn get(&self, id: i64) -> Option<LanKeys> {
+        self.0.read().ok()?.get(&id).cloned()
+    }
+
+    /// Cheap check on the headers alone, before the body is read: a known counter and a fresh timestamp.
+    pub fn precheck(&self, counter_id: i64, ts: &str, now: &str) -> bool {
+        self.0.read().is_ok_and(|m| m.contains_key(&counter_id)) && skew_ok(ts, now)
+    }
+}
+
+/// Server side: authenticates a request from a paired secondary with no database access and no app lock.
+/// Order: known counter (key cache) -> timestamp skew -> signature -> nonce replay -> decrypt.
+pub fn pre_authenticate(
+    cache: &KeyCache,
+    guard: &std::sync::Mutex<ReplayGuard>,
     method: &str,
     path: &str,
-    raw: &[u8],
+    req: &WireRequest,
     now: &str,
 ) -> Result<Authed> {
-    let e: Envelope = serde_json::from_slice(raw).map_err(|_| unauthenticated())?;
-    let sealed: Option<Vec<u8>> = conn
-        .query_row(
-            "SELECT shared_secret_enc FROM counters WHERE id = ?1 AND is_active = 1 AND is_primary = 0 AND shared_secret_enc IS NOT NULL",
-            params![e.counter_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let sealed = sealed.ok_or_else(unauthenticated)?;
-    let secret = open_secret(db_key, &format!("lan_shared_secret|{}", e.counter_id), &sealed).map_err(|_| unauthenticated())?;
-    let keys = LanKeys::derive(&secret);
+    let keys = cache.get(req.counter_id).ok_or_else(unauthenticated)?;
+    if !skew_ok(&req.ts, now) {
+        return Err(unauthenticated());
+    }
+    let e = req.envelope().ok_or_else(unauthenticated)?;
     let cid = e.counter_id.to_string();
-    if !e.reply_to.is_empty() || !mac_ok(keys.mac.as_slice(), &signed_parts(method, path, &cid, &e), &e.sig) {
+    if !mac_ok(keys.mac.as_slice(), &signed_parts(method, path, &cid, &e), &e.sig) {
         return Err(unauthenticated());
     }
-    if !skew_ok(&e.ts, now) {
-        return Err(unauthenticated());
-    }
-    if !guard.check_and_record(e.counter_id, &e.nonce, now) {
-        return Err(CoreError::Forbidden("replayed LAN request".into()));
+    {
+        let mut g = guard.lock().map_err(|_| unauthenticated())?;
+        if !g.check_and_record(e.counter_id, &e.nonce, now) {
+            return Err(CoreError::Forbidden("replayed LAN request".into()));
+        }
     }
     let body = open_envelope(&keys, method, path, &e)?;
     Ok(Authed {
@@ -361,8 +454,9 @@ pub fn start_pairing(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, now: &str
     if active_counters(&ctx.conn)? >= max {
         return Err(CoreError::Invalid(format!("this license allows {max} counter(s); all are in use")));
     }
-    crate::db::atomic(
+    crate::db::posting(
         &ctx.conn,
+        now,
         |e| matches!(e, CoreError::Auth(_)),
         || {
             auth::approve_with_owner_pin(&ctx.conn, &ctx.env, u.id, owner_pin, "LAN_PAIRING_START", "", now)?;
@@ -482,8 +576,9 @@ pub fn pair_confirm(ctx: &CoreContext, s: &mut PairingSession, c: &PairConfirm, 
     };
     let lan_secret = Zeroizing::new(random_bytes::<32>());
     let chain_secret = ctx.chain_master_secret()?;
-    let (counter_id, code, primary_machine, pharmacy) = crate::db::atomic(
+    let (counter_id, code, primary_machine, pharmacy) = crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             if active_counters(conn)? >= max {
@@ -677,8 +772,9 @@ pub fn deactivate_counter(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, coun
     if !is_primary(&ctx.conn, ctx.env.counter_id)? {
         return Err(CoreError::Forbidden("counters are managed on the primary".into()));
     }
-    crate::db::atomic(
+    crate::db::posting(
         &ctx.conn,
+        now,
         |e| matches!(e, CoreError::Auth(_)),
         || {
             auth::approve_with_owner_pin(

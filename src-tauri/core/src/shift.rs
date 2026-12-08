@@ -57,8 +57,9 @@ pub fn open(ctx: &CoreContext, u: &AuthUser, opening_float_paisa: i64, now: &str
         return Err(CoreError::Invalid("opening float must be 0 or more".into()));
     }
     let conn = &ctx.conn;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             if current(conn, ctx.env.counter_id, u.id)?.is_some() {
@@ -261,8 +262,9 @@ pub fn close(ctx: &CoreContext, u: &AuthUser, input: &CloseInput, now: &str) -> 
     let json = denominations_json(&input.denominations)?;
     let conn = &ctx.conn;
     let env = &ctx.env;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let s = require_open(conn, env.counter_id, u.id)?;

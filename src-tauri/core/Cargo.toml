@@ -35,6 +35,8 @@ zeroize = "1.9.2"
 # keeps #![forbid(unsafe_code)]. Owner-approved 2026-12-07. Windows only (on Unix it would link CUPS).
 [target.'cfg(windows)'.dependencies]
 printers = "=2.3.0"
+# Registry mirror of the clock-guard/trial anchor (Blueprint 1.6, audit fix 3b). MIT, Windows only, no features.
+winreg = { version = "=0.56.0", default-features = false }
 
 [dev-dependencies]
 tempfile = "3.27.0"

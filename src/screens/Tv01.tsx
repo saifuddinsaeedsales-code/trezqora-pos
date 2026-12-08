@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { message, type Permissions } from "../lib/api";
 import {
   PERMISSION_KEYS, issueSummary, secondsLeft, tv, validAddress,
-  type BackupFile, type ComplianceView, type FbrJob, type LanStatus, type NarcoticsRow, type RecallRow, type Report,
+  type BackupFile, type ComplianceView, type FbrJob, type LanStatus, type NarcoticsRow, type QuarantineRow, type RecallRow, type Report,
   type RestoreReport, type UserRow, type VerifierReport,
 } from "../lib/tv";
 import { useApp } from "../store/app";
@@ -322,6 +322,30 @@ function Lan({ onError, onOk }: P) {
             <td>{primary && !c.isPrimary && c.isActive && <button className={btnLight} onClick={() => { if (window.confirm(`Retire ${c.counterCode}? Its key stops working at once.`)) void tv.deactivateCounter(pin, c.id).then(load).catch((e) => onError(message(e))); }}>Retire</button>}</td></tr>
         ))}</tbody>
       </table>
+      <Quarantine onError={onError} />
+    </div>
+  );
+}
+
+/** Owner view of rows held by LAN sync (view only; resolving them is a later feature). */
+function Quarantine({ onError }: { onError: (m: string) => void }) {
+  const [rows, setRows] = useState<QuarantineRow[] | null>(null);
+  useEffect(() => { tv.quarantine().then(setRows).catch((e) => onError(message(e))); }, [onError]);
+  if (!rows) return null;
+  return (
+    <div className="space-y-1 rounded border bg-white p-3">
+      <b>Sync quarantine</b>
+      {rows.length === 0 ? <p className="text-xs text-slate-600">Nothing held. Every row from other counters was applied.</p> : (
+        <>
+          <p className="text-xs text-slate-600">{rows.length} row(s) from other counters are held because they conflict with data here. They are kept exactly as received; nothing was discarded or merged.</p>
+          <table className="w-full text-xs">
+            <thead><tr className="text-left"><th>From</th><th>Record</th><th>Change</th><th>Reason</th><th>Waits on</th><th>Held at (UTC)</th></tr></thead>
+            <tbody>{rows.map((r) => (
+              <tr key={r.id} className="border-t"><td className={mono}>{r.originCounter}</td><td className={mono}>{r.entityTable} {r.entityId}</td><td>{r.operation}</td><td>{r.reason}</td><td className={mono}>{r.dependsOn}</td><td>{r.heldAt}</td></tr>
+            ))}</tbody>
+          </table>
+        </>
+      )}
     </div>
   );
 }

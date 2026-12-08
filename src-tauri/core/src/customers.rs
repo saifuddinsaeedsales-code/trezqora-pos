@@ -1,4 +1,4 @@
-//! Khata (credit) customers for TS01 CREDIT payments (Blueprint 4 TS01-A01, 1.7). Customers may be created on any
+//! Customer Credit customers for TS01 CREDIT payments (Blueprint 4 TS01-A01, 1.7). Customers may be created on any
 //! counter by a cashier with `pos_sale`; only the Owner sets a credit limit (a new customer starts at 0, so credit
 //! needs the Owner). Balance = SUM(debit - credit) of the customer's ledger rows, cached on `customers`.
 use crate::app::CoreContext;
@@ -101,8 +101,9 @@ pub fn create(ctx: &CoreContext, u: &AuthUser, input: &CustomerInput, now: &str)
         return Err(CoreError::Forbidden("only the Owner sets a credit limit".into()));
     }
     let conn = &ctx.conn;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             if conn
@@ -139,8 +140,9 @@ pub fn set_credit_limit(ctx: &CoreContext, u: &AuthUser, id: i64, limit_paisa: i
         return Err(CoreError::Invalid("credit limit must be 0 or more".into()));
     }
     let conn = &ctx.conn;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let c = get(conn, id)?;

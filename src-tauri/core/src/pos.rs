@@ -256,8 +256,12 @@ pub enum Scan {
 }
 
 fn yymm_to_ym(yy: &str, mm: &str) -> Option<String> {
+    let two_digits = |x: &str| x.len() == 2 && x.bytes().all(|c| c.is_ascii_digit());
+    if !two_digits(yy) || !two_digits(mm) {
+        return None;
+    }
     let m: u32 = mm.parse().ok()?;
-    if !(1..=12).contains(&m) || yy.len() != 2 || !yy.chars().all(|c| c.is_ascii_digit()) {
+    if !(1..=12).contains(&m) {
         return None;
     }
     Some(format!("20{yy}-{mm}"))
@@ -277,7 +281,8 @@ fn parse_gs1(raw: &str) -> Option<Scan> {
             let (ai, val) = seg.split_once(')')?;
             match ai {
                 "10" => batch = Some(val.trim().to_string()),
-                "17" if val.len() == 6 => exp = yymm_to_ym(&val[0..2], &val[2..4]),
+                // `get` keeps this char-boundary safe: scanner/keyboard text can carry multibyte characters.
+                "17" if val.len() == 6 => exp = yymm_to_ym(val.get(0..2)?, val.get(2..4)?),
                 _ => {}
             }
         }
@@ -317,7 +322,7 @@ fn parse_gs1(raw: &str) -> Option<Scan> {
             }
             match ai {
                 "10" => batch = Some(val.to_string()),
-                "17" => exp = yymm_to_ym(&val[0..2], &val[2..4]),
+                "17" => exp = yymm_to_ym(val.get(0..2)?, val.get(2..4)?),
                 _ => {}
             }
         }
@@ -492,10 +497,10 @@ fn price(conn: &Connection, input: &SaleInput, today: &str) -> Result<Priced> {
             let bp = disc.as_ref().map_or(0, |d| d.discount_bp);
             let (gross, discount, tax, included, total) =
                 price_row(p.mrp, p.qty, bp, m.tax_bp, tax_inclusive).map_err(|e| line_err(i, e))?;
-            gross_l += gross;
-            disc_l += discount;
-            tax_l += tax;
-            total_l += total;
+            gross_l = money::add(gross_l, gross, "line gross")?;
+            disc_l = money::add(disc_l, discount, "line discount")?;
+            tax_l = money::add(tax_l, tax, "line tax")?;
+            total_l = money::add(total_l, total, "line total")?;
             rows.push(Row {
                 line_no: i,
                 medicine_id: l.medicine_id,
@@ -542,7 +547,7 @@ fn price(conn: &Connection, input: &SaleInput, today: &str) -> Result<Priced> {
         discount_total = money::add(discount_total, r.discount_paisa, "discount")?;
         tax_total = money::add(tax_total, r.tax_paisa, "tax")?;
     }
-    let pre = subtotal - discount_total + tax_total;
+    let pre = money::add(money::add(subtotal, -discount_total, "total")?, tax_total, "total")?;
     let rounding = rupee_rounding_diff(pre);
     let ids: Vec<i64> = input.lines.iter().map(|l| l.medicine_id).collect();
     let quote = Quote {
@@ -616,7 +621,7 @@ pub fn check_payments(payments: &[PaymentInput], grand_total: i64) -> Result<(St
 pub fn post_sale(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> Result<SaleResult> {
     require_pos(u)?;
     ctx.ensure_posting_allowed()?;
-    crate::db::atomic(&ctx.conn, |_| false, || post_inner(ctx, u, input, now))
+    crate::db::posting(&ctx.conn, now, |_| false, || post_inner(ctx, u, input, now))
 }
 
 fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> Result<SaleResult> {
@@ -655,7 +660,7 @@ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> 
     if credit > 0 {
         let c = customer
             .as_ref()
-            .ok_or_else(|| CoreError::Invalid("Customer: a CREDIT payment needs a registered Khata customer".into()))?;
+            .ok_or_else(|| CoreError::Invalid("Customer: a CREDIT payment needs a registered Customer Credit customer".into()))?;
         let after = money::add(c.current_balance_paisa, credit, "balance")?;
         if after > c.credit_limit_paisa {
             return Err(CoreError::Invalid(format!(
@@ -952,8 +957,9 @@ pub fn hold(ctx: &CoreContext, u: &AuthUser, customer_id: Option<i64>, cart_json
         return Err(CoreError::Invalid("held bill data is not valid".into()));
     }
     let conn = &ctx.conn;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let id = next_id(conn, "held_bills", ctx.env.counter_id)?;
@@ -994,8 +1000,9 @@ pub fn list_held(ctx: &CoreContext, u: &AuthUser) -> Result<Vec<HeldBill>> {
 pub fn recall_held(ctx: &CoreContext, u: &AuthUser, id: i64, now: &str) -> Result<HeldBill> {
     require_pos(u)?;
     let conn = &ctx.conn;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let h = list_held(ctx, u)?

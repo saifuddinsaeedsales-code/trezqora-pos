@@ -23,15 +23,15 @@ use rusqlite::params;
 
 const T0: &str = "2026-12-07 10:00:00";
 
-struct Fx {
+pub(crate) struct Fx {
     _dir: tempfile::TempDir,
-    paths: AppPaths,
+    pub(crate) paths: AppPaths,
     sk: SigningKey,
-    pk: VerifyingKey,
-    clock: FixedClock,
+    pub(crate) pk: VerifyingKey,
+    pub(crate) clock: FixedClock,
 }
 
-fn fx() -> Fx {
+pub(crate) fn fx() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let paths = AppPaths {
@@ -57,7 +57,7 @@ fn parts(b: &str, c: &str, d: &str) -> MachineParts {
         disk: Some(d.into()),
     }
 }
-fn probe_a() -> FixedProbe {
+pub(crate) fn probe_a() -> FixedProbe {
     FixedProbe(parts("BOARD-AAAA-1111", "CPU-AAAA-2222", "DISK-AAAA-3333"))
 }
 fn probe_b() -> FixedProbe {
@@ -112,7 +112,7 @@ fn setup_plan(f: &Fx, probe: &FixedProbe, plan: &str, expiry: &str) -> crate::Re
     app::first_time_setup(&f.paths, &input(key), probe, &f.pk, &f.clock)
 }
 
-fn setup(f: &Fx) -> (CoreContext, SetupResult) {
+pub(crate) fn setup(f: &Fx) -> (CoreContext, SetupResult) {
     setup_plan(f, &probe_a(), "SINGLE", "2027-12-07").unwrap()
 }
 
@@ -219,7 +219,7 @@ fn machine_two_of_three_and_placeholders() {
         disk: None,
     });
     assert_eq!(one_usable.usable_count(), 1);
-    assert!(one_usable.matches(&one_usable)); // a single usable part must match exactly
+    assert!(!one_usable.matches(&one_usable)); // strict 2-of-3: one usable part is never enough (audit fix 3c)
     let none = MachineId::from_parts(&MachineParts::default());
     assert!(!none.matches(&none)); // nothing usable: never matches
 
@@ -296,7 +296,7 @@ fn wrong_db_key_fails_to_open() {
 fn schema_loads_with_guards_fts_and_immutability() {
     let mut c = db::open_in_memory(&[1u8; 32]).unwrap();
     let applied = migrations::run(&mut c, &|| Ok(())).unwrap();
-    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2"]);
+    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3"]);
     assert!(migrations::run(&mut c, &|| Ok(())).unwrap().is_empty()); // idempotent
     c.execute(
         "INSERT INTO counters(id, counter_code, machine_id, counter_name, is_primary) VALUES (1,'C1','m','Main',1)",
@@ -340,7 +340,7 @@ fn migration_runner_takes_safety_backup_first() {
         .unwrap();
     assert_eq!(secrets, 0, "a failed safety backup must leave the database untouched");
     let done = migrations::run(&mut c, &|| Ok(())).unwrap();
-    assert_eq!(done, vec!["5.2.1", "5.2.2"]);
+    assert_eq!(done, vec!["5.2.1", "5.2.2", "5.2.3"]);
 }
 
 // ---------------------------------------------------------------------- ids
@@ -794,12 +794,28 @@ fn restoring_an_old_db_cannot_rewind_the_clock_guard() {
     assert_eq!(ctx.clock_state, ClockState::Locked, "external anchor must expose the rollback");
     assert!(!ctx.status().posting_allowed);
 
-    // control: with no external anchor the same trick would go unnoticed, which is exactly why the anchor exists
+    // Deleting the anchor file alone no longer helps: the registry mirror still holds the later value (fix 3b).
     drop(ctx);
     std::fs::remove_dir_all(&f.paths.anchor_dir).unwrap();
     std::fs::copy(&snapshot, f.paths.db_path()).unwrap();
     let ctx = app::open_app(&f.paths, &probe_a(), &f.pk, &f.clock).unwrap();
+    assert_eq!(ctx.clock_state, ClockState::Locked);
+
+    // control: with every external copy gone the same trick would go unnoticed, which is exactly why the anchors
+    // exist; the boot records ANCHOR_MISSING.
+    drop(ctx);
+    std::fs::remove_dir_all(&f.paths.anchor_dir).unwrap();
+    crate::anchor::MemAnchor::clear();
+    std::fs::copy(&snapshot, f.paths.db_path()).unwrap();
+    let ctx = app::open_app(&f.paths, &probe_a(), &f.pk, &f.clock).unwrap();
     assert_eq!(ctx.clock_state, ClockState::Ok);
+    let missing: i64 = ctx
+        .conn
+        .query_row("SELECT count(*) FROM audit_log WHERE event_type = 'ANCHOR_MISSING'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(missing, 1);
 }
 
 #[test]

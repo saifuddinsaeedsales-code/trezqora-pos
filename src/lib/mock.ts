@@ -136,6 +136,7 @@ const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
     serverAddress: "127.0.0.1:47815", pairingOpen: false, pairingWrongAttempts: 0, lastSync: null, pendingPush: 0,
   }),
   lan_discover: () => [],
+  lan_quarantine: () => [],
 };
 
 export async function mockInvoke(cmd: string, args: Record<string, unknown>): Promise<unknown> {

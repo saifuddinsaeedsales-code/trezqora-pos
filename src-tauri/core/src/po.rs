@@ -161,8 +161,9 @@ pub(crate) fn insert_po(
 pub fn create_draft(ctx: &CoreContext, u: &AuthUser, input: &PoInput, now: &str) -> Result<Po> {
     perms::write(ctx, u, perms::tp_create_po, "tp_create_po")?;
     let conn = &ctx.conn;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             suppliers::require_active(conn, input.supplier_id)?;
@@ -198,8 +199,9 @@ pub fn create_draft(ctx: &CoreContext, u: &AuthUser, input: &PoInput, now: &str)
 pub fn update_draft(ctx: &CoreContext, u: &AuthUser, id: i64, input: &PoInput, now: &str) -> Result<Po> {
     perms::write(ctx, u, perms::tp_create_po, "tp_create_po")?;
     let conn = &ctx.conn;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let po = get(conn, id)?;
@@ -244,9 +246,12 @@ pub fn approve(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, id: i64, now: &
             po.po_number, po.status
         )));
     }
+    // Fail fast before the PIN step; db::posting re-checks inside the transaction.
+    crate::guard::check(conn, now)?;
     auth::approve_with_owner_pin(conn, &ctx.env, u.id, owner_pin, "PO_APPROVE", &po.po_number, now)?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let changed = conn.execute(
@@ -281,8 +286,9 @@ pub fn cancel(ctx: &CoreContext, u: &AuthUser, id: i64, reason: &str, now: &str)
         return Err(CoreError::Invalid("a cancel reason is required (up to 300 characters)".into()));
     }
     let conn = &ctx.conn;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let po = get(conn, id)?;
@@ -738,8 +744,9 @@ pub fn generate_auto_pos(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<A
             }
         }
     }
-    let created = crate::db::atomic(
+    let created = crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let mut ids = Vec::new();

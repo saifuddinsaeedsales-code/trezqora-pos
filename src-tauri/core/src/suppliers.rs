@@ -92,8 +92,9 @@ pub fn create(ctx: &CoreContext, u: &AuthUser, input: &SupplierInput, now: &str)
     let (conn, env) = (&ctx.conn, &ctx.env);
     require_primary(conn, env)?;
     let s = clean(input)?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             if name_taken(conn, &s.name, 0)? {
@@ -116,8 +117,9 @@ pub fn update(ctx: &CoreContext, u: &AuthUser, id: i64, expected_version: i64, i
     let (conn, env) = (&ctx.conn, &ctx.env);
     require_primary(conn, env)?;
     let s = clean(input)?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let cur = get(conn, id)?;

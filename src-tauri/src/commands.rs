@@ -88,7 +88,8 @@ fn status_of(g: &Inner) -> StatusDto {
         Boot::HardwareMismatch => ("HARDWARE_MISMATCH".to_string(), None),
         Boot::Failed(m) => ("FAILED".to_string(), Some(m.clone())),
     };
-    let st = g.ctx.as_ref().map(|c| c.status());
+    let now = g.clock.now_utc();
+    let st = g.ctx.as_ref().map(|c| c.status_at(&now));
     StatusDto {
         boot,
         error,
@@ -208,7 +209,8 @@ pub async fn tx01_summary(state: State<'_, AppState>) -> Cmd<Tx01Dto> {
     let c = &ctx.conn;
     let q = |sql: &str| -> Cmd<i64> { c.query_row(sql, [], |r| r.get(0)).map_err(|e| e.to_string()) };
     let held = q("SELECT count(*) FROM held_bills")?;
-    let today = trezqora_core::util::date_part(&g.clock.now_utc()).to_string();
+    // Local date (shop timezone), the same day TI01 uses; the UTC date was a day off before 05:00 PKT.
+    let today = trezqora_core::expiry::local_today(c, &g.clock.now_utc()).map_err(|e| e.to_string())?;
     let expiring: i64 = c
         .query_row(
             "SELECT count(*) FROM stock_batches WHERE remaining_ea > 0 AND batch_status = 'ACTIVE' AND expiry_date <= date(?1, '+30 days')",

@@ -157,6 +157,48 @@ pub fn line_refund(line_total: i64, sold: i64, already_returned: i64, already_re
     Ok(r.min(left).max(0))
 }
 
+/// Refund channel rules (audit fix 3d; DECISIONS.md, PROPOSED parts marked there):
+/// - A credit invoice (payment mode CREDIT) is never refunded in cash or by bank: the return is reversed against
+///   the customer's Credit Account (CREDIT_ADJUST), also when the customer has since paid it off (PROPOSED).
+/// - Mixed/split invoices: CASH out is capped at the CASH leg minus earlier CASH refunds of this invoice.
+/// - Money out by any channel (CASH + BANK_ONLINE) is capped at the money actually received (CASH + CARD +
+///   BANK_ONLINE legs) minus earlier CASH/BANK_ONLINE refunds, so the credit part never leaves as money (PROPOSED).
+fn check_refund_channel(conn: &Connection, inv: &InvoiceView, mode: &str, refund: i64) -> Result<()> {
+    if inv.payment_mode == "CREDIT" && mode != "CREDIT_ADJUST" {
+        return Err(CoreError::Invalid(
+            "this invoice was sold on Customer Credit: the return goes back to the Credit Account (CREDIT_ADJUST), not cash or bank".into(),
+        ));
+    }
+    let leg = |channels: &str| -> Result<i64> {
+        Ok(conn.query_row(
+            &format!("SELECT COALESCE(SUM(amount_paisa), 0) FROM invoice_payments WHERE invoice_id = ?1 AND channel IN ({channels})"),
+            params![inv.invoice_id],
+            |r| r.get(0),
+        )?)
+    };
+    let refunded = |m: &str| -> Result<i64> {
+        Ok(conn.query_row(
+            "SELECT COALESCE(SUM(refund_amount_paisa), 0) FROM customer_returns WHERE original_invoice_id = ?1 AND refund_mode = ?2",
+            params![inv.invoice_id, m],
+            |r| r.get(0),
+        )?)
+    };
+    let money_left = leg("'CASH', 'CARD', 'BANK_ONLINE'")? - refunded("CASH")? - refunded("BANK_ONLINE")?;
+    let cap = match mode {
+        "CASH" => (leg("'CASH'")? - refunded("CASH")?).min(money_left),
+        "BANK_ONLINE" => money_left,
+        _ => return Ok(()),
+    };
+    if refund > cap {
+        return Err(CoreError::Invalid(format!(
+            "{mode} refund of {} is more than the {} received that way and not yet refunded",
+            money::format_paisa(refund),
+            money::format_paisa(cap.max(0))
+        )));
+    }
+    Ok(())
+}
+
 pub fn post(ctx: &CoreContext, u: &AuthUser, input: &CustomerReturnInput, now: &str) -> Result<CustomerReturnResult> {
     can_start(u)?;
     ctx.ensure_posting_allowed()?;
@@ -181,10 +223,12 @@ pub fn post(ctx: &CoreContext, u: &AuthUser, input: &CustomerReturnInput, now: &
         } else {
             first_owner_id(conn)?.ok_or_else(|| CoreError::Invalid("no active Owner".into()))?
         };
+        // Fail fast before the PIN step; db::posting re-checks inside the transaction.
+        crate::guard::check(conn, now)?;
         approve_with_owner_pin(conn, &ctx.env, owner, &input.owner_pin, "CUSTOMER_RETURN", &inv.invoice_number, now)?;
         owner
     };
-    crate::db::atomic(conn, |_| false, || post_inner(ctx, u, &inv, input, &mode, approved_by, now))
+    crate::db::posting(conn, now, |_| false, || post_inner(ctx, u, &inv, input, &mode, approved_by, now))
 }
 
 fn post_inner(
@@ -242,8 +286,11 @@ fn post_inner(
         lines_total
     };
     if mode == "CREDIT_ADJUST" && inv.customer_id.is_none() {
-        return Err(CoreError::Invalid("CREDIT_ADJUST needs an invoice with a Khata customer".into()));
+        return Err(CoreError::Invalid(
+            "CREDIT_ADJUST needs an invoice with a Customer Credit customer".into(),
+        ));
     }
+    check_refund_channel(conn, inv, mode, refund_total)?;
 
     let return_number = next_doc_number(conn, env.counter_id, &env.counter_code, "RET-INV")?;
     let return_id = next_id(conn, "customer_returns", env.counter_id)?;

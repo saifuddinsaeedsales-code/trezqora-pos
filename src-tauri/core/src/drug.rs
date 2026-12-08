@@ -270,8 +270,9 @@ pub fn create_medicine(
     now: &str,
 ) -> Result<Medicine> {
     require_primary(conn, env)?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let (id, code) = insert_medicine(conn, env, input, now)?;
@@ -296,8 +297,9 @@ pub fn update_medicine(
 ) -> Result<Medicine> {
     require_primary(conn, env)?;
     input.validate()?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let current = get_medicine(conn, id)?;
@@ -364,8 +366,9 @@ pub fn update_medicine(
 /// Deactivates/reactivates (medicines are never deleted: posted records reference them).
 pub fn set_medicine_active(conn: &Connection, env: &Env, user_id: i64, id: i64, active: bool, now: &str) -> Result<Medicine> {
     require_primary(conn, env)?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let m = get_medicine(conn, id)?;
@@ -424,8 +427,9 @@ pub fn insert_barcode(conn: &Connection, env: &Env, medicine_id: i64, raw: &str,
 
 pub fn add_barcode(conn: &Connection, env: &Env, user_id: i64, medicine_id: i64, raw: &str, label: &str, now: &str) -> Result<Medicine> {
     require_primary(conn, env)?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             insert_barcode(conn, env, medicine_id, raw, label)?;
@@ -450,8 +454,9 @@ pub fn add_barcode(conn: &Connection, env: &Env, user_id: i64, medicine_id: i64,
 
 pub fn remove_barcode(conn: &Connection, env: &Env, user_id: i64, barcode_id: i64, now: &str) -> Result<Medicine> {
     require_primary(conn, env)?;
-    crate::db::atomic(
+    crate::db::posting(
         conn,
+        now,
         |_| false,
         || {
             let (mid, bc): (i64, String) = conn

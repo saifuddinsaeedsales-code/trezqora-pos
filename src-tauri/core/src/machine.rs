@@ -101,14 +101,13 @@ impl MachineId {
     }
 
     /// `self` is the identity recorded in a license/keyring, `other` is this machine.
-    /// Match rule: at least min(2, usable parts in `self`) of the usable parts are equal.
+    /// Match rule (strict 2-of-3, every counter PC): at least 2 usable parts are equal. An identity with fewer
+    /// than 2 usable parts never matches.
     pub fn matches(&self, other: &MachineId) -> bool {
-        let need = self.usable_count().min(2);
-        if need == 0 {
-            return false;
-        }
-        let eq = (0..3).filter(|i| self.usable(*i) && self.parts[*i] == other.parts[*i]).count();
-        eq >= need
+        let eq = (0..3)
+            .filter(|i| self.usable(*i) && other.usable(*i) && self.parts[*i] == other.parts[*i])
+            .count();
+        eq >= 2
     }
 }
 
