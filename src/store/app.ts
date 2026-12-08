@@ -1,8 +1,17 @@
 import { create } from "zustand";
 import { api, message, type StatusDto, type Tx01Dto } from "../lib/api";
-import type { CartLine } from "../lib/ts";
+import type { CartLine, Shift } from "../lib/ts";
+import { ts } from "../lib/ts";
 
-/** An Omni-Bar item typed on TX01 ("3*panadol"), handed to TS01 to resolve and add. */
+/** The front page (Command Deck); every other `screen` value is a T-Code or the owner panel. */
+export const HOME = "HOME";
+export const OWNER_PANEL = "OWNER";
+
+export interface Leave { labels: string[]; signOut: boolean; run: () => void }
+/** Result of the last real ledger check in this session; null = not checked. */
+export interface LedgerCheck { ok: boolean; at: string; chains: number; rows: number; detail: string }
+
+/** An Omni-Bar item ("3*panadol"), handed to TS01 to resolve and add. */
 export interface PendingItem { qty: number; query: string }
 
 interface S {
@@ -12,10 +21,22 @@ interface S {
   cart: CartLine[];
   pending: PendingItem[];
   screen: string;
+  /** Changes on every navigation so a screen reopens on the tab its T-Code names. */
+  navKey: number;
+  /** The counter-sale form is on screen. */
+  onCounter: boolean;
+  setOnCounter: (v: boolean) => void;
+  leave: Leave | null;
+  askLeave: (l: Leave | null) => void;
+  /** undefined = not loaded yet, null = no open shift, "error" = could not be read. */
+  shift: Shift | null | undefined | "error";
+  loadShift: () => Promise<void>;
+  ledger: LedgerCheck | null;
+  setLedger: (l: LedgerCheck | null) => void;
   error: string | null;
   refresh: () => Promise<void>;
   loadTx01: () => Promise<void>;
-  addLine: (qty: number, query: string) => void;
+  addLine: (qty: number, query: string, open?: boolean) => void;
   takePending: () => PendingItem[];
   setCart: (f: (c: CartLine[]) => CartLine[]) => void;
   clearCart: () => void;
@@ -30,11 +51,27 @@ export const useApp = create<S>((set, get) => ({
   tx01: null,
   cart: [],
   pending: [],
-  screen: "TX01",
+  screen: HOME,
+  navKey: 0,
+  onCounter: false,
+  setOnCounter: (onCounter) => set({ onCounter }),
+  leave: null,
+  askLeave: (leave) => set({ leave }),
+  shift: undefined,
+  loadShift: async () => {
+    try {
+      set({ shift: await ts.shift() });
+    } catch {
+      set({ shift: "error" });
+    }
+  },
+  ledger: null,
+  setLedger: (ledger) => set({ ledger }),
   error: null,
   refresh: async () => {
     try {
-      set({ status: await api.status(), error: null });
+      const status = await api.status();
+      set(status.user ? { status, error: null } : { status, error: null, ledger: null, shift: undefined, tx01: null });
     } catch (e) {
       set({ error: message(e) });
     }
@@ -46,7 +83,7 @@ export const useApp = create<S>((set, get) => ({
       set({ error: message(e) });
     }
   },
-  addLine: (qty, query) => set((s) => ({ pending: [...s.pending, { qty, query }], screen: "TS01" })),
+  addLine: (qty, query, open = true) => set((s) => ({ pending: [...s.pending, { qty, query }], ...(open ? { screen: "TS01", navKey: s.navKey + 1, leave: null } : {}) })),
   takePending: () => {
     const p = get().pending;
     if (p.length) set({ pending: [] });
@@ -54,14 +91,14 @@ export const useApp = create<S>((set, get) => ({
   },
   setCart: (f) => set((s) => ({ cart: f(s.cart) })),
   clearCart: () => set({ cart: [] }),
-  go: (screen) => set({ screen }),
+  go: (screen) => set((s) => ({ screen, navKey: s.navKey + 1, leave: null })),
   lock: async () => {
     await api.lock();
     await get().refresh();
   },
   logout: async () => {
     await api.logout();
-    set({ cart: [], pending: [], screen: "TX01", tx01: null });
+    set({ cart: [], pending: [], screen: HOME, tx01: null, leave: null, ledger: null, shift: undefined });
     await get().refresh();
   },
   setError: (error) => set({ error }),

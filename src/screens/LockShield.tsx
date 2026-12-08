@@ -23,12 +23,12 @@ export default function LockShield() {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b1f3a]">
-      <form onSubmit={submit} className="w-80 rounded bg-white p-6">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-paper">
+      <form onSubmit={submit} className="w-80 rounded-xl border bg-panel p-6">
         <h2 className="mb-3 text-lg font-bold">Locked</h2>
         <input ref={ref} type="password" inputMode="numeric" placeholder="PIN" className="mb-3 w-full rounded border p-2" value={pin} onChange={(e) => setPin(e.target.value)} />
         {err && <p className="mb-2 text-sm text-red-700">{err}</p>}
-        <button className="w-full rounded bg-[#0b1f3a] p-2 text-white">Unlock</button>
+        <button className="w-full rounded bg-accent p-2 font-bold text-onaccent">Unlock</button>
       </form>
     </div>
   );

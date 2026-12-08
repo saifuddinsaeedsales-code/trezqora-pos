@@ -6,22 +6,24 @@ import {
   type RestoreReport, type UserRow, type VerifierReport,
 } from "../lib/tv";
 import { useApp } from "../store/app";
-import { PinBox, Tabs, btn, btnLight, input, mono, type ErrProps } from "./ui";
+import { useUnsaved } from "../lib/guard";
+import { clockText } from "../lib/deck";
+import { PinBox, Tabs, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
 
 const TABS = ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync"] as const;
 type Tab = (typeof TABS)[number];
 
 /** TV01 — Compliance, Granular Rights, Verifier, Backup Vault + Disaster Recovery, LAN Sync Center (Owner only). */
-export default function Tv01() {
+export default function Tv01({ initialTab }: EntryProps = {}) {
   const isOwner = useApp((s) => s.status?.user?.role === "OWNER");
-  const [tab, setTab] = useState<Tab>("Rights");
+  const [tab, setTab] = useState<Tab>(pickTab(TABS, initialTab, "Rights"));
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
   if (!isOwner) return <p className="text-slate-600">TV01 is Owner-only.</p>;
   const props = { onError: (m: string) => { setOk(""); setErr(m); }, onOk: (m: string) => { setErr(""); setOk(m); } };
   return (
     <div className="mx-auto max-w-6xl">
-      <Tabs title="TV01 · Compliance & Rights" tabs={TABS} tab={tab} setTab={(t) => { setTab(t); setErr(""); setOk(""); }} />
+      <Tabs title="Compliance & Rights" tabs={TABS} tab={tab} setTab={(t) => { setTab(t); setErr(""); setOk(""); }} />
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
       {ok && <p className="mb-2 rounded bg-green-100 px-3 py-2 text-sm text-green-800">{ok}</p>}
       {tab === "Rights" && <Rights {...props} />}
@@ -48,15 +50,16 @@ function Rights({ onError, onOk }: P) {
   useEffect(load, [load]);
   const run = (f: () => Promise<unknown>, done: string) => f().then(() => { onOk(done); load(); void refreshStatus(); }).catch((e) => onError(message(e)));
   const perms = (u: UserRow) => edit[u.id] ?? u.permissions;
+  useUnsaved("user rights", Object.keys(edit).length > 0 || Object.values(nu).some((v) => v.trim() !== ""));
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2 text-sm"><span>Every change needs the Owner PIN and is audit-logged:</span><PinBox pin={pin} setPin={setPin} /></div>
-      <table className="w-full rounded border bg-white text-sm">
-        <thead><tr className="text-left"><th>User</th><th>Role</th>{PERMISSION_KEYS.map(([k, label]) => <th key={k} className="text-xs" title={label}>{k}</th>)}<th /></tr></thead>
+      <table className="w-full rounded border bg-panel text-sm">
+        <thead><tr className="text-left"><th>User</th><th>Role</th>{PERMISSION_KEYS.map(([k, label]) => <th key={k} className="px-1 text-center align-bottom text-xs font-normal">{label}</th>)}<th /></tr></thead>
         <tbody>
           {users.map((u) => (
             <tr key={u.id} className={`border-t ${u.isActive ? "" : "text-slate-400"}`}>
-              <td>{u.fullName} <span className="text-xs">({u.username})</span></td>
+              <td>{u.fullName} <span className="text-xs">({u.username})</span>{!u.isActive && <b className="ml-1 text-xs">INACTIVE</b>}</td>
               <td>{u.role}</td>
               {PERMISSION_KEYS.map(([k]) => (
                 <td key={k} className="text-center">
@@ -74,7 +77,7 @@ function Rights({ onError, onOk }: P) {
         </tbody>
       </table>
       <p className="text-xs text-slate-500">Cost, profit and blind-closing figures stay hidden from cashiers whatever is ticked. Changes apply to an open session at once.</p>
-      <form className="flex flex-wrap items-end gap-2 rounded border bg-white p-3 text-sm" onSubmit={(e) => { e.preventDefault(); void run(() => tv.createUser(pin, { ...nu, permissions: { pos_sale: true } }), "Cashier created"); setNu({ username: "", fullName: "", pin: "" }); }}>
+      <form className="flex flex-wrap items-end gap-2 rounded border bg-panel p-3 text-sm" onSubmit={(e) => { e.preventDefault(); void run(() => tv.createUser(pin, { ...nu, permissions: { pos_sale: true } }), "Cashier created"); setNu({ username: "", fullName: "", pin: "" }); }}>
         <b className="w-full">New cashier</b>
         <input className={input} placeholder="username" value={nu.username} onChange={(e) => setNu({ ...nu, username: e.target.value })} />
         <input className={input} placeholder="Full name" value={nu.fullName} onChange={(e) => setNu({ ...nu, fullName: e.target.value })} />
@@ -108,13 +111,13 @@ function ComplianceTab({ onError, onOk }: P) {
   );
   return (
     <div className="space-y-4 text-sm">
-      <div className="rounded border bg-white p-3">
+      <div className="rounded border bg-panel p-3">
         <div className="mb-2 flex items-center gap-2"><span>Owner PIN for changes:</span><PinBox pin={pin} setPin={setPin} /></div>
         {row("drap2dEnabled", "DRAP 2D Track & Trace", "Blind verify of every pack is mandatory at the counter when ON.")}
         {row("fbrPosEnabled", "FBR Tier-1 POS", "New sales are marked FBR PENDING and queued. Nothing is sent: FBR integration is not configured (needs FBR registration).")}
         {row("srbTaxEnabled", "SRB / provincial tax slabs", "Records that provincial slabs apply. Tax always comes from each medicine's line-level tax_bp.")}
       </div>
-      <div className="rounded border bg-white p-3">
+      <div className="rounded border bg-panel p-3">
         <div className="mb-2 flex items-center gap-3">
           <b>FBR offline queue</b><span>{view.fbrPending} pending</span>
           <span className="rounded bg-amber-100 px-2 text-xs">Transport: not configured (no live sending)</span>
@@ -143,7 +146,7 @@ function Reports({ onError }: P) {
   const reveal = (p: string) => tv.reveal(p).catch((e) => onError(message(e)));
   return (
     <div className="space-y-4 text-sm">
-      <div className="rounded border bg-white p-3">
+      <div className="rounded border bg-panel p-3">
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <b>Narcotics register</b>
           <input type="date" className={input} value={from} onChange={(e) => setFrom(e.target.value)} />
@@ -162,7 +165,7 @@ function Reports({ onError }: P) {
           </table>
         )}
       </div>
-      <div className="rounded border bg-white p-3">
+      <div className="rounded border bg-panel p-3">
         <div className="mb-2 flex items-center gap-2">
           <b>DRAP recall report</b>
           <button className={btn} onClick={() => void tv.recalls().then(setRec).catch((e) => onError(message(e)))}>Build PDF</button>
@@ -187,9 +190,15 @@ function Reports({ onError }: P) {
 function Verifier({ onError }: P) {
   const [r, setR] = useState<VerifierReport | null>(null);
   const [busy, setBusy] = useState(false);
+  const setLedger = useApp((s) => s.setLedger);
+  // The front page shows the outcome of this real check too.
+  const keep = (v: VerifierReport) => {
+    setR(v);
+    setLedger(v.ok && v.chainsChecked < 1 ? null : { ok: v.ok, at: clockText(), chains: v.chainsChecked, rows: v.rowsChecked, detail: v.ok ? "" : issueSummary(v.issues) });
+  };
   return (
     <div className="space-y-3 text-sm">
-      <button className={btn} disabled={busy} onClick={() => { setBusy(true); void tv.verify().then(setR).catch((e) => onError(message(e))).finally(() => setBusy(false)); }}>
+      <button className={btn} disabled={busy} onClick={() => { setBusy(true); void tv.verify().then(keep).catch((e) => onError(message(e))).finally(() => setBusy(false)); }}>
         {busy ? "Verifying…" : "Verify everything now"}
       </button>
       <p className="text-xs text-slate-600">Checks every hash chain and items digest, payments = invoice totals, stock cache = movements, party balances = ledger, narcotics register = controlled stock. It never repairs anything.</p>
@@ -223,9 +232,10 @@ function Vault({ onError, onOk }: P) {
   const [pin, setPin] = useState("");
   const [check, setCheck] = useState<RestoreReport | null>(null);
   useEffect(() => { tv.backups().then(setFiles).catch((e) => onError(message(e))); }, [onError]);
+  useUnsaved("recovery code", code.trim() !== "" && !check?.restored);
   return (
     <div className="space-y-4 text-sm">
-      <div className="rounded border bg-white p-3">
+      <div className="rounded border bg-panel p-3">
         <b>Backups found</b>
         <ul className="mt-2 max-h-60 overflow-auto text-xs">
           {files.map((f) => (
@@ -236,7 +246,7 @@ function Vault({ onError, onOk }: P) {
           {files.length === 0 && <li className="text-slate-500">No backup files in the configured folders.</li>}
         </ul>
       </div>
-      <div className="space-y-2 rounded border bg-white p-3">
+      <div className="space-y-2 rounded border bg-panel p-3">
         <b>1-Click Disaster Recovery</b>
         <input className={`${input} w-full`} placeholder="Backup file path" value={path} onChange={(e) => { setPath(e.target.value); setCheck(null); }} />
         <input className={`${input} w-full`} placeholder="Owner recovery code" value={code} onChange={(e) => setCode(e.target.value)} />
@@ -264,6 +274,7 @@ function Lan({ onError, onOk }: P) {
   const [left, setLeft] = useState(0);
   const [port, setPort] = useState("47815");
   const [addr, setAddr] = useState("");
+  useUnsaved("counter address", addr.trim() !== "");
   const load = useCallback(() => { tv.lanStatus().then((s) => { setSt(s); setPort(String(s.local.lanPort)); }).catch((e) => onError(message(e))); }, [onError]);
   useEffect(load, [load]);
   useEffect(() => {
@@ -275,7 +286,7 @@ function Lan({ onError, onOk }: P) {
   const primary = st.local.isPrimary;
   return (
     <div className="space-y-4 text-sm">
-      <div className="rounded border bg-white p-3">
+      <div className="rounded border bg-panel p-3">
         <p>This counter: <b>C{st.local.selfCounterId}</b> ({primary ? "main counter" : "secondary"}) · Sync {st.local.lanEnabled ? "on" : "off"}
           {primary && <> · Server {st.serverAddress ?? "starting…"}</>}
           {!primary && <> · Waiting to send: {st.pendingPush}</>}</p>
@@ -284,7 +295,7 @@ function Lan({ onError, onOk }: P) {
       </div>
       {primary ? (
         <>
-          <div className="space-y-2 rounded border bg-white p-3">
+          <div className="space-y-2 rounded border bg-panel p-3">
             <b>Network access</b>
             <p className="text-xs text-slate-600">OFF (default): the sync server listens on 127.0.0.1 only. Turn ON to let paired counters on this network connect. Every request is encrypted and signed.</p>
             <div className="flex items-center gap-2">
@@ -294,7 +305,7 @@ function Lan({ onError, onOk }: P) {
               <span>Port</span><input className={`${input} w-24`} value={port} onChange={(e) => setPort(e.target.value)} />
             </div>
           </div>
-          <div className="space-y-2 rounded border bg-white p-3">
+          <div className="space-y-2 rounded border bg-panel p-3">
             <b>Pair a new counter</b>
             {code && left > 0 && st.pairingOpen ? (
               <p>Type this code on the new counter: <span className="ml-2 rounded bg-slate-100 px-3 py-1 text-2xl font-bold tracking-widest">{code.code}</span> <span className="ml-2 text-xs">{left}s left · wrong tries {st.pairingWrongAttempts}/5</span>
@@ -306,7 +317,7 @@ function Lan({ onError, onOk }: P) {
           </div>
         </>
       ) : (
-        <div className="space-y-2 rounded border bg-white p-3">
+        <div className="space-y-2 rounded border bg-panel p-3">
           <b>Main counter address</b>
           <div className="flex items-center gap-2">
             <input className={`${input} w-56`} placeholder="192.168.1.10:47815" value={addr} onChange={(e) => setAddr(e.target.value)} />
@@ -315,7 +326,7 @@ function Lan({ onError, onOk }: P) {
           </div>
         </div>
       )}
-      <table className="w-full rounded border bg-white text-sm">
+      <table className="w-full rounded border bg-panel text-sm">
         <thead><tr className="text-left"><th>Counter</th><th>Name</th><th>Role</th><th>Paired</th><th>Last seen (UTC)</th><th>Active</th><th /></tr></thead>
         <tbody>{st.counters.map((c) => (
           <tr key={c.id} className="border-t"><td className={mono}>{c.counterCode}</td><td>{c.counterName}</td><td>{c.isPrimary ? "Main" : "Secondary"}</td><td>{c.pairedAt ?? ""}</td><td>{c.lastSeenAt}</td><td>{c.isActive ? "Yes" : "No"}</td>
@@ -333,7 +344,7 @@ function Quarantine({ onError }: { onError: (m: string) => void }) {
   useEffect(() => { tv.quarantine().then(setRows).catch((e) => onError(message(e))); }, [onError]);
   if (!rows) return null;
   return (
-    <div className="space-y-1 rounded border bg-white p-3">
+    <div className="space-y-1 rounded border bg-panel p-3">
       <b>Sync quarantine</b>
       {rows.length === 0 ? <p className="text-xs text-slate-600">Nothing held. Every row from other counters was applied.</p> : (
         <>
