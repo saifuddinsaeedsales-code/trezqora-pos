@@ -16,6 +16,7 @@ import { findTcode } from "../lib/tcodes";
 import ReceiptPreview from "./ReceiptPreview";
 import { AlertBar, FKeyBar, ListState, NoRight, PinBox, StatusPill, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 import { CHANGE_MOMENT_AUTO_CLOSE_MS, changeMomentKey } from "../lib/changeMoment";
+import { draftQueue, resumedText, toDraft } from "../lib/draft";
 
 const TABS = ["Counter sale", "Customer return"] as const;
 let keySeq = 1;
@@ -129,7 +130,8 @@ function Sale({ onError }: ErrProps) {
   const [sel, setSel] = useState(0);
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteErr, setQuoteErr] = useState("");
-  const [customer, setCustomer] = useState<Customer | null>(null);
+  // CP-30: a resumed bill brings back its Customer Credit account (read again on resume).
+  const [customer, setCustomer] = useState<Customer | null>(() => useApp.getState().resumed?.customer ?? null);
   const [legs, setLegs] = useState<Partial<Record<Channel, string>>>({});
   const [tendered, setTendered] = useState("");
   const [patient, setPatient] = useState<PatientInput>(emptyPatient());
@@ -188,6 +190,18 @@ function Sale({ onError }: ErrProps) {
     return () => clearTimeout(h);
   }, [confirmClear]);
 
+  // CP-30: auto-save the open bill after every change (core-owned draft, not browser storage). Only once this
+  // user's Resume/Discard question is settled, and never while locked; the core re-checks the session anyway.
+  const draftGate = useApp((s) => s.draftGate);
+  const uid = useApp((s) => s.status?.user?.id);
+  const locked = useApp((s) => s.status?.locked ?? true);
+  const resumed = useApp((s) => s.resumed);
+  useEffect(() => {
+    if (uid === undefined || draftGate !== uid || locked) return;
+    draftQueue.push(toDraft(cart, customer));
+  }, [cart, customer, draftGate, uid, locked]);
+  useEffect(() => { if (!cart.length && resumed) useApp.getState().setResumed(null); }, [cart.length, resumed]);
+
   useUnsaved("TS01 bill", cart.length > 0 || customer !== null || Object.values(legs).some((v) => v?.trim()) || tendered.trim() !== "" || Object.values(patient).some((v) => v.trim()) || refillPhone.trim() !== "");
   useEscLayer(hits.length > 0, "dropdown", () => setHits([]));
   useEscLayer(held !== null, "modal", () => { setHeld(null); scanRef.current?.focus(); });
@@ -244,6 +258,7 @@ function Sale({ onError }: ErrProps) {
     if (!payments) { setFocusPart("payment"); onError("Payment: card/bank/credit amounts are more than the bill"); return; }
     busy.current = true;
     try {
+      await draftQueue.flush(); // CP-30: no older save may land after the sale has deleted the draft
       const r = await ts.post(input0);
       setDone(r); setFlash(true); setTimeout(() => setFlash(false), 600);
       setMoment({ changePaisa: change ?? 0, totalPaisa: r.grandTotalPaisa, invoice: r.invoiceNumber });
@@ -271,7 +286,7 @@ function Sale({ onError }: ErrProps) {
   const holdBill = useCallback(() => {
     const c = useApp.getState().cart;
     if (!c.length) return;
-    ts.hold(customer?.id ?? null, JSON.stringify(c)).then(() => { setCart(() => []); setCustomer(null); onError(""); refreshHeld(); }).catch((er) => onError(message(er)));
+    draftQueue.flush().then(() => ts.hold(customer?.id ?? null, JSON.stringify(c))).then(() => { setCart(() => []); setCustomer(null); onError(""); refreshHeld(); }).catch((er) => onError(message(er)));
   }, [customer, setCart, onError, refreshHeld]);
   const showHeld = useCallback(() => { ts.held().then(setHeld).catch((er) => onError(message(er))); }, [onError]);
   const removeSelected = useCallback(() => removeLine(badLine ?? useApp.getState().cart.length - 1), [removeLine, badLine]);
@@ -377,6 +392,7 @@ function Sale({ onError }: ErrProps) {
     <div className="pos text-sm" onMouseUp={(e) => { if (!(e.target as HTMLElement).closest("input,select,textarea,button,li,label,tr")) scanRef.current?.focus(); }}>
       {slot ? createPortal(scanBox, slot) : <div className="pos-fallback">{scanBox}</div>}
       <div className="pos-work">
+        {resumed && <AlertBar tone={resumed.changes.length ? "warn" : "info"} label="RESUMED BILL">{resumedText(resumed.changes)}</AlertBar>}
         {quote && quote.coldChain.length > 0 && <AlertBar tone="cold" label="COLD CHAIN">Give an ice pack with {quote.coldChain.join(", ")}</AlertBar>}
         {quote && quote.lines.some((l) => l.controlled) && <AlertBar tone="danger" label="CONTROLLED">Prescription details are needed before posting.</AlertBar>}
         {quote && quote.saltAdvisories.length > 0 && (

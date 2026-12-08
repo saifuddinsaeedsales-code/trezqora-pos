@@ -789,6 +789,35 @@ pub async fn pos_hold(state: State<'_, AppState>, customer_id: Option<i64>, cart
     pos::hold(ctx, &u, customer_id, &cart_json, &now_of(&g)).map_err(err)
 }
 
+// CP-30: crash-safe open bill. Same user + same counter only (td_ctx needs a logged-in, unlocked session).
+#[tauri::command]
+pub async fn pos_draft_save(state: State<'_, AppState>, draft: trezqora_core::drafts::DraftInput) -> Cmd<()> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::drafts::save(ctx, &u, &draft, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn pos_draft_status(state: State<'_, AppState>) -> Cmd<trezqora_core::drafts::DraftStatus> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::drafts::status(ctx, &u).map_err(err)
+}
+
+#[tauri::command]
+pub async fn pos_draft_resume(state: State<'_, AppState>) -> Cmd<trezqora_core::drafts::Resumed> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::drafts::resume(ctx, &u, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn pos_draft_discard(state: State<'_, AppState>) -> Cmd<()> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::drafts::discard(ctx, &u).map_err(err)
+}
+
 #[tauri::command]
 pub async fn pos_held_list(state: State<'_, AppState>) -> Cmd<Vec<HeldBill>> {
     let g = lock(&state)?;

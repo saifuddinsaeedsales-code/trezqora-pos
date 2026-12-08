@@ -5,6 +5,7 @@ import Login from "./screens/Login";
 import Shell from "./screens/Shell";
 import LockShield from "./screens/LockShield";
 import Blocked from "./screens/Blocked";
+import DraftPrompt from "./screens/DraftPrompt";
 import { isPreview } from "./lib/invoke";
 
 export default function App() {
@@ -40,7 +41,7 @@ export default function App() {
     <div className="flex h-full flex-col">
       {banner}
       <Shell />
-      {status.locked && <LockShield />}
+      {status.locked ? <LockShield /> : <DraftPrompt />}
     </div>
   );
 }

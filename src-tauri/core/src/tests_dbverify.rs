@@ -141,7 +141,7 @@ fn db_invariant_checker_is_not_vacuous() {
 // ------------------------------------------------------------------ atomic rollback
 
 /// Everything a posting can touch: row counts of every posting table, stock and balance sums, sequences, heads.
-fn snapshot(f: &Fx) -> Vec<(String, i64)> {
+pub(crate) fn snapshot(f: &Fx) -> Vec<(String, i64)> {
     let tables = [
         "grns",
         "grn_items",

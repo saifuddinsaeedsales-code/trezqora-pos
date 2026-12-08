@@ -34,7 +34,7 @@ Evidence = file:line at base, command output, or screenshot in `reports/screensh
 | CP-27 | Perf | TI01 / TD02 | `Ti01.tsx`, `Td01.tsx` long tables | LOW | performance | Tables re-render on every parent change; no memo. | 4/8 | **closed S8, not changed**: no measured problem (reports < 3 ms on the seed); memoising without a measured need adds risk |
 | CP-28 | Finance | TF03 | `Tf01.tsx` VoucherForm | LOW | UI | After posting an expense the category stays filled, so Esc raises the unsaved-work dialog. | 7 | **fixed S7** (category cleared after post) |
 | CP-29 | Accessibility | TF07 | `Tf01.tsx` Reports | LOW | a11y | Shift report opened only by clicking a table row (no keyboard path). | 7 | **fixed S7** ("View report" button) |
-| CP-30 | POS | TS01 | `store/app.ts` (cart in memory) | MEDIUM | gap vs master prompt | A crash or reload between scan and post loses the open bill. Blueprint requires preservation only for Ctrl+L (met). Auto-saving the open bill is outside the Blueprint. | — | **open: Owner decision** |
+| CP-30 | POS | TS01 | `store/app.ts` (cart in memory) | MEDIUM | gap vs master prompt | A crash or reload between scan and post loses the open bill. Blueprint requires preservation only for Ctrl+L (met). Auto-saving the open bill is outside the Blueprint. | Owner approved (8 Dec): core-owned draft `pos_drafts` (migration 0005), auto-save, Resume bill / Discard, re-check on resume, deleted in the sale/hold transaction. Tests: `tests_drafts.rs` (7), `draft.test.ts` (7). | **fixed (CP-30 round)** |
 
 ## Launch-essential / future classification (seed list)
 | Item | Class | Plan |

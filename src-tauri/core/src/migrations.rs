@@ -14,6 +14,7 @@ const BASELINE: &str = include_str!("../../../schema.sql");
 const M0002: &str = include_str!("../migrations/0002_secrets.sql");
 const M0003: &str = include_str!("../migrations/0003_lan_sync.sql");
 const M0004: &str = include_str!("../migrations/0004_sync_quarantine.sql");
+const M0005: &str = include_str!("../migrations/0005_pos_drafts.sql");
 
 pub fn all() -> Vec<Migration> {
     let baseline: String = BASELINE
@@ -41,6 +42,11 @@ pub fn all() -> Vec<Migration> {
             version: "5.2.3",
             description: "Audit fix: LAN sync quarantine + chain heads",
             sql: M0004.to_string(),
+        },
+        Migration {
+            version: "5.2.4",
+            description: "CP-30: crash-safe open bill drafts",
+            sql: M0005.to_string(),
         },
     ]
 }

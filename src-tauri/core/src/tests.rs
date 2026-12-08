@@ -296,7 +296,7 @@ fn wrong_db_key_fails_to_open() {
 fn schema_loads_with_guards_fts_and_immutability() {
     let mut c = db::open_in_memory(&[1u8; 32]).unwrap();
     let applied = migrations::run(&mut c, &|| Ok(())).unwrap();
-    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3"]);
+    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4"]);
     assert!(migrations::run(&mut c, &|| Ok(())).unwrap().is_empty()); // idempotent
     c.execute(
         "INSERT INTO counters(id, counter_code, machine_id, counter_name, is_primary) VALUES (1,'C1','m','Main',1)",
@@ -340,7 +340,7 @@ fn migration_runner_takes_safety_backup_first() {
         .unwrap();
     assert_eq!(secrets, 0, "a failed safety backup must leave the database untouched");
     let done = migrations::run(&mut c, &|| Ok(())).unwrap();
-    assert_eq!(done, vec!["5.2.1", "5.2.2", "5.2.3"]);
+    assert_eq!(done, vec!["5.2.1", "5.2.2", "5.2.3", "5.2.4"]);
 }
 
 // ---------------------------------------------------------------------- ids

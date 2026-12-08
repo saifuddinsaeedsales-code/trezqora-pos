@@ -898,6 +898,8 @@ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> 
             now,
         )?;
     }
+    // CP-30: the open-bill draft goes in the same transaction, so a posted bill can never be resumed.
+    crate::drafts::clear_in_tx(conn, env.counter_id, u.id)?;
     Ok(SaleResult {
         invoice_id,
         invoice_number,
@@ -968,6 +970,7 @@ pub fn hold(ctx: &CoreContext, u: &AuthUser, customer_id: Option<i64>, cart_json
             "INSERT INTO held_bills(id, hold_code, counter_id, cashier_id, customer_id, cart_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![id, code, ctx.env.counter_id, u.id, customer_id, cart_json, now],
         )?;
+            crate::drafts::clear_in_tx(conn, ctx.env.counter_id, u.id)?;
             Ok(HeldBill {
                 id,
                 hold_code: code,

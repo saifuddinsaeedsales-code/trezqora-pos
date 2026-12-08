@@ -172,6 +172,10 @@ interface Return { id: number; number: string; shiftId: number; mode: string; am
 const RETURNS: Return[] = [];
 const HELD: { id: number; holdCode: string; customerId: number | null; cartJson: string; createdAt: string; counter: number }[] = [];
 
+/** CP-30 preview: one open-bill draft per demo user (this page only; it resets on reload like all demo data). */
+const DRAFTS = new Map<number, { draft: SaleIn & { cartJson: string }; total: number | null; updatedAt: string }>();
+const draftTotal = (d: SaleIn) => { try { return quote({ ...d, payments: [] }).q.grandTotalPaisa; } catch { return null; } };
+
 function postSale(a: Args) {
   need("pos_sale");
   const shift = requireShift();
@@ -200,6 +204,7 @@ function postSale(a: Args) {
   };
   INVOICES.push(inv);
   if (credit > 0 && cust) { cust.currentBalancePaisa += credit; ledger("CUSTOMER", cust.id, "INVOICE", number, credit, 0); }
+  DRAFTS.delete(me().id);
   return { invoiceId: n, invoiceNumber: number, grandTotalPaisa: q.grandTotalPaisa, roundingDiffPaisa: q.roundingDiffPaisa, qrPayload: `TZQ1|${number}|demo`, createdAt: inv.createdAt, refillsRegistered: 0, refillSkipped: false };
 }
 
@@ -516,8 +521,28 @@ const handlers: Record<string, (a: Args) => unknown> = {
     const n = next("hold");
     const h = { id: n, holdCode: `HOLD-${String(n).padStart(3, "0")}`, customerId: (a.customerId as number | null) ?? null, cartJson: String(a.cartJson ?? "[]"), createdAt: nowText(), counter: 1 };
     HELD.push(h);
+    DRAFTS.delete(me().id);
     return h;
   },
+  pos_draft_save: (a) => {
+    need("pos_sale");
+    const d = a.draft as SaleIn & { cartJson: string };
+    if (!d.lines.length) DRAFTS.delete(me().id);
+    else DRAFTS.set(me().id, { draft: { customerId: d.customerId ?? null, lines: d.lines, cartJson: String(d.cartJson ?? "") }, total: draftTotal(d), updatedAt: nowText() });
+  },
+  pos_draft_status: () => {
+    need("pos_sale");
+    const d = DRAFTS.get(me().id);
+    return d ? { status: "OK", updatedAt: d.updatedAt, lines: d.draft.lines.length } : { status: "NONE", updatedAt: "", lines: 0 };
+  },
+  pos_draft_resume: () => {
+    need("pos_sale");
+    const d = DRAFTS.get(me().id) ?? fail("no saved bill to resume");
+    const now = draftTotal(d.draft);
+    const changes = now === d.total ? [] : [now === null ? "the bill cannot be priced as it stands" : `Bill total was ${d.total ?? "-"} paisa, now ${now} paisa`];
+    return { draft: d.draft, changes, oldTotalPaisa: d.total, newTotalPaisa: now };
+  },
+  pos_draft_discard: () => { need("pos_sale"); DRAFTS.delete(me().id); },
   pos_held_list: () => HELD.map(({ counter: _c, ...h }) => h),
   pos_recall: (a) => {
     const i = HELD.findIndex((h) => h.id === Number(a.id));
