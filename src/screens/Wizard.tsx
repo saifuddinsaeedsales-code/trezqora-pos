@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, message } from "../lib/api";
 import { tv, validAddress, validPairingCode, type Found } from "../lib/tv";
+import TrezqoraLogo from "../brand/TrezqoraLogo";
 import { useApp } from "../store/app";
 
 const empty = {
@@ -35,14 +36,15 @@ export default function Wizard() {
 
   if (code) {
     return (
-      <div className="mx-auto mt-16 max-w-xl rounded border bg-white p-6">
+      <div className="mx-auto mt-16 max-w-xl rounded border bg-panel p-6">
+        <div className="mb-3"><TrezqoraLogo /></div>
         <h1 className="mb-2 text-xl font-bold">Recovery code</h1>
         <p className="mb-3 text-sm">Write this down and keep it safe, away from this computer. It is shown only once and is the only way to restore your data on a new computer.</p>
         <p className="mb-4 select-all rounded bg-slate-100 p-3 text-lg font-bold tracking-wider">{code}</p>
         <label className="mb-4 flex items-center gap-2 text-sm">
           <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> I have written down the recovery code
         </label>
-        <button disabled={!saved} onClick={() => void refresh()} className="rounded bg-[#0b1f3a] px-4 py-2 text-white disabled:opacity-50">Continue</button>
+        <button disabled={!saved} onClick={() => void refresh()} className="rounded bg-accent px-4 py-2 font-bold text-onaccent disabled:opacity-50">Continue</button>
       </div>
     );
   }
@@ -55,9 +57,10 @@ export default function Wizard() {
   );
 
   const switcher = (
-    <div className="mx-auto mt-8 flex max-w-xl gap-2">
-      <button type="button" onClick={() => setMode("new")} className={`rounded px-3 py-1 text-sm ${mode === "new" ? "bg-[#0b1f3a] text-white" : "border bg-white"}`}>New shop</button>
-      <button type="button" onClick={() => setMode("join")} className={`rounded px-3 py-1 text-sm ${mode === "join" ? "bg-[#0b1f3a] text-white" : "border bg-white"}`}>Join an existing shop (extra counter)</button>
+    <div className="mx-auto mt-6 flex max-w-xl flex-wrap gap-2">
+      <div className="mb-2 flex w-full justify-center"><TrezqoraLogo size="lg" /></div>
+      <button type="button" onClick={() => setMode("new")} className={`rounded px-3 py-1 text-sm ${mode === "new" ? "bg-accent font-bold text-onaccent" : "border bg-panel"}`}>New shop</button>
+      <button type="button" onClick={() => setMode("join")} className={`rounded px-3 py-1 text-sm ${mode === "join" ? "bg-accent font-bold text-onaccent" : "border bg-panel"}`}>Join an existing shop (extra counter)</button>
     </div>
   );
   if (mode === "join") return <>{switcher}<JoinShop onCode={setCode} machineId={status?.machineId ?? null} /></>;
@@ -65,8 +68,8 @@ export default function Wizard() {
   return (
     <>
     {switcher}
-    <form onSubmit={submit} className="mx-auto my-4 max-w-xl rounded border bg-white p-6">
-      <h1 className="mb-1 text-xl font-bold">TREZQORA — First-Time Setup</h1>
+    <form onSubmit={submit} className="mx-auto my-4 max-w-xl rounded border bg-panel p-6">
+      <h1 className="mb-1 text-xl font-bold">First-Time Setup</h1>
       {status?.machineId && <p className="mb-4 text-xs">Machine ID (send to the vendor to get your license): <b>{status.machineId}</b></p>}
       {!status?.vendorKeyConfigured && <p className="mb-4 rounded bg-amber-100 p-2 text-xs">This build has no vendor key configured, so no license can be verified.</p>}
       <label className="mb-3 block text-sm">
@@ -83,7 +86,7 @@ export default function Wizard() {
       {field("printer_name", "Receipt printer (optional)")}
       {field("backup_local_dir", "Local backup folder (optional)")}
       {err && <p className="mb-3 text-sm text-red-700">{err}</p>}
-      <button className="rounded bg-[#0b1f3a] px-4 py-2 text-white">Finish setup</button>
+      <button className="rounded bg-accent px-4 py-2 font-bold text-onaccent">Finish setup</button>
     </form>
     </>
   );
@@ -111,7 +114,7 @@ function JoinShop({ onCode, machineId }: { onCode: (c: string) => void; machineI
     }
   }
   return (
-    <form onSubmit={join} className="mx-auto my-4 max-w-xl space-y-3 rounded border bg-white p-6 text-sm">
+    <form onSubmit={join} className="mx-auto my-4 max-w-xl space-y-3 rounded border bg-panel p-6 text-sm">
       <h1 className="text-xl font-bold">Join an existing shop</h1>
       <p className="text-xs">On the main counter: TV01 → LAN sync → turn network access ON → Show pairing code. This computer needs its own license (Machine ID: <b>{machineId}</b>).</p>
       <div className="flex gap-2">
@@ -127,7 +130,7 @@ function JoinShop({ onCode, machineId }: { onCode: (c: string) => void; machineI
       <input className="w-full rounded border p-2" placeholder="Counter name (e.g. Counter 2)" value={f.counterName} onChange={(e) => setF({ ...f, counterName: e.target.value })} />
       <textarea className="h-20 w-full rounded border p-2 text-xs" placeholder="This computer's license key" value={f.licenseKey} onChange={(e) => setF({ ...f, licenseKey: e.target.value })} />
       {err && <p className="text-red-700">{err}</p>}
-      <button disabled={!ok || busy} className="rounded bg-[#0b1f3a] px-4 py-2 text-white disabled:opacity-50">{busy ? "Pairing…" : "Pair and join"}</button>
+      <button disabled={!ok || busy} className="rounded bg-accent px-4 py-2 font-bold text-onaccent disabled:opacity-50">{busy ? "Pairing…" : "Pair and join"}</button>
     </form>
   );
 }

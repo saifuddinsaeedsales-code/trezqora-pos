@@ -2,10 +2,99 @@
 @import "@fontsource/jetbrains-mono/400.css";
 @import "@fontsource/jetbrains-mono/700.css";
 
+/* TREZQORA "Beacon" theme. Dark plum surfaces, one amber signal for the money and the main action. */
 @theme {
-  --font-sans: "JetBrains Mono", ui-monospace, monospace;
-  --color-ink: #0b1f3a;
-  --color-paper: #f7f9fc;
+  --font-sans: "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-paper: #1d1730;
+  --color-panel: #2a2245;
+  --color-field: #150f26;
+  --color-ink: #f6f3ff;
+  --color-mute: #c3bbe0;
+  --color-edge: #8b80b5;
+  --color-sel: #43366e;
+  --color-accent: #ffc24b;
+  --color-onaccent: #1d1300;
+  --color-bad: #ff9a90;
+  --color-cold: #7fd8ff;
+
+  /* The other screens use these Tailwind names; remapped so they read correctly on dark surfaces. */
+  --color-slate-50: #342b55;
+  --color-slate-100: #43366e;
+  --color-slate-200: #4a3f73;
+  --color-slate-400: #a79ecb;
+  --color-slate-500: #c3bbe0;
+  --color-slate-600: #d3cdec;
+  --color-red-50: #3d1f30;
+  --color-red-100: #4a2233;
+  --color-red-200: #6b2a3a;
+  --color-red-300: #ff9a90;
+  --color-red-500: #ff7a6e;
+  --color-red-600: #b82733;
+  --color-red-700: #ff9a90;
+  --color-red-800: #ffb4ac;
+  --color-amber-50: #3a2d1a;
+  --color-amber-100: #46361a;
+  --color-amber-200: #5a4318;
+  --color-amber-700: #ffc24b;
+  --color-green-50: #12402f;
+  --color-green-100: #14503a;
+  --color-green-200: #17583f;
+  --color-green-500: #35d49a;
+  --color-green-700: #7ee8b8;
+  --color-green-800: #b6f5d5;
+  --color-blue-50: #172a4a;
+  --color-blue-200: #20457a;
+  --color-blue-600: #1d5fbf;
+  --color-blue-700: #7fd8ff;
+  --color-violet-50: #33235a;
+  --color-violet-200: #55398f;
 }
+
+/* Auto fit: everything is sized in rem, and rem follows the window, so any screen shows the same layout. */
+html { font-size: clamp(13px, min(1.17vw, 2.08vh), 24px); color-scheme: dark; }
 html, body, #root { height: 100%; }
-body { font-family: var(--font-sans); background: var(--color-paper); color: var(--color-ink); }
+body { font-family: var(--font-sans); font-variant-numeric: tabular-nums; background: var(--color-paper); color: var(--color-ink); }
+
+@layer base {
+  /* Neighbouring columns never run together (e.g. a FOC count and a box count). */
+  th, td { padding-inline: 0.4rem; }
+
+  *, ::before, ::after { border-color: var(--color-edge); }
+  input, select, textarea { background-color: var(--color-field); color: var(--color-ink); }
+  input::placeholder, textarea::placeholder { color: var(--color-mute); }
+  :focus-visible { outline: 3px solid var(--color-accent); outline-offset: 1px; }
+}
+
+input, select, textarea { font-variant-numeric: tabular-nums; }
+
+/* Front page: command tree (30%) and bento deck (70%). */
+.deck { display: grid; grid-template-columns: minmax(0, 30fr) minmax(0, 70fr); grid-template-rows: minmax(0, 1fr); gap: 0.75rem; height: 100%; }
+.deck-main { display: flex; min-height: 0; min-width: 0; flex-direction: column; gap: 0.75rem; overflow: auto; }
+.deck-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; }
+.deck-mid { display: grid; flex: 1 1 0; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0.75rem; min-height: 12rem; }
+.deck-audit { flex: 0 0 11.5rem; }
+.deck-card { border: 1px solid color-mix(in srgb, var(--color-edge) 55%, transparent); border-radius: 0.75rem; background: var(--color-panel); }
+.deck-title { padding: 0.5rem 0.75rem 0.25rem; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; color: var(--color-mute); }
+
+/* TS01: bill 68%, checkout 32%. The checkout card never scrolls out of view. */
+.pos { display: grid; flex: 1 1 0; grid-template-columns: minmax(0, 68fr) minmax(0, 32fr); grid-template-rows: minmax(0, 1fr); gap: 0.75rem; min-height: 0; }
+.pos-work, .pos-side { display: flex; min-height: 0; min-width: 0; flex-direction: column; gap: 0.5rem; }
+.pos-lines { min-height: 0; flex: 1 1 0; overflow: auto; }
+.pos-extras { min-height: 0; flex: 1 1 0; overflow: auto; }
+.pos-checkout { position: sticky; bottom: 0; flex: none; }
+.pos-total { font-size: clamp(2rem, 3.6vw, 4rem); line-height: 1.05; }
+
+@media (max-width: 900px) {
+  .deck { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; height: auto; }
+  .deck-main { overflow: visible; }
+  .deck-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .deck-mid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; flex: none; }
+  .pos { display: flex; flex: none; flex-direction: column; }
+  .pos-lines, .pos-extras { flex: none; }
+}
+
+/* Thermal paper: white slip, black fixed-pitch text. */
+.thermal { background: #fff; color: #111; padding: 1rem; font-family: var(--font-mono); font-size: 0.7rem; line-height: 1.45; }
+
+kbd { font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; border: 1px solid currentColor; border-bottom-width: 3px; border-radius: 4px; padding: 0 0.3rem; }

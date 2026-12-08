@@ -1,0 +1,79 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { UserDto } from "./api";
+import { ledgerFromChain } from "./deck";
+import { parseOmni } from "./omnibar";
+import { favorites, history, remember, toggleFavorite } from "./prefs";
+import { ALL_TCODES, BRANCHES, canOpen, findTcode } from "./tcodes";
+
+const user = (role: string, permissions: Record<string, boolean> = {}, id = 1): UserDto => ({ id, username: "u", fullName: "U", role, permissions });
+const codes = (u: UserDto) => ALL_TCODES.filter((t) => canOpen(u, t)).map((t) => t.code);
+
+const store = new Map<string, string>();
+beforeEach(() => {
+  (globalThis as Record<string, unknown>).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v),
+  };
+});
+afterEach(() => { store.clear(); delete (globalThis as Record<string, unknown>).localStorage; });
+
+describe("T-Code directory", () => {
+  it("has six branches and no TX01, TS04 or TF04", () => {
+    expect(BRANCHES.map((b) => b.no)).toEqual(["01", "02", "03", "04", "05", "06"]);
+    const all = ALL_TCODES.map((t) => t.code);
+    expect(new Set(all).size).toBe(all.length);
+    for (const gone of ["TX01", "TS04", "TF04"]) expect(all).not.toContain(gone);
+  });
+  it("shows the Owner everything and each cashier only what their rights allow", () => {
+    expect(codes(user("OWNER"))).toHaveLength(ALL_TCODES.length);
+    expect(codes(user("CASHIER"))).toEqual(["TD02"]);
+    expect(codes(user("CASHIER", { pos_sale: true }))).toEqual(["TS01", "TS02", "TS03", "TD02", "TF01", "TF03"]);
+    expect(codes(user("CASHIER", { ti_view_stock: true }))).toEqual(["TD02", "TD03", "TI01", "TI02", "TI03"]);
+    expect(codes(user("CASHIER", { tm_grn: true }))).toEqual(["TD02", "TM01"]);
+    expect(findTcode(user("CASHIER", { pos_sale: true }), "tv01")).toBeNull();
+    expect(findTcode(null, "TS01")).toBeNull();
+  });
+  it("parses the numbered codes and no longer treats TX as one", () => {
+    expect(parseOmni("ti04")).toEqual({ kind: "tcode", code: "TI04" });
+    expect(parseOmni("TX01").kind).toBe("item");
+    expect(parseOmni("TX").kind).toBe("item");
+  });
+});
+
+describe("favorites and history", () => {
+  it("are kept per user and drop TX01 and forbidden codes", () => {
+    const owner = user("OWNER", {}, 1);
+    const cashier = user("CASHIER", { pos_sale: true }, 2);
+    store.set("trezqora.fav.2", JSON.stringify(["TX01", "TV01", "TS01"]));
+    store.set("trezqora.hist.2", JSON.stringify(["TX01", "TV01", "TS03"]));
+    expect(favorites(cashier)).toEqual(["TS01"]);
+    expect(history(cashier)).toEqual(["TS03"]);
+    expect(favorites(owner)).toEqual([]);
+    expect(toggleFavorite(owner, "TV01")).toEqual(["TV01"]);
+    expect(favorites(cashier)).toEqual(["TS01"]);
+    expect(toggleFavorite(owner, "TV01")).toEqual([]);
+  });
+  it("keeps the last 10, newest first", () => {
+    const owner = user("OWNER");
+    for (const t of ALL_TCODES) remember(owner, t.code);
+    remember(owner, "TS01");
+    const h = history(owner);
+    expect(h).toHaveLength(10);
+    expect(h[0]).toBe("TS01");
+  });
+  it("survives broken or missing storage", () => {
+    store.set("trezqora.fav.1", "{not json");
+    expect(favorites(user("OWNER"))).toEqual([]);
+    delete (globalThis as Record<string, unknown>).localStorage;
+    expect(() => remember(user("OWNER"), "TS01")).not.toThrow();
+  });
+});
+
+describe("ledger health", () => {
+  const r = (ok: boolean, chainsChecked: number, issues: string[] = []) => ({ ok, chainsChecked, rowsChecked: 5, issues });
+  it("is VERIFIED only after a real clean check", () => {
+    expect(ledgerFromChain(r(true, 3), "10:00")?.ok).toBe(true);
+    expect(ledgerFromChain(r(true, 0), "10:00")).toBeNull();
+    expect(ledgerFromChain(r(true, 3, ["no database"]), "10:00")).toBeNull();
+    expect(ledgerFromChain(r(false, 3, ["broken"]), "10:00")).toMatchObject({ ok: false, detail: "broken" });
+  });
+});

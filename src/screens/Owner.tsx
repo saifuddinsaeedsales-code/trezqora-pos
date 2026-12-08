@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { api, message, type ChainHealthDto } from "../lib/api";
+import { clockText, ledgerFromChain } from "../lib/deck";
 import { useApp } from "../store/app";
 
 export default function Owner() {
   const status = useApp((s) => s.status);
+  const setLedger = useApp((s) => s.setLedger);
   const [chain, setChain] = useState<ChainHealthDto | null>(null);
   const [out, setOut] = useState("");
 
@@ -16,23 +18,24 @@ export default function Owner() {
   }
 
   return (
-    <div className="max-w-2xl space-y-4">
-      <section className="rounded border bg-white p-4 text-sm">
+    <div className="mx-auto max-w-2xl space-y-4">
+      <h1 className="text-lg font-bold">Licence &amp; backup</h1>
+      <section className="rounded border bg-panel p-4 text-sm">
         <b>License</b>
         <p>Plan: {status?.plan} · State: {status?.licenseState} · Days left: {status?.licenseDaysLeft}</p>
         <p>Clock: {status?.clockState} · Machine: {status?.machineId}</p>
       </section>
-      <section className="rounded border bg-white p-4 text-sm">
-        <button className="rounded bg-[#0b1f3a] px-3 py-1 text-white" onClick={() => void run(api.chainHealth, setChain)}>Verify hash chain</button>
+      <section className="rounded border bg-panel p-4 text-sm">
+        <button className="rounded bg-accent px-3 py-1 font-bold text-onaccent" onClick={() => void run(api.chainHealth, (r) => { setChain(r); setLedger(ledgerFromChain(r, clockText())); })}>Verify hash chain</button>
         {chain && (
           <p className={chain.ok ? "mt-2 text-green-700" : "mt-2 text-red-700"}>
             {chain.ok ? `OK — ${chain.chainsChecked} chains, ${chain.rowsChecked} rows` : chain.issues.join("; ")}
           </p>
         )}
       </section>
-      <section className="rounded border bg-white p-4 text-sm">
+      <section className="rounded border bg-panel p-4 text-sm">
         <button
-          className="rounded bg-[#0b1f3a] px-3 py-1 text-white"
+          className="rounded bg-accent px-3 py-1 font-bold text-onaccent"
           onClick={() => void run(api.backupNow, (r) => setOut(r.map((o) => `${o.layer}: ${o.ok ? "OK" : "FAILED " + o.error}`).join("\n")))}
         >
           Back up now

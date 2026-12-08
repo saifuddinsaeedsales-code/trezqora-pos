@@ -28,7 +28,7 @@ export default function App() {
 
   // Constant-false in a Tauri build, so this label is not in the production bundle.
   const banner = __TREZQORA_PREVIEW__ && isPreview() && (
-    <div data-testid="demo-label" className="bg-fuchsia-700 px-4 py-1 text-center text-xs font-bold text-white">
+    <div data-testid="demo-label" className="shrink-0 bg-fuchsia-700 px-4 py-1 text-center text-xs font-bold text-white">
       DEMO DATA - browser preview, every name and number is invented, nothing is saved. Run the desktop app for the real system.
     </div>
   );
@@ -37,10 +37,10 @@ export default function App() {
   if (status.boot !== "READY") return <>{banner}<Blocked status={status} /></>;
   if (!status.user) return <>{banner}<Login /></>;
   return (
-    <>
+    <div className="flex h-full flex-col">
       {banner}
       <Shell />
       {status.locked && <LockShield />}
-    </>
+    </div>
   );
 }

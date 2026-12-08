@@ -9,13 +9,14 @@ import {
   type CloseResult, type ShiftReport, type ShiftSummary, type Statement, type Voucher, type VoucherInput,
 } from "../lib/tf";
 import { useApp } from "../store/app";
-import { Tabs, btn, btnLight, input, mono, type ErrProps } from "./ui";
+import { useUnsaved } from "../lib/guard";
+import { Tabs, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
 
 const TABS = ["Blind closing", "Customer Credit recovery", "Expense", "Supplier payment", "Statements", "Shift reports"] as const;
 type Tab = (typeof TABS)[number];
 
 /** TF01 — Finance: 5-channel blind closing, Customer Credit recovery (CRV), expenses, supplier payments (SPV), statements. */
-export default function Tf01() {
+export default function Tf01({ initialTab, intent }: EntryProps = {}) {
   const user = useApp((s) => s.status?.user);
   const isOwner = user?.role === "OWNER";
   const can = (flag: string) => isOwner || !!user?.permissions?.[flag];
@@ -24,18 +25,18 @@ export default function Tf01() {
     "Supplier payment": isOwner, Statements: can("tf_khata_recovery"), "Shift reports": isOwner,
   };
   const tabs = TABS.filter((t) => allowed[t]);
-  const [tab, setTab] = useState<Tab>(tabs[0] ?? "Statements");
+  const [tab, setTab] = useState<Tab>(pickTab(tabs, initialTab, tabs[0] ?? "Statements"));
   const [err, setErr] = useState("");
   if (tabs.length === 0) return <p className="text-slate-600">TF01 needs a sale or Customer Credit permission. Ask the Owner.</p>;
   return (
     <div className="mx-auto max-w-5xl">
-      <Tabs title="TF01 · Finance" tabs={tabs} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
+      <Tabs title="Finance" tabs={tabs} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
       {tab === "Blind closing" && <Closing onError={setErr} />}
       {tab === "Customer Credit recovery" && <VoucherForm kind="CRV" onError={setErr} />}
       {tab === "Expense" && <VoucherForm kind="EXPENSE" onError={setErr} />}
       {tab === "Supplier payment" && isOwner && <VoucherForm kind="SPV" onError={setErr} />}
-      {tab === "Statements" && <Statements isOwner={isOwner} onError={setErr} />}
+      {tab === "Statements" && <Statements isOwner={isOwner} suppliers={intent === "supplier" && isOwner} onError={setErr} />}
       {tab === "Shift reports" && isOwner && <Reports onError={setErr} />}
     </div>
   );
@@ -53,14 +54,16 @@ function Closing({ onError }: ErrProps) {
   const money = (t: string) => (t.trim() === "" ? 0 : rupeesToPaisa(t));
   const vals = { credit: money(other.credit), expenses: money(other.expenses), card: money(other.card), bank: money(other.bank) };
   const ready = denoms !== null && Object.values(vals).every((v) => v !== null);
+  useUnsaved("shift closing count", !done && [...Object.values(counts), ...Object.values(other)].some((v) => v.trim() !== ""));
+  const loadShift = useApp((s) => s.loadShift);
   const submit = useCallback(() => {
     if (!ready || busy || !denoms) return;
     setBusy(true);
     tf.close({
       denominations: denoms, declaredCreditPaisa: vals.credit ?? 0, declaredExpensesPaisa: vals.expenses ?? 0,
       declaredCardPaisa: vals.card ?? 0, declaredBankOnlinePaisa: vals.bank ?? 0,
-    }).then((r) => { setDone(r); setShift(null); onError(""); }).catch((e) => onError(message(e))).finally(() => setBusy(false));
-  }, [ready, busy, denoms, vals.credit, vals.expenses, vals.card, vals.bank, onError]);
+    }).then((r) => { setDone(r); setShift(null); onError(""); void loadShift(); }).catch((e) => onError(message(e))).finally(() => setBusy(false));
+  }, [ready, busy, denoms, vals.credit, vals.expenses, vals.card, vals.bank, onError, loadShift]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); submit(); } };
     window.addEventListener("keydown", h);
@@ -80,11 +83,12 @@ function Closing({ onError }: ErrProps) {
   const field = (k: keyof typeof other, label: string) => (
     <label className="flex items-center justify-between gap-2">{label}
       <input className={`${input} w-32 text-right ${mono} ${vals[k] === null ? "border-red-500" : ""}`} value={other[k]} placeholder="0.00" onChange={(e) => setOther({ ...other, [k]: e.target.value })} />
+      {vals[k] === null && <b className="text-xs text-red-700">⚠ not a number</b>}
     </label>
   );
   return (
     <div className="grid gap-4 md:grid-cols-2">
-      <div className="rounded border bg-white p-3">
+      <div className="rounded border bg-panel p-3">
         <b>Cash in the drawer</b> <span className="text-xs text-slate-500">(count every note and coin)</span>
         <table className="mt-2 w-full text-sm">
           <tbody>
@@ -95,9 +99,10 @@ function Closing({ onError }: ErrProps) {
             ))}
           </tbody>
         </table>
+        {denoms === null && <p className="mt-1 text-xs font-bold text-red-700">⚠ Note counts must be whole numbers.</p>}
         <p className="mt-2 text-sm">Counted: PKR <b className={mono}>{denoms ? formatPaisa(countedPaisa(denoms)) : "—"}</b></p>
       </div>
-      <div className="space-y-2 rounded border bg-white p-3 text-sm">
+      <div className="space-y-2 rounded border bg-panel p-3 text-sm">
         <b>Other channels (your own totals)</b>
         {field("credit", "Credit sales (Customer Credit)")}
         {field("expenses", "Shift expenses")}
@@ -133,7 +138,7 @@ function PartyPicker({ kind, onPick, onError }: { kind: "CRV" | "SPV"; onPick: (
   return (
     <div>
       <input className={`${input} w-full`} value={text} placeholder="Customer name or phone" onChange={(e) => setText(e.target.value)} />
-      <ul className="mt-1 max-h-48 divide-y overflow-auto rounded border bg-white text-sm">
+      <ul className="mt-1 max-h-48 divide-y overflow-auto rounded border bg-panel text-sm">
         {custs.map((c) => (
           <li key={c.id} className="cursor-pointer p-2 hover:bg-slate-50" onClick={() => onPick(c.id, c.name, c.currentBalancePaisa)}>
             {c.name} · {c.phone} · owes <span className={mono}>{formatPaisa(c.currentBalancePaisa)}</span>
@@ -156,6 +161,7 @@ function VoucherForm({ kind, onError }: { kind: "CRV" | "SPV" | "EXPENSE" } & Er
   useEffect(() => { void load(); }, [load]);
   const paisa = rupeesToPaisa(amount);
   const ok = paisa !== null && paisa > 0 && (kind === "EXPENSE" ? category.trim() !== "" : party !== null);
+  useUnsaved("voucher", party !== null || [amount, notes, category].some((v) => v.trim() !== ""));
   const post = () => {
     if (!ok) return;
     const input: VoucherInput = { kind, partyId: party?.id ?? null, expenseCategory: kind === "EXPENSE" ? category : "", paymentChannel: channel, amountPaisa: paisa ?? 0, notes };
@@ -165,7 +171,7 @@ function VoucherForm({ kind, onError }: { kind: "CRV" | "SPV" | "EXPENSE" } & Er
   const type = kind === "CRV" ? "CRV_CUSTOMER_RECEIPT" : kind === "SPV" ? "SPV_SUPPLIER_PAYMENT" : "EXPENSE";
   return (
     <div className="space-y-3">
-      <div className="space-y-2 rounded border bg-white p-3 text-sm">
+      <div className="space-y-2 rounded border bg-panel p-3 text-sm">
         <b>{title}</b>
         {kind !== "EXPENSE" && (party ? (
           <p>{party.name} · balance <span className={mono}>{formatPaisa(party.balance)}</span> <button className={btnLight} onClick={() => setParty(null)}>Change</button></p>
@@ -182,7 +188,7 @@ function VoucherForm({ kind, onError }: { kind: "CRV" | "SPV" | "EXPENSE" } & Er
         <p className="text-xs text-slate-500">Cash vouchers and expenses belong to your open shift and are netted in its blind closing.</p>
         {last && <p className="rounded bg-green-50 px-2 py-1">Posted <b className={mono}>{last.voucherNumber}</b> PKR {formatPaisa(last.amountPaisa)}.</p>}
       </div>
-      <table className="w-full rounded border bg-white text-sm">
+      <table className="w-full rounded border bg-panel text-sm">
         <thead><tr className="text-left"><th>No.</th><th>Party / category</th><th>Channel</th><th className="text-right">Amount</th><th>At (UTC)</th></tr></thead>
         <tbody>
           {list.filter((v) => v.voucherType === type).map((v) => (
@@ -194,8 +200,8 @@ function VoucherForm({ kind, onError }: { kind: "CRV" | "SPV" | "EXPENSE" } & Er
   );
 }
 
-function Statements({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
-  const [kind, setKind] = useState<"CRV" | "SPV">("CRV");
+function Statements({ isOwner, suppliers, onError }: { isOwner: boolean; suppliers: boolean } & ErrProps) {
+  const [kind, setKind] = useState<"CRV" | "SPV">(suppliers ? "SPV" : "CRV");
   const [st, setSt] = useState<Statement | null>(null);
   const pick = (id: number) => tf.statement(kind === "CRV" ? "CUSTOMER" : "SUPPLIER", id).then(setSt).catch((e) => onError(message(e)));
   return (
@@ -206,7 +212,7 @@ function Statements({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
       </div>
       <PartyPicker key={kind} kind={kind} onPick={(id) => void pick(id)} onError={onError} />
       {st && (
-        <div className="rounded border bg-white p-3 text-sm">
+        <div className="rounded border bg-panel p-3 text-sm">
           <b>{st.partyName}</b> · {st.partyType === "CUSTOMER" ? "receivable" : "payable"} <b className={mono}>{formatPaisa(st.closingBalancePaisa)}</b>
           {st.closingBalancePaisa !== st.cachedBalancePaisa && <span className="ml-2 rounded bg-red-600 px-2 text-white">Balance cache differs from the ledger: run the chain check</span>}
           <table className="mt-2 w-full">
@@ -231,7 +237,7 @@ function Reports({ onError }: ErrProps) {
   useEffect(() => { tf.shifts().then(setList).catch((e) => onError(message(e))); }, [onError]);
   return (
     <div className="grid gap-4 md:grid-cols-2">
-      <table className="rounded border bg-white text-sm">
+      <table className="rounded border bg-panel text-sm">
         <thead><tr className="text-left"><th>Shift</th><th>Cashier</th><th>Opened (UTC)</th><th>Status</th></tr></thead>
         <tbody>
           {list.map((s) => (
@@ -242,7 +248,7 @@ function Reports({ onError }: ErrProps) {
         </tbody>
       </table>
       {rep && (
-        <div className="rounded border bg-white p-3 text-sm">
+        <div className="rounded border bg-panel p-3 text-sm">
           <b>Shift {rep.shiftId}</b> · {rep.cashierName} · float <span className={mono}>{formatPaisa(rep.openingFloatPaisa)}</span>
           <table className="mt-2 w-full">
             <thead><tr className="text-left"><th>Channel</th><th className="text-right">Declared</th><th className="text-right">Expected</th><th className="text-right">Variance</th><th /></tr></thead>

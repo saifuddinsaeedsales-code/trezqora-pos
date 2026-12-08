@@ -92,6 +92,13 @@ const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
     return { invoiceId: invSeq, invoiceNumber: n, grandTotalPaisa: q.grandTotalPaisa, roundingDiffPaisa: q.roundingDiffPaisa, qrPayload: `TZQ1|${n}|fake`, createdAt: nowText(), refillsRegistered: 0, refillSkipped: false };
   },
   pos_held_list: () => [],
+  pos_reprint: (a) => ({
+    invoiceNumber: String(a.invoiceNumber), widthChars: 48, qr: "TZQ1|fake",
+    lines: ([["DEMO PHARMACY", true, true], ["DEMO address line", false, true], ["*** REPRINT ***", true, true], ["-".repeat(48), false, false],
+      [`Invoice ${String(a.invoiceNumber)}`, true, false], ["Cashier: DEMO Owner", false, false], ["-".repeat(48), false, false], ["DEMO Fakeamol 500mg", false, false],
+      ["  2 x 2.50".padEnd(44) + "5.00", false, false], ["-".repeat(48), false, false], ["TOTAL PKR".padEnd(44) + "5.00", true, false], ["DEMO footer", false, true]] as const)
+      .map(([text, bold, center]) => ({ text, bold, center })),
+  }),
   pos_line_cancel: () => undefined,
   cust_search: () => [{ id: 1, customerCode: "CUST-0001", name: "DEMO Customer A", phone: "00000000001", cnic: "", creditLimitPaisa: 0, currentBalancePaisa: 0, isActive: true }],
   cret_lookup: () => { throw "DEMO DATA preview: no invoices are stored"; },

@@ -14,7 +14,7 @@ export default function Blocked({ status }: { status: StatusDto }) {
       ? "This computer does not match the installation. Use the recovery code and a license issued for this machine to move it."
       : status.error ?? "The system could not start.";
   return (
-    <div className="mx-auto mt-24 max-w-xl rounded border border-red-300 bg-white p-6">
+    <div className="mx-auto mt-24 max-w-xl rounded border border-red-300 bg-panel p-6">
       <h1 className="mb-2 text-xl font-bold">TREZQORA cannot start</h1>
       <p className="mb-4">{text}</p>
       {status.machineId && <p className="text-sm">Machine ID: <b>{status.machineId}</b></p>}
@@ -23,7 +23,7 @@ export default function Blocked({ status }: { status: StatusDto }) {
         <input className="w-full rounded border p-2" placeholder="Backup file path (.trezbackup)" value={path} onChange={(e) => setPath(e.target.value)} />
         <input className="w-full rounded border p-2" placeholder="Owner recovery code" value={code} onChange={(e) => setCode(e.target.value)} />
         <button
-          className="rounded bg-[#0b1f3a] px-3 py-1 text-white disabled:opacity-50"
+          className="rounded bg-accent px-3 py-1 font-bold text-onaccent disabled:opacity-50"
           disabled={!path || !code}
           onClick={() => { setErr(""); void tv.restoreFromBackup(path, code).then((x) => { setR(x); void refresh(); }).catch((e) => setErr(message(e))); }}
         >

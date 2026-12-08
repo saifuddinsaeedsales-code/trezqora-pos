@@ -3,23 +3,24 @@ import { message } from "../lib/api";
 import { formatPaisa, td } from "../lib/td";
 import { eaLabel, rupeesToPaisa, toEa, tp, type PendingShare, type Po, type PoInput, type Supplier, type SupplierInput } from "../lib/tp";
 import { useApp } from "../store/app";
-import { MedPicker, PinBox, Tabs, btn, btnLight, input, mono, type ErrProps } from "./ui";
+import { useUnsaved } from "../lib/guard";
+import { MedPicker, PinBox, Tabs, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
 
 const TABS = ["Purchase Orders", "Suppliers", "Share queue"] as const;
 type Tab = (typeof TABS)[number];
 
 /** TP01 — Purchasing: suppliers, PO lifecycle, Owner-PIN approval, velocity Auto-PO, PDF + WhatsApp share queue. */
-export default function Tp01() {
+export default function Tp01({ initialTab, intent }: EntryProps = {}) {
   const isOwner = useApp((s) => s.status?.user?.role === "OWNER");
   const canPo = useApp((s) => s.status?.user?.role === "OWNER" || !!s.status?.user?.permissions?.tp_create_po);
-  const [tab, setTab] = useState<Tab>("Purchase Orders");
+  const [tab, setTab] = useState<Tab>(pickTab(TABS, initialTab, "Purchase Orders"));
   const [err, setErr] = useState("");
   if (!canPo) return <p className="text-slate-600">TP01 needs the “Create PO” permission. Ask the Owner.</p>;
   return (
     <div className="mx-auto max-w-6xl">
-      <Tabs title="TP01 · Purchasing" tabs={TABS} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
+      <Tabs title="Purchasing" tabs={TABS} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
-      {tab === "Purchase Orders" && <Orders isOwner={isOwner} onError={setErr} />}
+      {tab === "Purchase Orders" && <Orders isOwner={isOwner} startNew={intent === "new"} onError={setErr} />}
       {tab === "Suppliers" && <Suppliers isOwner={isOwner} onError={setErr} />}
       {tab === "Share queue" && <ShareQueue onError={setErr} />}
     </div>
@@ -33,11 +34,11 @@ const statusTone: Record<string, string> = {
   COMPLETED_LOCKED: "bg-green-200", CANCELLED: "bg-red-200",
 };
 
-function Orders({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
+function Orders({ isOwner, startNew, onError }: { isOwner: boolean; startNew: boolean } & ErrProps) {
   const [filter, setFilter] = useState<(typeof STATUS_FILTERS)[number]>("OPEN");
   const [pos, setPos] = useState<Po[]>([]);
   const [sel, setSel] = useState<Po | null>(null);
-  const [editing, setEditing] = useState<Po | "new" | null>(null);
+  const [editing, setEditing] = useState<Po | "new" | null>(startNew ? "new" : null);
   const [note, setNote] = useState("");
 
   const load = useCallback(async () => {
@@ -69,7 +70,7 @@ function Orders({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
           <button className={btnLight} onClick={() => void auto()} title="Velocity rule: stock ≤ min or under 7 days of cover">Auto-PO</button>
         </div>
         {note && <p className="mt-2 rounded bg-violet-50 px-2 py-1 text-xs">{note}</p>}
-        <ul className="mt-2 max-h-[65vh] divide-y overflow-auto rounded border bg-white text-sm">
+        <ul className="mt-2 max-h-[65vh] divide-y overflow-auto rounded border bg-panel text-sm">
           {pos.length === 0 && <li className="p-3 text-slate-500">No purchase orders</li>}
           {pos.map((p) => (
             <li key={p.id} onClick={() => { setSel(p); setEditing(null); }} className={`cursor-pointer p-2 hover:bg-slate-50 ${sel?.id === p.id ? "bg-slate-100" : ""}`}>
@@ -104,6 +105,8 @@ function PoEditor({ po, onSaved, onCancel, onError }: { po: Po | null; onSaved: 
     })) ?? [],
   );
   useEffect(() => { tp.suppliers().then(setSuppliers).catch((e) => onError(message(e))); }, [onError]);
+  const [start] = useState(() => JSON.stringify([supplierId, lines]));
+  useUnsaved("purchase order", JSON.stringify([supplierId, lines]) !== start);
 
   function set(i: number, k: keyof DraftLine, v: string) { setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l))); }
   async function add(id: number) {
@@ -131,7 +134,7 @@ function PoEditor({ po, onSaved, onCancel, onError }: { po: Po | null; onSaved: 
   }
 
   return (
-    <div className="rounded border bg-white p-3 text-sm">
+    <div className="rounded border bg-panel p-3 text-sm">
       <div className="mb-2 flex items-center gap-2">
         <b>{po ? `Edit ${po.poNumber}` : "New purchase order"}</b>
         <select className={`${input} ml-auto`} value={supplierId} onChange={(e) => setSupplierId(Number(e.target.value))}>
@@ -145,7 +148,7 @@ function PoEditor({ po, onSaved, onCancel, onError }: { po: Po | null; onSaved: 
         <tbody>
           {lines.map((l, i) => (
             <tr key={l.medicineId} className={parsed[i].ordered === null || parsed[i].cost === null || parsed[i].foc === null ? "bg-red-50" : ""}>
-              <td>{l.label} <span className="text-xs text-slate-500">({l.eaPerBox}/box)</span></td>
+              <td>{l.label} <span className="text-xs text-slate-500">({l.eaPerBox}/box)</span>{(parsed[i].ordered === null || parsed[i].cost === null || parsed[i].foc === null) && <b className="ml-1 text-xs text-red-700">⚠ check numbers</b>}</td>
               <td><input className={`${input} w-16`} value={l.boxes} onChange={(e) => set(i, "boxes", e.target.value)} /></td>
               <td><input className={`${input} w-16`} value={l.loose} onChange={(e) => set(i, "loose", e.target.value)} /></td>
               <td><input className={`${input} w-16`} value={l.foc} onChange={(e) => set(i, "foc", e.target.value)} /></td>
@@ -170,6 +173,7 @@ function PoDetail({ po, isOwner, onChanged, onEdit, onError }: { po: Po; isOwner
   const draft = po.status === "DRAFT" || po.status === "AUTO_DRAFT";
   const received = po.items.some((l) => l.receivedEa > 0 || l.receivedFocEa > 0);
   const canCancel = !received && (draft || (isOwner && po.status === "APPROVED_SENT"));
+  useUnsaved("PO cancel reason", reason.trim() !== "");
   const canShare = ["APPROVED_SENT", "PARTIAL", "COMPLETED_LOCKED"].includes(po.status);
 
   async function act(f: () => Promise<Po>) {
@@ -181,7 +185,7 @@ function PoDetail({ po, isOwner, onChanged, onEdit, onError }: { po: Po; isOwner
   }
 
   return (
-    <div className="rounded border bg-white p-3 text-sm">
+    <div className="rounded border bg-panel p-3 text-sm">
       <div className="flex items-center gap-2">
         <b className={mono}>{po.poNumber}</b>
         <span className={`rounded px-2 text-xs ${statusTone[po.status] ?? ""}`}>{po.status}</span>
@@ -232,6 +236,8 @@ function Suppliers({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   const [list, setList] = useState<Supplier[]>([]);
   const [sel, setSel] = useState<Supplier | null>(null);
   const [form, setForm] = useState<SupplierInput>(emptySupplier());
+  const saved = sel ? { name: sel.name, whatsappPhone: sel.whatsappPhone, address: sel.address, isActive: sel.isActive } : emptySupplier();
+  useUnsaved("supplier", isOwner && JSON.stringify(form) !== JSON.stringify(saved));
   const load = useCallback(() => tp.suppliers(isOwner).then(setList).catch((e) => onError(message(e))), [isOwner, onError]);
   useEffect(() => { void load(); }, [load]);
 
@@ -244,13 +250,13 @@ function Suppliers({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   return (
     <div className="grid grid-cols-5 gap-4 text-sm">
       <div className="col-span-3">
-        <table className="w-full rounded border bg-white">
+        <table className="w-full rounded border bg-panel">
           <thead className="text-left text-xs text-slate-500"><tr><th className="p-2">Code</th><th>Name</th><th>WhatsApp</th>{isOwner && <th className="text-right">Payable (PKR)</th>}</tr></thead>
           <tbody>
             {list.map((s) => (
               <tr key={s.id} onClick={() => { if (!isOwner) return; setSel(s); setForm({ name: s.name, whatsappPhone: s.whatsappPhone, address: s.address, isActive: s.isActive }); }}
                 className={`border-t ${isOwner ? "cursor-pointer hover:bg-slate-50" : ""} ${s.isActive ? "" : "opacity-50"}`}>
-                <td className={`p-2 ${mono}`}>{s.supplierCode}</td><td>{s.name}</td><td className={mono}>{s.whatsappPhone}</td>
+                <td className={`p-2 ${mono}`}>{s.supplierCode}</td><td>{s.name}{!s.isActive && " (inactive)"}</td><td className={mono}>{s.whatsappPhone}</td>
                 {isOwner && <td className={`${mono} text-right`}>{formatPaisa(s.currentBalancePaisa)}</td>}
               </tr>
             ))}
@@ -258,7 +264,7 @@ function Suppliers({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
         </table>
       </div>
       {isOwner && (
-        <div className="col-span-2 space-y-2 rounded border bg-white p-3">
+        <div className="col-span-2 space-y-2 rounded border bg-panel p-3">
           <b>{sel ? `Edit ${sel.supplierCode}` : "New supplier"}</b>
           <input className={`${input} w-full`} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Name" />
           <input className={`${input} w-full`} value={form.whatsappPhone} onChange={(e) => setForm({ ...form, whatsappPhone: e.target.value })} placeholder="WhatsApp e.g. 0300 1234567" />
@@ -285,7 +291,7 @@ function ShareQueue({ onError }: ErrProps) {
   return (
     <div className="text-sm">
       <p className="mb-2 text-slate-600">Approved POs waiting to be sent on WhatsApp. Failed attempts are retried here.</p>
-      <ul className="divide-y rounded border bg-white">
+      <ul className="divide-y rounded border bg-panel">
         {jobs.length === 0 && <li className="p-3 text-slate-500">Nothing waiting</li>}
         {jobs.map((j) => (
           <li key={j.jobId} className="flex items-center gap-3 p-2">

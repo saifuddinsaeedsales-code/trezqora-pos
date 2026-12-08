@@ -4,32 +4,38 @@ import {
   DOSAGE_FORMS, LIQUID_FORMS, STORAGE_TEMPS, bpToPercent, emptyMedicine, formatPaisa, medicineProblems, percentToBp, saveTextFile, td,
   type DiscountRule, type Kit, type Medicine, type MedicineHit, type MedicineInput, type Preview, type SaltPair,
 } from "../lib/td";
+import { useEscLayer, useUnsaved } from "../lib/guard";
 import { useApp } from "../store/app";
+import { guarded } from "../store/nav";
+import { ALL_TCODES } from "../lib/tcodes";
+import { pickTab, type EntryProps } from "./ui";
 
 const TABS = ["Medicines", "Discounts", "Kits", "Salts", "Import"] as const;
 type Tab = (typeof TABS)[number];
 const OWNER_TABS: Tab[] = ["Discounts", "Import"];
 
 const input = "rounded border px-2 py-1";
-const btn = "rounded bg-[#0b1f3a] px-3 py-1 text-white disabled:opacity-40";
+const btn = "rounded bg-accent px-3 py-1 font-bold text-onaccent disabled:opacity-40";
 const mono = "font-mono tabular-nums";
 
 /** TD01 — Drug Master, Kits & Standard Bulk Importer. Every rule is re-checked in Rust; the UI only hints. */
-export default function Td01() {
+export default function Td01({ initialTab, intent }: EntryProps = {}) {
+  const screen = useApp((s) => s.screen);
+  const entry = ALL_TCODES.find((t) => t.code === screen);
   const isOwner = useApp((s) => s.status?.user?.role === "OWNER");
-  const [tab, setTab] = useState<Tab>("Medicines");
+  const [tab, setTab] = useState<Tab>(pickTab(TABS.filter((t) => isOwner || !OWNER_TABS.includes(t)), initialTab, "Medicines"));
   const [err, setErr] = useState("");
   const tabs = TABS.filter((t) => isOwner || !OWNER_TABS.includes(t));
   return (
     <div className="mx-auto max-w-6xl">
       <div className="mb-3 flex gap-2">
-        <b className="mr-3 self-center">TD01 · Drug Master</b>
+        <h1 className="mr-3 self-center font-bold">{entry && <span className="mr-2 font-mono text-accent">{entry.code}</span>}{entry && entry.tab === tab ? entry.label : "Drug Master"}</h1>
         {tabs.map((t) => (
-          <button key={t} onClick={() => { setTab(t); setErr(""); }} className={`rounded px-3 py-1 text-sm ${tab === t ? "bg-[#0b1f3a] text-white" : "border bg-white"}`}>{t}</button>
+          <button key={t} onClick={() => { if (t !== tab) guarded(() => { setTab(t); setErr(""); }); }} className={`rounded px-3 py-1 text-sm ${tab === t ? "bg-accent font-bold text-onaccent" : "border bg-panel"}`}>{t}</button>
         ))}
       </div>
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
-      {tab === "Medicines" && <Medicines isOwner={isOwner} onError={setErr} />}
+      {tab === "Medicines" && <Medicines isOwner={isOwner} startNew={intent === "new"} onError={setErr} />}
       {tab === "Discounts" && isOwner && <Discounts onError={setErr} />}
       {tab === "Kits" && <Kits isOwner={isOwner} onError={setErr} />}
       {tab === "Salts" && <Salts isOwner={isOwner} onError={setErr} />}
@@ -55,12 +61,12 @@ function useSearch(includeInactive: boolean, onError: (m: string) => void) {
   return { q, setQ, hits, reload: () => setTick((t) => t + 1) };
 }
 
-function Medicines({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
+function Medicines({ isOwner, startNew, onError }: { isOwner: boolean; startNew: boolean } & ErrProps) {
   const { q, setQ, hits, reload } = useSearch(isOwner, onError);
   const [sel, setSel] = useState<Medicine | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(startNew && isOwner);
   const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => ref.current?.focus(), []);
+  useEffect(() => { if (!startNew) ref.current?.focus(); }, [startNew]);
 
   async function open(id: number) {
     try { setSel(await td.get(id)); setCreating(false); onError(""); } catch (e) { onError(message(e)); }
@@ -72,11 +78,11 @@ function Medicines({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
           <input ref={ref} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, formula, company, code or barcode" className={`${input} flex-1`} />
           {isOwner && <button className={btn} onClick={() => { setSel(null); setCreating(true); }}>New</button>}
         </div>
-        <ul className="mt-2 max-h-[65vh] divide-y overflow-auto rounded border bg-white text-sm">
+        <ul className="mt-2 max-h-[65vh] divide-y overflow-auto rounded border bg-panel text-sm">
           {hits.length === 0 && <li className="p-3 text-slate-500">{q ? "No matches" : "Type to search (prefix match on every word)"}</li>}
           {hits.map((h) => (
             <li key={h.id} onClick={() => void open(h.id)} className={`cursor-pointer p-2 hover:bg-slate-50 ${sel?.id === h.id ? "bg-slate-100" : ""} ${h.isActive ? "" : "opacity-50"}`}>
-              <div className="flex justify-between"><b>{h.brandName} {h.strength}</b><span className={mono}>{h.productCode}</span></div>
+              <div className="flex justify-between"><b>{h.brandName} {h.strength}{!h.isActive && " (INACTIVE)"}</b><span className={mono}>{h.productCode}</span></div>
               <div className="text-xs text-slate-600">{h.genericFormula} · {h.dosageForm} · {h.packLabel} · {h.manufacturer} {h.isControlledDrug ? "· CONTROLLED" : ""} {h.rackLocation && `· ${h.rackLocation}`}</div>
             </li>
           ))}
@@ -99,6 +105,8 @@ function MedicineForm({ initial, onSaved, onError }: { initial?: Medicine; onSav
   const int = (s: string) => (/^\d+$/.test(s) ? Number.parseInt(s, 10) : Number.NaN);
   const taxBp = percentToBp(tax);
   const problems = [...medicineProblems(m), ...(taxBp === null ? ["Tax % must be 0 to 100"] : [])];
+  const [start] = useState(() => JSON.stringify([m, tax]));
+  useUnsaved("medicine form", JSON.stringify([m, tax]) !== start || barcode.trim() !== "");
 
   async function save() {
     if (problems.length || taxBp === null) return;
@@ -115,13 +123,13 @@ function MedicineForm({ initial, onSaved, onError }: { initial?: Medicine; onSav
     }
   }
   const text = (k: keyof MedicineInput, label: string) => (
-    <label className="flex flex-col text-xs">{label}<input className={input} value={String(m[k] ?? "")} onChange={(e) => set(k, e.target.value as never)} /></label>
+    <label className="flex flex-col text-xs">{label}<input autoFocus={!initial && k === "brandName"} className={input} value={String(m[k] ?? "")} onChange={(e) => set(k, e.target.value as never)} /></label>
   );
   const num = (k: "stripsPerBox" | "eaPerStrip" | "mlPerBottle" | "minStockEa", label: string) => (
     <label className="flex flex-col text-xs">{label}<input className={`${input} ${mono}`} inputMode="numeric" value={Number.isNaN(m[k]) ? "" : String(m[k])} onChange={(e) => set(k, int(e.target.value))} /></label>
   );
   return (
-    <form className="space-y-3 rounded border bg-white p-4" onSubmit={(e) => { e.preventDefault(); void save(); }}
+    <form className="space-y-3 rounded border bg-panel p-4" onSubmit={(e) => { e.preventDefault(); void save(); }}
       onKeyDown={(e) => { if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); void save(); } }}>
       <b>{initial ? `Edit ${initial.productCode}` : "New medicine (code is assigned on save)"}</b>
       <div className="grid grid-cols-3 gap-2">
@@ -157,9 +165,10 @@ function MedicineDetail({ med, isOwner, onChanged, onError }: { med: Medicine; i
   const [bc, setBc] = useState("");
   const [label, setLabel] = useState("UNIT");
   const act = (f: () => Promise<Medicine>) => f().then((m) => { onError(""); onChanged(m); }).catch((e) => onError(message(e)));
+  useUnsaved("new barcode", bc.trim() !== "");
   if (editing) return <MedicineForm initial={med} onSaved={(m) => { setEditing(false); onChanged(m); }} onError={onError} />;
   return (
-    <div className="space-y-3 rounded border bg-white p-4 text-sm">
+    <div className="space-y-3 rounded border bg-panel p-4 text-sm">
       <div className="flex items-center justify-between">
         <b>{med.brandName} {med.strength} <span className={`${mono} text-slate-500`}>{med.productCode}</span></b>
         {isOwner && (
@@ -209,6 +218,8 @@ function Discounts({ onError }: ErrProps) {
   const load = () => td.listDiscounts().then(setRules).catch((e) => onError(message(e)));
   useEffect(() => { void load(); }, []);
   const bp = percentToBp(pct);
+  useUnsaved("discount rule", pct.trim() !== "");
+  useEscLayer(scope === "ITEM" && !medId && hits.length > 0, "dropdown", () => setQ(""));
   async function save(active = true, r?: DiscountRule) {
     const body = r ? { ...r, isActive: active } : { scopeType: scope, medicineId: scope === "ITEM" ? medId : null, targetValue: scope === "ITEM" ? "" : target, discountBp: bp ?? -1, isActive: true };
     try { await td.saveDiscount(pin, body); setPin(""); onError(""); await load(); } catch (e) { onError(message(e)); }
@@ -216,7 +227,7 @@ function Discounts({ onError }: ErrProps) {
   return (
     <div className="space-y-3 text-sm">
       <p className="text-slate-600">Precedence: ITEM &gt; BRAND (company) &gt; CATEGORY (dosage form). Most specific wins; discounts never stack. Every change needs the Owner PIN and is audit-logged.</p>
-      <div className="flex flex-wrap items-end gap-2 rounded border bg-white p-3">
+      <div className="flex flex-wrap items-end gap-2 rounded border bg-panel p-3">
         <select className={input} value={scope} onChange={(e) => setScope(e.target.value)}><option>ITEM</option><option>BRAND</option><option>CATEGORY</option></select>
         {scope === "CATEGORY" && <select className={input} value={target} onChange={(e) => setTarget(e.target.value)}>{DOSAGE_FORMS.map((f) => <option key={f}>{f}</option>)}</select>}
         {scope === "BRAND" && <input className={input} value={target} onChange={(e) => setTarget(e.target.value)} placeholder="Company name" />}
@@ -224,7 +235,7 @@ function Discounts({ onError }: ErrProps) {
           <div className="relative">
             <input className={input} value={q} onChange={(e) => { setQ(e.target.value); setMedId(null); }} placeholder="Find medicine" />
             {!medId && hits.length > 0 && (
-              <ul className="absolute z-10 w-72 rounded border bg-white shadow">{hits.slice(0, 8).map((h) => <li key={h.id} className="cursor-pointer p-1 hover:bg-slate-100" onClick={() => { setMedId(h.id); setQ(`${h.brandName} ${h.strength}`); }}>{h.brandName} {h.strength} <span className={mono}>{h.productCode}</span></li>)}</ul>
+              <ul className="absolute z-10 w-72 rounded border bg-panel shadow">{hits.slice(0, 8).map((h) => <li key={h.id} className="cursor-pointer p-1 hover:bg-slate-100" onClick={() => { setMedId(h.id); setQ(`${h.brandName} ${h.strength}`); }}>{h.brandName} {h.strength} <span className={mono}>{h.productCode}</span></li>)}</ul>
             )}
           </div>
         )}
@@ -232,7 +243,7 @@ function Discounts({ onError }: ErrProps) {
         <PinBox pin={pin} setPin={setPin} />
         <button className={btn} disabled={bp === null || !pin || (scope === "ITEM" && !medId)} onClick={() => void save()}>Save rule</button>
       </div>
-      <table className="w-full rounded border bg-white">
+      <table className="w-full rounded border bg-panel">
         <thead><tr className="text-left"><th className="p-2">Scope</th><th>Target</th><th>Discount</th><th>Status</th><th /></tr></thead>
         <tbody>
           {rules.map((r) => (
@@ -255,6 +266,8 @@ function Kits({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   const [editId, setEditId] = useState<number | null>(null);
   const { q, setQ, hits } = useSearch(false, onError);
   const load = () => td.listKits().then(setKits).catch((e) => onError(message(e)));
+  useUnsaved("kit", name.trim() !== "" || items.length > 0);
+  useEscLayer(q !== "" && hits.length > 0, "dropdown", () => setQ(""));
   useEffect(() => { void load(); }, []);
   async function save() {
     try {
@@ -264,7 +277,7 @@ function Kits({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   }
   return (
     <div className="grid grid-cols-2 gap-4 text-sm">
-      <ul className="divide-y rounded border bg-white">
+      <ul className="divide-y rounded border bg-panel">
         {kits.length === 0 && <li className="p-3 text-slate-500">No kits yet.</li>}
         {kits.map((k) => (
           <li key={k.id} className="p-2">
@@ -274,7 +287,7 @@ function Kits({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
         ))}
       </ul>
       {isOwner && (
-        <div className="space-y-2 rounded border bg-white p-3">
+        <div className="space-y-2 rounded border bg-panel p-3">
           <b>{editId ? "Edit kit" : "New kit"}</b>
           <input className={`${input} w-full`} value={name} onChange={(e) => setName(e.target.value)} placeholder="Kit name" />
           <input className={`${input} w-full`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Add medicine…" />
@@ -301,13 +314,14 @@ function Salts({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   const [pairs, setPairs] = useState<SaltPair[]>([]);
   const [p, setP] = useState<SaltPair>({ id: 0, saltA: "", saltB: "", severity: "MODERATE", warningNote: "" });
   const load = () => td.listSalts().then(setPairs).catch((e) => onError(message(e)));
+  useUnsaved("salt pair", [p.saltA, p.saltB, p.warningNote].some((v) => v.trim() !== ""));
   useEffect(() => { void load(); }, []);
   const run = (f: () => Promise<unknown>) => f().then(() => { onError(""); return load(); }).catch((e) => onError(message(e)));
   return (
     <div className="space-y-3 text-sm">
       <p className="text-slate-600">Advisories show in amber at the counter and never block a sale. Clinical source and review of this list is an Owner item.</p>
       {isOwner && (
-        <div className="flex flex-wrap gap-2 rounded border bg-white p-3">
+        <div className="flex flex-wrap gap-2 rounded border bg-panel p-3">
           <input className={input} value={p.saltA} onChange={(e) => setP({ ...p, saltA: e.target.value })} placeholder="Salt A" />
           <input className={input} value={p.saltB} onChange={(e) => setP({ ...p, saltB: e.target.value })} placeholder="Salt B" />
           <select className={input} value={p.severity} onChange={(e) => setP({ ...p, severity: e.target.value })}><option>MODERATE</option><option>SEVERE</option></select>
@@ -315,7 +329,7 @@ function Salts({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
           <button className={btn} onClick={() => void run(() => td.saveSalt(p)).then(() => setP({ ...p, saltA: "", saltB: "", warningNote: "" }))}>Save pair</button>
         </div>
       )}
-      <ul className="divide-y rounded border bg-white">
+      <ul className="divide-y rounded border bg-panel">
         {pairs.length === 0 && <li className="p-3 text-slate-500">No pairs yet.</li>}
         {pairs.map((x) => (
           <li key={x.id} className="flex items-center gap-3 p-2">
@@ -334,6 +348,7 @@ function Importer({ onError }: ErrProps) {
   const [pin, setPin] = useState("");
   const [done, setDone] = useState("");
   const [busy, setBusy] = useState(false);
+  useUnsaved("import file", file !== null);
 
   async function pick(f: File | undefined) {
     setPv(null); setDone("");
@@ -357,7 +372,7 @@ function Importer({ onError }: ErrProps) {
   }
   return (
     <div className="space-y-3 text-sm">
-      <div className="flex items-center gap-3 rounded border bg-white p-3">
+      <div className="flex items-center gap-3 rounded border bg-panel p-3">
         <button className="rounded border px-3 py-1" onClick={() => void td.template().then((t) => saveTextFile("trezqora_import_template.csv", t)).catch((e) => onError(message(e)))}>Download template</button>
         <input type="file" accept=".csv,.xlsx,.xlsm,.xls,.ods" onChange={(e) => void pick(e.target.files?.[0])} />
         {busy && <span>Working…</span>}
@@ -365,7 +380,7 @@ function Importer({ onError }: ErrProps) {
       <p className="text-slate-600">Costs and MRP are PKR per EA. Expiry accepts YYYY-MM-DD or MM/YY (stored as the month's last day). The whole file imports or nothing does.</p>
       {done && <p className="rounded bg-green-100 px-3 py-2 text-green-800">{done}</p>}
       {pv && (
-        <div className="space-y-2 rounded border bg-white p-3">
+        <div className="space-y-2 rounded border bg-panel p-3">
           <p className={mono}>
             Rows {pv.totalRows} · <span className="text-green-700">green {pv.validRows}</span> · <span className="text-red-700">red {pv.invalidRows}</span> · opening batches {pv.openingRows} ({pv.openingQtyEa} EA, PKR {formatPaisa(pv.openingCostPaisa)})
           </p>
@@ -376,7 +391,7 @@ function Importer({ onError }: ErrProps) {
               <tbody>
                 {pv.rows.map((r) => (
                   <tr key={r.rowNo} className={r.ok ? "bg-green-50" : "bg-red-50"}>
-                    <td className={`p-1 ${mono}`}>{r.rowNo}</td><td>{r.brandName}</td><td>{r.genericFormula}</td><td>{r.hasOpening ? "yes" : ""}</td><td className="text-red-800">{r.errors.join("; ")}</td>
+                    <td className={`p-1 ${mono}`}>{r.ok ? "✓" : "✗"} {r.rowNo}</td><td>{r.brandName}</td><td>{r.genericFormula}</td><td>{r.hasOpening ? "yes" : ""}</td><td className="text-red-800">{r.errors.join("; ")}</td>
                   </tr>
                 ))}
               </tbody>

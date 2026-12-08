@@ -6,13 +6,14 @@ import {
   type Claim, type GrnResult, type GrnView, type Po, type RecalledBatch, type StockBatch, type Supplier,
 } from "../lib/tp";
 import { useApp } from "../store/app";
-import { MedPicker, PinBox, Tabs, btn, btnLight, input, mono, type ErrProps } from "./ui";
+import { useUnsaved } from "../lib/guard";
+import { MedPicker, PinBox, Tabs, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
 
 const TABS = ["Receive (GRN)", "Urgent receive", "Return to supplier", "Claims", "Write-off", "Recall"] as const;
 type Tab = (typeof TABS)[number];
 
 /** TM01 — Stock-in & stock-out: GRN against PO, urgent GRN, RET-GP returns, claim settlement, write-off, DRAP recall. */
-export default function Tm01() {
+export default function Tm01({ initialTab }: EntryProps = {}) {
   const user = useApp((s) => s.status?.user);
   const isOwner = user?.role === "OWNER";
   const can = (flag: string) => isOwner || !!user?.permissions?.[flag];
@@ -21,12 +22,12 @@ export default function Tm01() {
     Claims: isOwner, "Write-off": isOwner, Recall: can("ti_view_stock"),
   };
   const tabs = TABS.filter((t) => allowed[t]);
-  const [tab, setTab] = useState<Tab>(tabs[0] ?? "Recall");
+  const [tab, setTab] = useState<Tab>(pickTab(tabs, initialTab, tabs[0] ?? "Recall"));
   const [err, setErr] = useState("");
   if (tabs.length === 0) return <p className="text-slate-600">TM01 needs a receiving, return or stock permission. Ask the Owner.</p>;
   return (
     <div className="mx-auto max-w-6xl">
-      <Tabs title="TM01 · Stock in / out" tabs={tabs} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
+      <Tabs title="Stock in / out" tabs={tabs} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
       {tab === "Receive (GRN)" && <Receive onError={setErr} />}
       {tab === "Urgent receive" && <Urgent onError={setErr} />}
@@ -104,6 +105,7 @@ function Receive({ onError }: ErrProps) {
     return mine.reduce((a, x) => a + x.p.paid, 0) > o.paid || mine.reduce((a, x) => a + x.p.foc, 0) > o.foc;
   }) ?? [];
   const ok = !!po && filled.length > 0 && parsed.every((p) => p.problems.length === 0) && over.length === 0;
+  useUnsaved("GRN", !!po && (invoice.trim() !== "" || rows.some((r) => [r.batch, r.expiry, r.serial, r.boxes, r.loose, r.foc, r.cost, r.mrp].some((v) => v !== ""))));
 
   async function post() {
     if (!po) return;
@@ -121,7 +123,7 @@ function Receive({ onError }: ErrProps) {
 
   return (
     <div className="grid grid-cols-6 gap-4 text-sm">
-      <ul className="col-span-1 max-h-[70vh] divide-y overflow-auto rounded border bg-white">
+      <ul className="col-span-1 max-h-[70vh] divide-y overflow-auto rounded border bg-panel">
         {pos.length === 0 && <li className="p-2 text-slate-500">No approved POs to receive</li>}
         {pos.map((p) => (
           <li key={p.id} onClick={() => pick(p)} className={`cursor-pointer p-2 hover:bg-slate-50 ${po?.id === p.id ? "bg-slate-100" : ""}`}>
@@ -132,7 +134,7 @@ function Receive({ onError }: ErrProps) {
       <div className="col-span-5">
         {done && <ResultNote r={done} />}
         {po && (
-          <div className="rounded border bg-white p-3">
+          <div className="rounded border bg-panel p-3">
             <div className="mb-2 flex items-center gap-2">
               <b>Receive {po.poNumber}</b> <span className="text-slate-600">{po.supplierName}</span>
               <input className={`${input} ml-auto w-48`} value={invoice} onChange={(e) => setInvoice(e.target.value)} placeholder="Supplier invoice no." />
@@ -150,6 +152,7 @@ function Receive({ onError }: ErrProps) {
                       <td>
                         {isColdChain(l.storageTemp) && "❄ "}{l.brandName} {l.strength}
                         <div className="text-xs text-slate-500">open {eaLabel(o.paid, l.eaPerBox)}{o.foc ? ` + FOC ${o.foc}` : ""}</div>
+                        {bad && <div className="text-xs font-bold text-red-700">⚠ check {parseRow(r, l.eaPerBox).problems.join(", ")}</div>}
                       </td>
                       <RowCells r={r} set={set(r.key)} />
                       <td><button className="text-xs underline" title="Second batch for this item" onClick={() => setRows((rs) => { const i = rs.findIndex((x) => x.key === r.key); return [...rs.slice(0, i + 1), blankRow(r.ref), ...rs.slice(i + 1)]; })}>+batch</button></td>
@@ -183,6 +186,7 @@ function Urgent({ onError }: ErrProps) {
   }
   const parsed = rows.map((r) => parseRow(r, r.eaPerBox));
   const ok = supplierId > 0 && rows.length > 0 && parsed.every((p) => p.problems.length === 0);
+  useUnsaved("urgent GRN", rows.length > 0 || invoice.trim() !== "");
   async function post() {
     try {
       const r = await tm.postUrgent({
@@ -196,7 +200,7 @@ function Urgent({ onError }: ErrProps) {
     } catch (e) { onError(message(e)); }
   }
   return (
-    <div className="rounded border bg-white p-3 text-sm">
+    <div className="rounded border bg-panel p-3 text-sm">
       <p className="mb-2 text-slate-600">For stock that arrives without a PO. An URGENT PO is created and approved in your name, then received. The Owner sees it in the audit log.</p>
       <div className="mb-2 flex gap-2">
         <select className={input} value={supplierId} onChange={(e) => setSupplierId(Number(e.target.value))}>
@@ -211,7 +215,7 @@ function Urgent({ onError }: ErrProps) {
         <tbody>
           {rows.map((r, i) => (
             <tr key={r.key} className={`border-t ${parsed[i].problems.length ? "bg-red-50" : ""}`}>
-              <td>{r.label} <span className="text-xs text-slate-500">({r.eaPerBox}/box)</span></td>
+              <td>{r.label} <span className="text-xs text-slate-500">({r.eaPerBox}/box)</span>{parsed[i].problems.length > 0 && <div className="text-xs font-bold text-red-700">⚠ check {parsed[i].problems.join(", ")}</div>}</td>
               <RowCells r={r} set={(k, v) => setRows((rs) => rs.map((x) => (x.key === r.key ? { ...x, [k]: v } : x)))} />
               <td><button className="text-xs underline" onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}>remove</button></td>
             </tr>
@@ -234,6 +238,7 @@ function ReturnOut({ onError }: ErrProps) {
   }
   const lines = grn?.batches.map((b) => ({ b, n: qty[b.batchId]?.trim() ? Number(qty[b.batchId]) : 0 })).filter((x) => x.n !== 0) ?? [];
   const ok = lines.length > 0 && lines.every((x) => Number.isInteger(x.n) && x.n > 0 && x.n <= x.b.remainingEa);
+  useUnsaved("supplier return", Object.values(qty).some((v) => v.trim() !== ""));
   async function post() {
     if (!grn) return;
     try {
@@ -243,7 +248,7 @@ function ReturnOut({ onError }: ErrProps) {
     } catch (e) { onError(message(e)); }
   }
   return (
-    <div className="rounded border bg-white p-3 text-sm">
+    <div className="rounded border bg-panel p-3 text-sm">
       <div className="flex gap-2">
         <input className={`${input} w-56`} value={number} onChange={(e) => setNumber(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void find()} placeholder="GRN number e.g. GRN-000012" />
         <button className={btnLight} onClick={() => void find()}>Find</button>
@@ -260,7 +265,7 @@ function ReturnOut({ onError }: ErrProps) {
                 const bad = v.trim() !== "" && (!Number.isInteger(n) || n < 0 || n > b.remainingEa);
                 return (
                   <tr key={b.batchId} className={`border-t ${bad ? "bg-red-50" : ""}`}>
-                    <td>{b.brandName}</td><td className={mono}>{b.batchNumber}</td><td>{b.expiryDate}</td><td>{b.isFoc ? "FOC" : "Paid"}{b.batchStatus !== "ACTIVE" && ` · ${b.batchStatus}`}</td>
+                    <td>{b.brandName}{bad && <b className="ml-1 text-xs text-red-700">⚠ check quantity</b>}</td><td className={mono}>{b.batchNumber}</td><td>{b.expiryDate}</td><td>{b.isFoc ? "FOC" : "Paid"}{b.batchStatus !== "ACTIVE" && ` · ${b.batchStatus}`}</td>
                     <td>{b.remainingEa}</td>
                     <td><input className={`${input} w-20`} disabled={b.remainingEa === 0} value={v} onChange={(e) => setQty({ ...qty, [b.batchId]: e.target.value })} /></td>
                   </tr>
@@ -287,6 +292,7 @@ function Claims({ onError }: ErrProps) {
   const load = useCallback(() => tm.claims(pendingOnly).then(setClaims).catch((e) => onError(message(e))), [pendingOnly, onError]);
   useEffect(() => { void load(); }, [load]);
   const paisa = rupeesToPaisa(amount);
+  useUnsaved("claim settlement", !!sel && (notes.trim() !== "" || grnNo.trim() !== ""));
   async function settle() {
     if (!sel) return;
     try {
@@ -300,7 +306,7 @@ function Claims({ onError }: ErrProps) {
     <div className="grid grid-cols-5 gap-4 text-sm">
       <div className="col-span-3">
         <label className="mb-2 flex items-center gap-2"><input type="checkbox" checked={pendingOnly} onChange={(e) => setPendingOnly(e.target.checked)} /> Pending only</label>
-        <table className="w-full rounded border bg-white">
+        <table className="w-full rounded border bg-panel">
           <thead className="text-left text-xs text-slate-500"><tr><th className="p-2">Gate pass</th><th>Supplier</th><th className="text-right">Paid cost</th><th>Status</th><th className="text-right">Credit</th></tr></thead>
           <tbody>
             {claims.map((c) => (
@@ -313,7 +319,7 @@ function Claims({ onError }: ErrProps) {
         </table>
       </div>
       {sel && sel.claimStatus === "PENDING" && (
-        <div className="col-span-2 space-y-2 rounded border bg-white p-3">
+        <div className="col-span-2 space-y-2 rounded border bg-panel p-3">
           <b>Settle {sel.gatePassNumber}</b>
           <select className={`${input} w-full`} value={type} onChange={(e) => setType(e.target.value as typeof type)}>
             <option value="CREDIT_NOTE">Credit note (reduces what we owe)</option>
@@ -342,6 +348,7 @@ function WriteOff({ onError }: ErrProps) {
     try { setMed({ id, label }); setBatches(await tm.batches(id)); setBatchId(0); onError(""); } catch (e) { onError(message(e)); }
   }
   const b = batches.find((x) => x.batchId === batchId);
+  useUnsaved("write-off", qty.trim() !== "" || reason.trim() !== "");
   const n = Number(qty);
   const ok = !!b && Number.isInteger(n) && n > 0 && n <= b.remainingEa && reason.trim() !== "" && pin !== "";
   async function post() {
@@ -353,7 +360,7 @@ function WriteOff({ onError }: ErrProps) {
     } catch (e) { setPin(""); onError(message(e)); }
   }
   return (
-    <div className="space-y-2 rounded border bg-white p-3 text-sm">
+    <div className="space-y-2 rounded border bg-panel p-3 text-sm">
       <MedPicker onPick={(h) => void pick(h.id, `${h.brandName} ${h.strength}`)} onError={onError} placeholder="Medicine to write off" />
       {med && (
         <>
@@ -383,6 +390,7 @@ function Recall({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   const [ref, setRef] = useState("");
   const [batch, setBatch] = useState("");
   const [reason, setReason] = useState("");
+  useUnsaved("recall", med !== null || [ref, batch, reason].some((v) => v.trim() !== ""));
   const load = useCallback(() => tm.radar().then(setRadar).catch((e) => onError(message(e))), [onError]);
   useEffect(() => { void load(); }, [load]);
   async function record() {
@@ -395,7 +403,7 @@ function Recall({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   return (
     <div className="space-y-3 text-sm">
       {isOwner && (
-        <div className="space-y-2 rounded border bg-white p-3">
+        <div className="space-y-2 rounded border bg-panel p-3">
           <b>Record a DRAP recall</b>
           <MedPicker onPick={(h) => setMed({ id: h.id, label: `${h.brandName} ${h.strength}` })} onError={onError} placeholder="Recalled medicine" />
           {med && <p>Medicine: <b>{med.label}</b></p>}
@@ -408,7 +416,7 @@ function Recall({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
           <p className="text-xs text-slate-500">Matching batches in stock are blocked from sale now. Future GRNs of that batch arrive blocked too.</p>
         </div>
       )}
-      <div className="rounded border bg-white p-3">
+      <div className="rounded border bg-panel p-3">
         <b>Recall radar</b> <span className="text-xs text-slate-500">(recalled batches still holding stock: return or write off)</span>
         <table className="mt-2 w-full">
           <thead className="text-left text-xs text-slate-500"><tr><th>Item</th><th>Batch</th><th>Expiry</th><th>Type</th><th>Remaining</th><th>Recall ref</th></tr></thead>

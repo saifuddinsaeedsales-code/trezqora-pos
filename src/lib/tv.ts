@@ -10,7 +10,7 @@ export const PERMISSION_KEYS = [
   ["tp_create_po", "Create purchase orders"],
   ["ti_view_stock", "View stock (TI01)"],
   ["tf_khata_recovery", "Customer Credit recovery (CRV)"],
-  ["tx_view_sales", "View sales on TX01"],
+  ["tx_view_sales", "View sales on front page"],
 ] as const;
 
 export interface UserRow {
