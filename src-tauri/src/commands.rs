@@ -993,3 +993,29 @@ pub async fn ti_count_refresh(state: State<'_, AppState>, id: i64) -> Cmd<CycleC
     let (ctx, u) = td_ctx(&g)?;
     inventory::refresh_count(ctx, &u, id, &now_of(&g)).map_err(err)
 }
+
+// ------------------------------------------------------------------ Capsule Round: read-only reports (TS04, TF04, Dashboard)
+
+#[tauri::command]
+pub async fn rpt_invoices(
+    state: State<'_, AppState>,
+    filter: trezqora_core::reports::InvoiceFilter,
+) -> Cmd<Vec<trezqora_core::reports::InvoiceRow>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::reports::invoice_list(ctx, &u, &filter, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn rpt_sales(state: State<'_, AppState>, from: String, to: String) -> Cmd<trezqora_core::reports::SalesReport> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::reports::sales_report(ctx, &u, &from, &to, &now_of(&g)).map_err(err)
+}
+
+#[tauri::command]
+pub async fn rpt_dashboard(state: State<'_, AppState>) -> Cmd<trezqora_core::reports::Dashboard> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::reports::dashboard(ctx, &u, &now_of(&g)).map_err(err)
+}

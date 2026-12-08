@@ -1,0 +1,425 @@
+{
+ "TS01": {
+  "fields": [
+   "Opening float (Rs)"
+  ],
+  "buttons": [
+   "Open shift"
+  ],
+  "tabs": []
+ },
+ "TS02": {
+  "fields": [
+   "Opening float (Rs)"
+  ],
+  "buttons": [
+   "Open shift"
+  ],
+  "tabs": []
+ },
+ "TS03": {
+  "fields": [
+   "Opening float (Rs)"
+  ],
+  "buttons": [
+   "Open shift"
+  ],
+  "tabs": []
+ },
+ "TD01": {
+  "fields": [
+   "Search name, formula, company, code or barcode",
+   "text",
+   "text",
+   "text",
+   "text",
+   "select-one",
+   "select-one",
+   "text",
+   "text",
+   "text",
+   "text",
+   "text",
+   "text",
+   "checkbox",
+   "text"
+  ],
+  "buttons": [
+   "New",
+   "Save (Ctrl+S)"
+  ],
+  "tabs": []
+ },
+ "TD02": {
+  "fields": [
+   "Search name, formula, company, code or barcode"
+  ],
+  "buttons": [
+   "New"
+  ],
+  "tabs": []
+ },
+ "TD03": {
+  "fields": [
+   "Recalled medicine",
+   "DRAP recall ref",
+   "Batch no.",
+   "Reason"
+  ],
+  "buttons": [
+   "Record recall"
+  ],
+  "tabs": []
+ },
+ "TD04": {
+  "fields": [
+   "file"
+  ],
+  "buttons": [
+   "Download template"
+  ],
+  "tabs": []
+ },
+ "TD05": {
+  "fields": [
+   "select-one",
+   "select-one",
+   "%",
+   "Owner PIN"
+  ],
+  "buttons": [
+   "Save rule"
+  ],
+  "tabs": []
+ },
+ "TD06": {
+  "fields": [
+   "Kit name",
+   "Add medicine\u2026"
+  ],
+  "buttons": [
+   "Save kit"
+  ],
+  "tabs": []
+ },
+ "TD07": {
+  "fields": [
+   "Salt A",
+   "Salt B",
+   "select-one",
+   "Warning shown to the cashier"
+  ],
+  "buttons": [
+   "Save pair"
+  ],
+  "tabs": []
+ },
+ "TP01": {
+  "fields": [
+   "select-one",
+   "select-one",
+   "Add medicine: name, formula, code or barcode"
+  ],
+  "buttons": [
+   "New PO",
+   "Auto-PO",
+   "Save draft",
+   "Close"
+  ],
+  "tabs": []
+ },
+ "TP02": {
+  "fields": [
+   "select-one"
+  ],
+  "buttons": [
+   "New PO",
+   "Auto-PO"
+  ],
+  "tabs": []
+ },
+ "TP03": {
+  "fields": [
+   "Name",
+   "WhatsApp e.g. 0300 1234567",
+   "Address",
+   "checkbox"
+  ],
+  "buttons": [
+   "Save"
+  ],
+  "tabs": []
+ },
+ "TP04": {
+  "fields": [],
+  "buttons": [],
+  "tabs": []
+ },
+ "TM01": {
+  "fields": [],
+  "buttons": [],
+  "tabs": []
+ },
+ "TM02": {
+  "fields": [
+   "select-one"
+  ],
+  "buttons": [
+   "Customers",
+   "Suppliers"
+  ],
+  "tabs": []
+ },
+ "TM03": {
+  "fields": [
+   "select-one",
+   "Supplier invoice no.",
+   "Add medicine: name, formula, code or barcode"
+  ],
+  "buttons": [
+   "Post urgent GRN"
+  ],
+  "tabs": []
+ },
+ "TM04": {
+  "fields": [
+   "GRN number e.g. GRN-000012"
+  ],
+  "buttons": [
+   "Find"
+  ],
+  "tabs": []
+ },
+ "TM05": {
+  "fields": [
+   "checkbox"
+  ],
+  "buttons": [],
+  "tabs": []
+ },
+ "TI01": {
+  "fields": [
+   "Search name, formula or code",
+   "checkbox",
+   "checkbox"
+  ],
+  "buttons": [],
+  "tabs": []
+ },
+ "TI02": {
+  "fields": [],
+  "buttons": [
+   "30 days",
+   "60 days",
+   "90 days"
+  ],
+  "tabs": []
+ },
+ "TI03": {
+  "fields": [
+   "Add medicine: name, formula, code or barcode"
+  ],
+  "buttons": [
+   "Start blind count"
+  ],
+  "tabs": []
+ },
+ "TI04": {
+  "fields": [
+   "Medicine to write off"
+  ],
+  "buttons": [],
+  "tabs": []
+ },
+ "TI05": {
+  "fields": [],
+  "buttons": [],
+  "tabs": []
+ },
+ "TI06": {
+  "fields": [],
+  "buttons": [
+   "No sale in 30 days",
+   "No sale in 90 days",
+   "No sale in 180 days",
+   "No sale in 365 days"
+  ],
+  "tabs": []
+ },
+ "TI07": {
+  "fields": [],
+  "buttons": [],
+  "tabs": []
+ },
+ "TF01": {
+  "fields": [],
+  "buttons": [],
+  "tabs": []
+ },
+ "TF02": {
+  "fields": [
+   "Customer name or phone"
+  ],
+  "buttons": [
+   "Customers",
+   "Suppliers"
+  ],
+  "tabs": []
+ },
+ "TF03": {
+  "fields": [
+   "Category (e.g. Tea, Electricity)",
+   "select-one",
+   "Amount PKR",
+   "Notes (optional)"
+  ],
+  "buttons": [
+   "Post"
+  ],
+  "tabs": []
+ },
+ "TF05": {
+  "fields": [
+   "Customer name or phone",
+   "select-one",
+   "Amount PKR",
+   "Notes (optional)"
+  ],
+  "buttons": [
+   "Post"
+  ],
+  "tabs": []
+ },
+ "TF06": {
+  "fields": [
+   "select-one",
+   "select-one",
+   "Amount PKR",
+   "Notes (optional)"
+  ],
+  "buttons": [
+   "Post"
+  ],
+  "tabs": []
+ },
+ "TF07": {
+  "fields": [],
+  "buttons": [],
+  "tabs": []
+ },
+ "TV01": {
+  "fields": [
+   "Owner PIN",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "checkbox",
+   "username",
+   "Full name",
+   "PIN 4-6"
+  ],
+  "buttons": [
+   "Deactivate",
+   "Reset PIN",
+   "Create"
+  ],
+  "tabs": []
+ },
+ "TV02": {
+  "fields": [
+   "Owner PIN"
+  ],
+  "buttons": [
+   "OFF",
+   "OFF",
+   "OFF",
+   "Retry now"
+  ],
+  "tabs": []
+ },
+ "TV03": {
+  "fields": [
+   "Owner PIN",
+   "text"
+  ],
+  "buttons": [
+   "OFF",
+   "Show pairing code"
+  ],
+  "tabs": []
+ },
+ "TV04": {
+  "fields": [
+   "Backup file path",
+   "Owner recovery code",
+   "Owner PIN"
+  ],
+  "buttons": [
+   "Check backup",
+   "Restore"
+  ],
+  "tabs": []
+ },
+ "TV05": {
+  "fields": [],
+  "buttons": [
+   "Verify everything now"
+  ],
+  "tabs": []
+ },
+ "TV06": {
+  "fields": [
+   "date",
+   "date"
+  ],
+  "buttons": [
+   "Build PDF",
+   "Build PDF"
+  ],
+  "tabs": []
+ },
+ "TV07": {
+  "fields": [
+   "text",
+   "text",
+   "text",
+   "text",
+   "text",
+   "text",
+   "text",
+   "Owner PIN"
+  ],
+  "buttons": [
+   "Save profile"
+  ],
+  "tabs": []
+ },
+ "TV08": {
+  "fields": [
+   "text",
+   "text",
+   "text",
+   "text",
+   "text",
+   "text",
+   "text"
+  ],
+  "buttons": [
+   "Save text",
+   "Reset to default"
+  ],
+  "tabs": []
+ }
+}

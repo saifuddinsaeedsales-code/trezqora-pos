@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
-import TrezqoraLogo, { GlobeCross } from "../brand/TrezqoraLogo";
+import TrezqoraLogo from "../brand/TrezqoraLogo";
 import { closeTopLayer, useEscLayer } from "../lib/guard";
 import { ALL_TCODES, BRANCHES } from "../lib/tcodes";
 import { HOME, OWNER_PANEL, useApp } from "../store/app";
 import { goHome, openOwnerPanel, signOut } from "../store/nav";
 import LeaveDialog from "./LeaveDialog";
+import ModuleBoundary from "./ErrorBoundary";
 import OmniBar, { OMNI_ID } from "./OmniBar";
 import Tx01 from "./Tx01";
-import { ModuleIcon } from "./moduleIcon";
 import Owner from "./Owner";
 import Td01 from "./Td01";
 import Tp01 from "./Tp01";
@@ -16,8 +16,9 @@ import Ts01 from "./Ts01";
 import Ti01 from "./Ti01";
 import Tf01 from "./Tf01";
 import Tv01 from "./Tv01";
+import Reports from "./Reports";
 
-const SCREENS = { TS01: Ts01, TD01: Td01, TP01: Tp01, TM01: Tm01, TI01: Ti01, TF01: Tf01, TV01: Tv01 };
+const SCREENS = { TS01: Ts01, TD01: Td01, TP01: Tp01, TM01: Tm01, TI01: Ti01, TF01: Tf01, TV01: Tv01, RPT: Reports };
 
 const focusOmni = () => setTimeout(() => (document.getElementById(OMNI_ID) as HTMLInputElement | null)?.select(), 0);
 
@@ -74,19 +75,19 @@ export default function Shell() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex items-center gap-3 border-b border-edge/50 bg-field px-4 py-2">
+      <header className="tz-header">
         {screen === "TS01" ? <PosHeader /> : front ? <HomeHeader /> : screen === HOME ? <DashboardHeader /> : (
-          <ModuleHeading branch={branch?.no ?? "06"} section={branch?.title ?? "ADMINISTRATION"} title={title} />
+          <ModuleHeading section={branch?.title ?? "ADMINISTRATION"} title={title} />
         )}
         <ShiftPill />
         <UserPill isOwner={isOwner} />
         {screen === "TS01" && <CounterPills />}
       </header>
-      {banner && <div role="alert" className="bg-amber-200 px-4 py-1 text-sm font-bold">⚠ {banner}</div>}
+      {banner && <div role="alert" className="bg-warn px-4 py-1.5 text-sm font-bold text-warn-ink">Warning: {banner}</div>}
       <main className={`min-h-0 flex-1 overflow-auto ${entry?.screen === "TS01" ? "flex flex-col px-3 py-2" : screen === HOME ? "p-3" : "p-4"}`}>
-        {screen === HOME ? <Tx01 />
-          : screen === OWNER_PANEL && isOwner ? <Owner />
-          : Screen && entry ? <Screen key={navKey} initialTab={entry.tab} intent={entry.intent} />
+        {screen === HOME ? <ModuleBoundary key="home" name="Front page"><Tx01 /></ModuleBoundary>
+          : screen === OWNER_PANEL && isOwner ? <ModuleBoundary key="owner" name="Owner panel"><Owner /></ModuleBoundary>
+          : Screen && entry ? <ModuleBoundary key={`m-${navKey}`} name={`${entry.code} ${entry.label}`}><Screen key={navKey} initialTab={entry.tab} intent={entry.intent} /></ModuleBoundary>
           : <p>Not available.</p>}
       </main>
       {leave && <LeaveDialog leave={leave} />}
@@ -98,13 +99,12 @@ export const POS_SCAN_SLOT = "pos-scan-slot";
 
 const counterNo = (code: string | null | undefined) => Number(code?.replace(/\D/g, "") || 1);
 
-/** TS01 only: brand and the scan box (filled by the counter screen). */
+/** TS01 only: the module name and the scan box (filled by the counter screen). Capsule: no logo inside a module. */
 function PosHeader() {
   return (
     <div className="flex min-w-0 flex-1 items-center gap-4">
-      <button title="Front page (Esc)" aria-label="TREZQORA, back to the front page" onClick={() => goHome(focusOmni)} className="flex shrink-0 items-center gap-3 rounded-lg">
-        <GlobeCross className="h-10 w-10" />
-        <h1 className="whitespace-nowrap text-lg font-extrabold">TREZ<span className="text-accent">Q</span>ORA PHARMACY</h1>
+      <button title="Front page (Esc)" aria-label="POS, back to the front page" onClick={() => goHome(focusOmni)} className="shrink-0 rounded-lg">
+        <h1 className="whitespace-nowrap text-xl font-extrabold">POS</h1>
       </button>
       <div id={POS_SCAN_SLOT} className="relative min-w-0 flex-1" />
     </div>
@@ -117,19 +117,18 @@ function CounterPills() {
   return (
     <>
       <span className="pos-pill pos-counter">Counter {counterNo(code)}</span>
-      <span className={`pos-pill ${ready ? "text-green-700" : "text-bad"}`}>● {ready ? "Ready" : "Blocked"}</span>
+      <span className={`tz-pill ${ready ? "tz-pill-ok" : "tz-pill-danger"} pos-pill-state`}>{ready ? "READY" : "POSTING BLOCKED"}</span>
     </>
   );
 }
 
-/** Modules show their own name only, with no back arrow: Esc (or clicking the heading) returns to the front page. */
-function ModuleHeading({ branch, section, title }: { branch: string; section: string; title: string }) {
+/** Modules show their own name only (Capsule: no logo, icon, Omni-Bar or sibling buttons). Esc or a click on the name returns home. */
+function ModuleHeading({ section, title }: { section: string; title: string }) {
   return (
     <div className="flex min-w-0 flex-1 items-center">
       <button title="Front page (Esc)" onClick={() => goHome(focusOmni)} className="module-heading">
-        <span className="module-badge"><ModuleIcon branch={branch} className="h-5 w-5" /></span>
         <span className="min-w-0">
-          <span className="block text-[0.65rem] font-bold tracking-[0.22em] text-accent">{section}</span>
+          <span className="block text-[0.65rem] font-bold tracking-[0.22em] text-muted">{section}</span>
           <h1 className="truncate text-xl font-extrabold leading-tight">{title}</h1>
         </span>
       </button>
@@ -154,7 +153,7 @@ function DashboardHeader() {
       <button aria-label="TREZQORA, back to the front page" title="Front page (Esc)" onClick={() => goHome(focusOmni)} className="shrink-0 rounded-lg">
         <TrezqoraLogo />
       </button>
-      <span aria-hidden="true" className="h-6 w-px bg-edge/60" />
+      <span aria-hidden="true" className="h-6 w-px bg-border" />
       <h1 className="truncate text-lg font-bold">Dashboard</h1>
     </div>
   );
@@ -164,8 +163,8 @@ function ShiftPill() {
   const shift = useApp((s) => s.shift);
   const open = shift && shift !== "error";
   return (
-    <span className="shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-xs">
-      {shift === undefined ? "Shift …" : shift === "error" ? "⚠ Shift unknown" : open ? <>● Shift <b className="font-mono">#{shift.id}</b></> : "○ No shift"}
+    <span className="pos-pill shrink-0">
+      {shift === undefined ? "Shift …" : shift === "error" ? "Shift unknown" : open ? <>Shift <b className="font-mono">#{shift.id}</b></> : "No shift"}
     </span>
   );
 }
@@ -180,18 +179,18 @@ function UserPill({ isOwner }: { isOwner: boolean }) {
   const pick = (f: () => void) => () => { setOpen(false); f(); };
   return (
     <div className="relative shrink-0">
-      <button aria-expanded={open} onClick={() => setOpen(!open)} className="flex max-w-[18rem] items-center gap-2 rounded-full bg-sel py-1 pl-1 pr-3 text-left text-xs">
-        <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-field font-bold">{initials(user?.fullName ?? "")}</span>
+      <button aria-expanded={open} aria-label="User menu" onClick={() => setOpen(!open)} className="tz-userpill">
+        <span aria-hidden="true" className="tz-avatar">{initials(user?.fullName ?? "")}</span>
         <span className="min-w-0 leading-tight">
-          <span className="block truncate"><b>{user?.fullName}</b> ▾</span>
-          <span className="block truncate text-mute">{pharmacy || user?.role}</span>
+          <span className="block truncate"><b>{user?.fullName}</b> <span className="text-muted">Menu</span></span>
+          <span className="block truncate text-muted">{pharmacy || user?.role}</span>
         </span>
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-30 mt-1 w-48 rounded-lg border bg-panel p-1 text-sm shadow-xl">
-          <p className="px-3 py-1 text-xs text-mute">Role: {user?.role}</p>
-          {isOwner && <button className="block w-full rounded px-3 py-1.5 text-left hover:bg-sel" onClick={pick(openOwnerPanel)}>Licence &amp; backup</button>}
-          <button className="block w-full rounded px-3 py-1.5 text-left hover:bg-sel" onClick={pick(signOut)}>Sign out</button>
+        <div className="absolute right-0 top-full z-30 mt-1 w-52 rounded-2xl border bg-card p-1.5 text-sm shadow-xl">
+          <p className="px-3 py-1 text-xs text-muted">Role: {user?.role}</p>
+          {isOwner && <button className="block w-full rounded-full px-3 py-1.5 text-left hover:bg-raised" onClick={pick(openOwnerPanel)}>Licence &amp; backup</button>}
+          <button className="block w-full rounded-full px-3 py-1.5 text-left hover:bg-raised" onClick={pick(signOut)}>Sign out</button>
         </div>
       )}
     </div>

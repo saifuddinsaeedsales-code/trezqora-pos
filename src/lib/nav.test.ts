@@ -17,16 +17,19 @@ beforeEach(() => {
 afterEach(() => { store.clear(); delete (globalThis as Record<string, unknown>).localStorage; });
 
 describe("T-Code directory", () => {
-  it("has six branches and no TX01, TS04 or TF04", () => {
+  it("has six branches, no TX01, and TS04 / TF04 (Capsule Round)", () => {
     expect(BRANCHES.map((b) => b.no)).toEqual(["01", "02", "03", "04", "05", "06"]);
     const all = ALL_TCODES.map((t) => t.code);
     expect(new Set(all).size).toBe(all.length);
-    for (const gone of ["TX01", "TS04", "TF04"]) expect(all).not.toContain(gone);
+    expect(all).toHaveLength(42);
+    expect(all).not.toContain("TX01");
+    for (const c of ["TS04", "TF04"]) expect(all).toContain(c);
   });
   it("shows the Owner everything and each cashier only what their rights allow", () => {
     expect(codes(user("OWNER"))).toHaveLength(ALL_TCODES.length);
     expect(codes(user("CASHIER"))).toEqual(["TD02", "TD06", "TD07"]);
-    expect(codes(user("CASHIER", { pos_sale: true }))).toEqual(["TS01", "TS02", "TS03", "TD02", "TD06", "TD07", "TF01", "TF03"]);
+    expect(codes(user("CASHIER", { pos_sale: true }))).toEqual(["TS01", "TS02", "TS03", "TS04", "TD02", "TD06", "TD07", "TF01", "TF03"]);
+    expect(codes(user("CASHIER", { tx_view_sales: true }))).toEqual(["TD02", "TD06", "TD07", "TF04"]);
     expect(codes(user("CASHIER", { ti_view_stock: true }))).toEqual(["TD02", "TD03", "TD06", "TD07", "TI01", "TI02", "TI03", "TI05", "TI06", "TI07"]);
     expect(codes(user("CASHIER", { tm_grn: true }))).toEqual(["TD02", "TD06", "TD07", "TM01", "TM03"]);
     expect(codes(user("CASHIER", { tm_supplier_return: true }))).toEqual(["TD02", "TD06", "TD07", "TM04"]);
@@ -43,6 +46,7 @@ describe("T-Code directory", () => {
       TI01: ["Stock", "Expiry radar", "Blocked / recalled", "Dead stock", "Discrepancies", "Cycle count"],
       TF01: ["Blind closing", "Customer Credit recovery", "Expense", "Supplier payment", "Statements", "Shift reports"],
       TV01: ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile", "Screen text"],
+      RPT: ["Invoices", "Sales report"],
     };
     for (const [screen, list] of Object.entries(tabs)) for (const tab of list) expect(views).toContain(`${screen}:${tab}`);
     for (const t of ALL_TCODES) expect(tabs[t.screen]).toContain(t.tab);

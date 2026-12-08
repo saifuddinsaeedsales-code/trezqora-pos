@@ -8,9 +8,10 @@ import {
   DENOMINATIONS, VOUCHER_CHANNELS, countedPaisa, statusColor, tf, toDenominations,
   type CloseResult, type ShiftReport, type ShiftSummary, type Statement, type Voucher, type VoucherInput,
 } from "../lib/tf";
+import { recovery } from "../lib/reports";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { NoRight, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { NoRight, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 
 const TABS = ["Blind closing", "Customer Credit recovery", "Expense", "Supplier payment", "Statements", "Shift reports"] as const;
 type Tab = (typeof TABS)[number];
@@ -30,7 +31,7 @@ export default function Tf01({ initialTab, intent }: EntryProps = {}) {
   if (!tabs.includes(tab)) return <NoRight />;
   return (
     <div className="mx-auto max-w-5xl">
-      {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
+      <ErrorBar text={err} />
       {tab === "Blind closing" && <Closing onError={setErr} />}
       {tab === "Customer Credit recovery" && <VoucherForm kind="CRV" onError={setErr} />}
       {tab === "Expense" && <VoucherForm kind="EXPENSE" onError={setErr} />}
@@ -70,25 +71,25 @@ function Closing({ onError }: ErrProps) {
   }, [submit]);
   if (done) {
     return (
-      <div className="rounded border bg-green-50 p-4 text-sm">
+      <div className="rounded border bg-primary-soft p-4 text-sm">
         <b>Shift {done.shiftId} closed and locked</b> at {done.closedAt} UTC. Your cash count: PKR <span className={mono}>{formatPaisa(done.declaredCashPaisa)}</span>.
         <p className="mt-1">Chain head (also on the closing slip): <span className={mono}>{done.headHash.slice(0, 16)}</span></p>
-        <p className="mt-1 text-slate-600">The Owner sees whether each channel is short, excess or balanced.</p>
+        <p className="mt-1 text-muted">The Owner sees whether each channel is short, excess or balanced.</p>
       </div>
     );
   }
   if (shift === undefined) return <p>Loading…</p>;
-  if (shift === null) return <p className="text-slate-600">You have no open shift on this counter. Open one in TS01.</p>;
+  if (shift === null) return <p className="text-muted">You have no open shift on this counter. Open one in TS01.</p>;
   const field = (k: keyof typeof other, label: string) => (
     <label className="flex items-center justify-between gap-2">{label}
-      <input className={`${input} w-32 text-right ${mono} ${vals[k] === null ? "border-red-500" : ""}`} value={other[k]} placeholder="0.00" onChange={(e) => setOther({ ...other, [k]: e.target.value })} />
-      {vals[k] === null && <b className="text-xs text-red-700">⚠ not a number</b>}
+      <input className={`${input} w-32 text-right ${mono} ${vals[k] === null ? "border-danger" : ""}`} value={other[k]} placeholder="0.00" onChange={(e) => setOther({ ...other, [k]: e.target.value })} />
+      {vals[k] === null && <b className="text-xs text-danger">Not a number</b>}
     </label>
   );
   return (
     <div className="grid gap-4 md:grid-cols-2">
-      <div className="rounded border bg-panel p-3">
-        <b>Cash in the drawer</b> <span className="text-xs text-slate-500">(count every note and coin)</span>
+      <div className="tz-section">
+        <b>Cash in the drawer</b> <span className="text-xs text-muted">(count every note and coin)</span>
         <table className="mt-2 w-full text-sm">
           <tbody>
             {DENOMINATIONS.map((d) => (
@@ -98,16 +99,16 @@ function Closing({ onError }: ErrProps) {
             ))}
           </tbody>
         </table>
-        {denoms === null && <p className="mt-1 text-xs font-bold text-red-700">⚠ Note counts must be whole numbers.</p>}
+        {denoms === null && <p className="mt-1 text-xs font-bold text-danger">Warning: note counts must be whole numbers.</p>}
         <p className="mt-2 text-sm">Counted: PKR <b className={mono}>{denoms ? formatPaisa(countedPaisa(denoms)) : "—"}</b></p>
       </div>
-      <div className="space-y-2 rounded border bg-panel p-3 text-sm">
+      <div className="space-y-2 tz-section text-sm">
         <b>Other channels (your own totals)</b>
         {field("credit", "Credit sales (Customer Credit)")}
         {field("expenses", "Shift expenses")}
         {field("card", "Card total")}
         {field("bank", "Bank / online total")}
-        <p className="text-xs text-slate-500">Shift {shift.id} opened {shift.openedAt} UTC. Expected totals are not shown (blind closing).</p>
+        <p className="text-xs text-muted">Shift {shift.id} opened {shift.openedAt} UTC. Expected totals are not shown (blind closing).</p>
         <button className={btn} disabled={!ready || busy} onClick={submit}>Close &amp; lock shift (Ctrl+S)</button>
       </div>
     </div>
@@ -137,9 +138,9 @@ function PartyPicker({ kind, onPick, onError }: { kind: "CRV" | "SPV"; onPick: (
   return (
     <div>
       <input className={`${input} w-full`} value={text} placeholder="Customer name or phone" onChange={(e) => setText(e.target.value)} />
-      <ul className="mt-1 max-h-48 divide-y overflow-auto rounded border bg-panel text-sm">
+      <ul className="mt-1 max-h-48 divide-y overflow-auto tz-card text-sm">
         {custs.map((c) => (
-          <li key={c.id} className="cursor-pointer p-2 hover:bg-slate-50" onClick={() => onPick(c.id, c.name, c.currentBalancePaisa)}>
+          <li key={c.id} className="cursor-pointer p-2 hover:bg-raised" onClick={() => onPick(c.id, c.name, c.currentBalancePaisa)}>
             {c.name} · {c.phone} · owes <span className={mono}>{formatPaisa(c.currentBalancePaisa)}</span>
           </li>
         ))}
@@ -164,13 +165,13 @@ function VoucherForm({ kind, onError }: { kind: "CRV" | "SPV" | "EXPENSE" } & Er
   const post = () => {
     if (!ok) return;
     const input: VoucherInput = { kind, partyId: party?.id ?? null, expenseCategory: kind === "EXPENSE" ? category : "", paymentChannel: channel, amountPaisa: paisa ?? 0, notes };
-    tf.post(input).then((v) => { setLast(v); setAmount(""); setNotes(""); setParty(null); onError(""); void load(); }).catch((e) => onError(message(e)));
+    tf.post(input).then((v) => { setLast(v); setAmount(""); setNotes(""); setCategory(""); setParty(null); onError(""); void load(); }).catch((e) => onError(message(e)));
   };
   const title = kind === "CRV" ? "Customer Credit recovery (CRV)" : kind === "SPV" ? "Supplier payment (SPV)" : "Shift expense";
   const type = kind === "CRV" ? "CRV_CUSTOMER_RECEIPT" : kind === "SPV" ? "SPV_SUPPLIER_PAYMENT" : "EXPENSE";
   return (
     <div className="space-y-3">
-      <div className="space-y-2 rounded border bg-panel p-3 text-sm">
+      <div className="space-y-2 tz-section text-sm">
         <b>{title}</b>
         {kind !== "EXPENSE" && (party ? (
           <p>{party.name} · balance <span className={mono}>{formatPaisa(party.balance)}</span> <button className={btnLight} onClick={() => setParty(null)}>Change</button></p>
@@ -184,10 +185,10 @@ function VoucherForm({ kind, onError }: { kind: "CRV" | "SPV" | "EXPENSE" } & Er
           <input className={`${input} flex-1`} value={notes} placeholder="Notes (optional)" onChange={(e) => setNotes(e.target.value)} />
           <button className={btn} disabled={!ok} onClick={post}>Post</button>
         </div>
-        <p className="text-xs text-slate-500">Cash vouchers and expenses belong to your open shift and are netted in its blind closing.</p>
-        {last && <p className="rounded bg-green-50 px-2 py-1">Posted <b className={mono}>{last.voucherNumber}</b> PKR {formatPaisa(last.amountPaisa)}.</p>}
+        <p className="text-xs text-muted">Cash vouchers and expenses belong to your open shift and are netted in its blind closing.</p>
+        {last && <p className="tz-alert tz-alert-ok">Posted <b className={mono}>{last.voucherNumber}</b> PKR {formatPaisa(last.amountPaisa)}.</p>}
       </div>
-      <table className="w-full rounded border bg-panel text-sm">
+      <table className="tz-table tz-card overflow-hidden">
         <thead><tr className="text-left"><th>No.</th><th>Party / category</th><th>Channel</th><th className="text-right">Amount</th><th>At (UTC)</th></tr></thead>
         <tbody>
           {list.filter((v) => v.voucherType === type).map((v) => (
@@ -211,10 +212,11 @@ function Statements({ isOwner, suppliers, onError }: { isOwner: boolean; supplie
       </div>
       <PartyPicker key={kind} kind={kind} onPick={(id) => void pick(id)} onError={onError} />
       {st && (
-        <div className="rounded border bg-panel p-3 text-sm">
+        <div className="tz-section text-sm">
           <b>{st.partyName}</b> · {st.partyType === "CUSTOMER" ? "receivable" : "payable"} <b className={mono}>{formatPaisa(st.closingBalancePaisa)}</b>
-          {st.closingBalancePaisa !== st.cachedBalancePaisa && <span className="ml-2 rounded bg-red-600 px-2 text-white">Balance cache differs from the ledger: run the chain check</span>}
-          <table className="mt-2 w-full">
+          {st.closingBalancePaisa !== st.cachedBalancePaisa && <span className="tz-pill tz-pill-danger ml-2">Balance cache differs from the ledger: run the chain check</span>}
+          {isOwner && st.partyType === "CUSTOMER" && <CreditLimit key={st.partyId} id={st.partyId} name={st.partyName} onError={onError} />}
+          <table className="tz-table mt-2">
             <thead><tr className="text-left"><th>At (UTC)</th><th>Type</th><th>Ref</th><th className="text-right">Debit</th><th className="text-right">Credit</th><th className="text-right">Balance</th></tr></thead>
             <tbody>
               {st.rows.map((r) => (
@@ -230,26 +232,46 @@ function Statements({ isOwner, suppliers, onError }: { isOwner: boolean; supplie
   );
 }
 
+/** Owner sets the Customer Credit limit (CP-05). Rust re-checks Owner and the range; rupees are parsed as text, never floats. */
+function CreditLimit({ id, name, onError }: { id: number; name: string } & ErrProps) {
+  const [cur, setCur] = useState<number | null>(null);
+  const [text, setText] = useState("");
+  const [saved, setSaved] = useState("");
+  useEffect(() => {
+    void ts.customers(name).then((list) => setCur(list.find((c) => c.id === id)?.creditLimitPaisa ?? null)).catch(() => setCur(null));
+  }, [id, name]);
+  const paisa = rupeesToPaisa(text);
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <span>Customer Credit limit: <b className={mono}>{cur === null ? "…" : `Rs ${formatPaisa(cur)}`}</b></span>
+      <input aria-label="New credit limit in rupees" className={`${input} w-36`} placeholder="New limit (Rs)" value={text} onChange={(e) => { setText(e.target.value); setSaved(""); }} />
+      <button className={btnLight} disabled={paisa === null} onClick={() => paisa !== null && void recovery.setCreditLimit(id, paisa).then(() => { setCur(paisa); setText(""); setSaved("Limit saved."); }).catch((e) => onError(message(e)))}>Set limit</button>
+      {saved && <span role="status" className="text-accent-text">{saved}</span>}
+    </div>
+  );
+}
+
 function Reports({ onError }: ErrProps) {
   const [list, setList] = useState<ShiftSummary[]>([]);
   const [rep, setRep] = useState<ShiftReport | null>(null);
   useEffect(() => { tf.shifts().then(setList).catch((e) => onError(message(e))); }, [onError]);
   return (
     <div className="grid gap-4 md:grid-cols-2">
-      <table className="rounded border bg-panel text-sm">
-        <thead><tr className="text-left"><th>Shift</th><th>Cashier</th><th>Opened (UTC)</th><th>Status</th></tr></thead>
+      <table className="tz-table tz-card self-start overflow-hidden">
+        <thead><tr className="text-left"><th>Shift</th><th>Cashier</th><th>Opened (UTC)</th><th>Status</th><th /></tr></thead>
         <tbody>
           {list.map((s) => (
-            <tr key={s.id} className="cursor-pointer border-t hover:bg-slate-50" onClick={() => s.status === "CLOSED_LOCKED" ? tf.report(s.id).then(setRep).catch((e) => onError(message(e))) : onError("This shift is still open")}>
-              <td className={mono}>{s.id}</td><td>{s.cashierName}</td><td className={mono}>{s.openedAt}</td><td>{s.status}</td>
+            <tr key={s.id} className="border-t">
+              <td className={mono}>{s.id}</td><td>{s.cashierName}</td><td className={mono}>{s.openedAt}</td><td>{displayText(s.status)}</td>
+              <td>{s.status === "CLOSED_LOCKED" ? <button className="tz-link" onClick={() => void tf.report(s.id).then(setRep).catch((e) => onError(message(e)))}>View report</button> : <span className="text-muted">Open</span>}</td>
             </tr>
           ))}
         </tbody>
       </table>
       {rep && (
-        <div className="rounded border bg-panel p-3 text-sm">
+        <div className="tz-section text-sm">
           <b>Shift {rep.shiftId}</b> · {rep.cashierName} · float <span className={mono}>{formatPaisa(rep.openingFloatPaisa)}</span>
-          <table className="mt-2 w-full">
+          <table className="tz-table mt-2">
             <thead><tr className="text-left"><th>Channel</th><th className="text-right">Declared</th><th className="text-right">Expected</th><th className="text-right">Variance</th><th /></tr></thead>
             <tbody>
               {rep.channels.map((c) => (
@@ -259,7 +281,7 @@ function Reports({ onError }: ErrProps) {
               ))}
             </tbody>
           </table>
-          <p className="mt-2 text-xs text-slate-500">Chain head <span className={mono}>{rep.rowHash.slice(0, 16)}</span> (compare with the closing slip).</p>
+          <p className="mt-2 text-xs text-muted">Chain head <span className={mono}>{rep.rowHash.slice(0, 16)}</span> (compare with the closing slip).</p>
         </div>
       )}
     </div>

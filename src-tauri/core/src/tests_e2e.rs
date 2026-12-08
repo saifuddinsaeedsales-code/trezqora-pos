@@ -24,8 +24,8 @@ const UNIT_BARCODE: &str = "8960000000017";
 const BOX_BARCODE: &str = "8960000000024";
 
 /// The lifecycle state the tamper tests start from.
-struct Day {
-    f: Fx,
+pub(crate) struct Day {
+    pub(crate) f: Fx,
     med: i64,
     supplier: i64,
     customer: i64,
@@ -101,7 +101,7 @@ fn sales_item(f: &Fx, invoice_id: i64, batch: &str) -> i64 {
 }
 
 /// Runs the whole lifecycle with exact assertions at each step and returns the posted day.
-fn run_day() -> Day {
+pub(crate) fn run_day() -> Day {
     let mut f = fx();
     let now = f.now();
 

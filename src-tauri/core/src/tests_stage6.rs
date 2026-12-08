@@ -30,11 +30,11 @@ const T0: &str = "2026-12-07 10:00:00";
 
 pub(crate) struct Shop {
     pub(crate) f: Fx,
-    paths: AppPaths,
-    sk: SigningKey,
-    pk: VerifyingKey,
-    probe: FixedProbe,
-    recovery_code: String,
+    pub(crate) paths: AppPaths,
+    pub(crate) sk: SigningKey,
+    pub(crate) pk: VerifyingKey,
+    pub(crate) probe: FixedProbe,
+    pub(crate) recovery_code: String,
 }
 
 fn probe(tag: &str) -> FixedProbe {
