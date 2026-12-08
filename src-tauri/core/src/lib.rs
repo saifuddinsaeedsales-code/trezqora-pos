@@ -15,6 +15,7 @@ pub mod custret;
 pub mod db;
 pub mod discount;
 pub mod dose;
+pub mod drafts;
 pub mod drug;
 pub mod error;
 pub mod expiry;
@@ -40,6 +41,7 @@ pub mod pos;
 pub mod print;
 pub mod receipt;
 pub mod recovery;
+pub mod reports;
 pub mod restore;
 pub mod returns;
 pub mod session;
@@ -54,7 +56,15 @@ mod tests;
 #[cfg(test)]
 mod tests_audit;
 #[cfg(test)]
+mod tests_capsule;
+#[cfg(test)]
+mod tests_dbverify;
+#[cfg(test)]
+mod tests_drafts;
+#[cfg(test)]
 mod tests_e2e;
+#[cfg(test)]
+mod tests_seed;
 #[cfg(test)]
 mod tests_stage2;
 #[cfg(test)]

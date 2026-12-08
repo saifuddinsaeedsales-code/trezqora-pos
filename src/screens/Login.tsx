@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, message } from "../lib/api";
 import TrezqoraLogo from "../brand/TrezqoraLogo";
 import { useApp } from "../store/app";
+import { ResetOwnerPin, UnlockClock } from "./Recovery";
 
 export default function Login() {
   const refresh = useApp((s) => s.refresh);
@@ -9,6 +10,8 @@ export default function Login() {
   const [pin, setPin] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [forgot, setForgot] = useState(false);
+  const clockLocked = useApp((s) => s.status?.clockState === "LOCKED");
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -27,15 +30,18 @@ export default function Login() {
   }
 
   return (
-    <form onSubmit={submit} className="mx-auto mt-[10vh] w-96 max-w-[92vw] rounded-xl border bg-panel p-6 shadow">
+    <form onSubmit={submit} className="tz-card mx-auto mt-[10vh] w-96 max-w-[92vw] p-7 shadow-lg">
       <div className="mb-4 flex justify-center"><TrezqoraLogo size="lg" /></div>
       <h1 className="mb-4 text-center text-xl font-bold">Sign in</h1>
-      <label className="mb-1 block text-sm">Username</label>
-      <input autoFocus className="mb-3 w-full rounded border p-2" value={username} onChange={(e) => setUsername(e.target.value)} />
-      <label className="mb-1 block text-sm">PIN</label>
-      <input className="mb-3 w-full rounded border p-2" type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} />
-      {err && <p role="alert" className="mb-3 text-sm text-red-700">⚠ {err}</p>}
-      <button disabled={busy || !username || !pin} className="w-full rounded bg-accent p-2 font-bold text-onaccent disabled:opacity-50">Sign in</button>
+      <label htmlFor="login-user" className="mb-1 block text-sm font-semibold">Username</label>
+      <input id="login-user" autoFocus className="tz-input mb-3 w-full" value={username} onChange={(e) => setUsername(e.target.value)} />
+      <label htmlFor="login-pin" className="mb-1 block text-sm font-semibold">PIN</label>
+      <input id="login-pin" className="tz-input mb-4 w-full" type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} />
+      {err && <p role="alert" className="tz-error mb-3">{err}</p>}
+      <button disabled={busy || !username || !pin} className="tz-btn tz-btn-primary w-full">Sign in</button>
+      <button type="button" className="tz-link mt-3 block w-full text-center text-sm" aria-expanded={forgot} onClick={() => setForgot(!forgot)}>Forgot Owner PIN</button>
+      {forgot && <div className="mt-3 border-t border-border pt-3"><ResetOwnerPin /></div>}
+      {clockLocked && <div className="mt-3 border-t border-border pt-3 text-sm"><UnlockClock /></div>}
     </form>
   );
 }

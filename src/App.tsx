@@ -5,6 +5,7 @@ import Login from "./screens/Login";
 import Shell from "./screens/Shell";
 import LockShield from "./screens/LockShield";
 import Blocked from "./screens/Blocked";
+import DraftPrompt from "./screens/DraftPrompt";
 import { isPreview } from "./lib/invoke";
 
 export default function App() {
@@ -28,7 +29,7 @@ export default function App() {
 
   // Constant-false in a Tauri build, so this label is not in the production bundle.
   const banner = __TREZQORA_PREVIEW__ && isPreview() && (
-    <div data-testid="demo-label" className="shrink-0 bg-fuchsia-700 px-4 py-1 text-center text-xs font-bold text-white">
+    <div data-testid="demo-label" className="shrink-0 bg-nav px-4 py-1 text-center text-xs font-bold text-on-nav">
       DEMO DATA - browser preview, every name and number is invented, nothing is saved. Run the desktop app for the real system.
     </div>
   );
@@ -40,7 +41,7 @@ export default function App() {
     <div className="flex h-full flex-col">
       {banner}
       <Shell />
-      {status.locked && <LockShield />}
+      {status.locked ? <LockShield /> : <DraftPrompt />}
     </div>
   );
 }

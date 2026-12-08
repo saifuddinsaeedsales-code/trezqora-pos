@@ -4,7 +4,7 @@ import { formatPaisa, td } from "../lib/td";
 import { eaLabel, rupeesToPaisa, toEa, tp, type PendingShare, type Po, type PoInput, type Supplier, type SupplierInput } from "../lib/tp";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 
 const TABS = ["Purchase Orders", "Suppliers", "Share queue"] as const;
 
@@ -14,10 +14,10 @@ export default function Tp01({ initialTab, intent }: EntryProps = {}) {
   const canPo = useApp((s) => s.status?.user?.role === "OWNER" || !!s.status?.user?.permissions?.tp_create_po);
   const tab = pickTab(TABS, initialTab, "Purchase Orders");
   const [err, setErr] = useState("");
-  if (!canPo) return <p className="text-slate-600">TP01 needs the “Create PO” permission. Ask the Owner.</p>;
+  if (!canPo) return <p className="text-muted">TP01 needs the “Create PO” permission. Ask the Owner.</p>;
   return (
     <div className="mx-auto max-w-6xl">
-      {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
+      <ErrorBar text={err} />
       {tab === "Purchase Orders" && <Orders isOwner={isOwner} startNew={intent === "new"} onError={setErr} />}
       {tab === "Suppliers" && <Suppliers isOwner={isOwner} onError={setErr} />}
       {tab === "Share queue" && <ShareQueue onError={setErr} />}
@@ -28,8 +28,8 @@ export default function Tp01({ initialTab, intent }: EntryProps = {}) {
 const STATUS_FILTERS = ["OPEN", "DRAFT", "AUTO_DRAFT", "APPROVED_SENT", "PARTIAL", "COMPLETED_LOCKED", "CANCELLED", "ALL"] as const;
 const OPEN = ["DRAFT", "AUTO_DRAFT", "APPROVED_SENT", "PARTIAL"];
 const statusTone: Record<string, string> = {
-  DRAFT: "bg-slate-200", AUTO_DRAFT: "bg-violet-200", APPROVED_SENT: "bg-blue-200", PARTIAL: "bg-amber-200",
-  COMPLETED_LOCKED: "bg-green-200", CANCELLED: "bg-red-200",
+  DRAFT: "bg-raised", AUTO_DRAFT: "bg-raised", APPROVED_SENT: "bg-cold-soft", PARTIAL: "bg-warn",
+  COMPLETED_LOCKED: "bg-primary-soft", CANCELLED: "bg-danger-soft",
 };
 
 function Orders({ isOwner, startNew, onError }: { isOwner: boolean; startNew: boolean } & ErrProps) {
@@ -65,15 +65,15 @@ function Orders({ isOwner, startNew, onError }: { isOwner: boolean; startNew: bo
             {STATUS_FILTERS.map((s) => <option key={s}>{s}</option>)}
           </select>
           <button className={btn} onClick={() => { setSel(null); setEditing("new"); }}>New PO</button>
-          <button className={btnLight} onClick={() => void auto()} title="Velocity rule: stock ≤ min or under 7 days of cover">Auto-PO</button>
+          <button className={btnLight} onClick={() => void auto()} title="Velocity rule: stock at or below minimum, or under 7 days of cover">Auto-PO</button>
         </div>
-        {note && <p className="mt-2 rounded bg-violet-50 px-2 py-1 text-xs">{note}</p>}
-        <ul className="mt-2 max-h-[65vh] divide-y overflow-auto rounded border bg-panel text-sm">
-          {pos.length === 0 && <li className="p-3 text-slate-500">No purchase orders</li>}
+        {note && <p className="mt-2 rounded bg-raised px-2 py-1 text-xs">{note}</p>}
+        <ul className="mt-2 max-h-[65vh] divide-y overflow-auto tz-card text-sm">
+          {pos.length === 0 && <li className="p-3 text-muted">No purchase orders</li>}
           {pos.map((p) => (
-            <li key={p.id} onClick={() => { setSel(p); setEditing(null); }} className={`cursor-pointer p-2 hover:bg-slate-50 ${sel?.id === p.id ? "bg-slate-100" : ""}`}>
+            <li key={p.id} onClick={() => { setSel(p); setEditing(null); }} className={`cursor-pointer p-2 hover:bg-raised ${sel?.id === p.id ? "bg-raised" : ""}`}>
               <div className="flex justify-between"><b className={mono}>{p.poNumber}</b><span className={`rounded px-2 text-xs ${statusTone[p.status] ?? ""}`}>{p.status}</span></div>
-              <div className="text-xs text-slate-600">{p.supplierName} · {p.items.length} item(s) · {p.poType} · {p.createdAt.slice(0, 10)}</div>
+              <div className="text-xs text-muted">{p.supplierName} · {p.items.length} item(s) · {p.poType} · {p.createdAt.slice(0, 10)}</div>
             </li>
           ))}
         </ul>
@@ -84,7 +84,7 @@ function Orders({ isOwner, startNew, onError }: { isOwner: boolean; startNew: bo
         ) : sel ? (
           <PoDetail po={sel} isOwner={isOwner} onChanged={refreshed} onEdit={() => setEditing(sel)} onError={onError} />
         ) : (
-          <p className="text-slate-500">Select a PO, create one, or run Auto-PO.</p>
+          <p className="text-muted">Select a PO, create one, or run Auto-PO.</p>
         )}
       </div>
     </div>
@@ -132,7 +132,7 @@ function PoEditor({ po, onSaved, onCancel, onError }: { po: Po | null; onSaved: 
   }
 
   return (
-    <div className="rounded border bg-panel p-3 text-sm">
+    <div className="tz-section text-sm">
       <div className="mb-2 flex items-center gap-2">
         <b>{po ? `Edit ${po.poNumber}` : "New purchase order"}</b>
         <select className={`${input} ml-auto`} value={supplierId} onChange={(e) => setSupplierId(Number(e.target.value))}>
@@ -141,12 +141,12 @@ function PoEditor({ po, onSaved, onCancel, onError }: { po: Po | null; onSaved: 
         </select>
       </div>
       <MedPicker onPick={(h) => void add(h.id)} onError={onError} />
-      <table className="mt-2 w-full">
-        <thead className="text-left text-xs text-slate-500"><tr><th>Item</th><th>Boxes</th><th>+ loose EA</th><th>FOC EA</th><th>Cost/EA (Rs)</th><th /></tr></thead>
+      <table className="tz-table mt-2">
+        <thead><tr><th>Item</th><th>Boxes</th><th>+ loose EA</th><th>FOC EA</th><th>Cost/EA (Rs)</th><th /></tr></thead>
         <tbody>
           {lines.map((l, i) => (
-            <tr key={l.medicineId} className={parsed[i].ordered === null || parsed[i].cost === null || parsed[i].foc === null ? "bg-red-50" : ""}>
-              <td>{l.label} <span className="text-xs text-slate-500">({l.eaPerBox}/box)</span>{(parsed[i].ordered === null || parsed[i].cost === null || parsed[i].foc === null) && <b className="ml-1 text-xs text-red-700">⚠ check numbers</b>}</td>
+            <tr key={l.medicineId} className={parsed[i].ordered === null || parsed[i].cost === null || parsed[i].foc === null ? "bg-danger-soft" : ""}>
+              <td>{l.label} <span className="text-xs text-muted">({l.eaPerBox}/box)</span>{(parsed[i].ordered === null || parsed[i].cost === null || parsed[i].foc === null) && <b className="ml-1 text-xs text-danger">Check numbers</b>}</td>
               <td><input className={`${input} w-16`} value={l.boxes} onChange={(e) => set(i, "boxes", e.target.value)} /></td>
               <td><input className={`${input} w-16`} value={l.loose} onChange={(e) => set(i, "loose", e.target.value)} /></td>
               <td><input className={`${input} w-16`} value={l.foc} onChange={(e) => set(i, "foc", e.target.value)} /></td>
@@ -183,19 +183,19 @@ function PoDetail({ po, isOwner, onChanged, onEdit, onError }: { po: Po; isOwner
   }
 
   return (
-    <div className="rounded border bg-panel p-3 text-sm">
+    <div className="tz-section text-sm">
       <div className="flex items-center gap-2">
         <b className={mono}>{po.poNumber}</b>
         <span className={`rounded px-2 text-xs ${statusTone[po.status] ?? ""}`}>{po.status}</span>
-        <span className="ml-auto text-xs text-slate-600">{po.supplierName} · {po.poType}</span>
+        <span className="ml-auto text-xs text-muted">{po.supplierName} · {po.poType}</span>
       </div>
-      {po.cancelReason && <p className="mt-1 text-xs text-red-700">Cancelled: {po.cancelReason}</p>}
-      <table className="mt-2 w-full">
-        <thead className="text-left text-xs text-slate-500"><tr><th>Item</th><th>Ordered</th><th>FOC</th><th>Received</th><th>FOC recv</th>{isOwner && <th className="text-right">Cost/EA</th>}</tr></thead>
+      {po.cancelReason && <p className="mt-1 text-xs text-danger">Cancelled: {po.cancelReason}</p>}
+      <table className="tz-table mt-2">
+        <thead><tr><th>Item</th><th>Ordered</th><th>FOC</th><th>Received</th><th>FOC recv</th>{isOwner && <th className="text-right">Cost/EA</th>}</tr></thead>
         <tbody>
           {po.items.map((l) => (
             <tr key={l.id} className="border-t">
-              <td>{l.brandName} {l.strength} <span className="text-xs text-slate-500">{l.productCode}</span></td>
+              <td>{l.brandName} {l.strength} <span className="text-xs text-muted">{l.productCode}</span></td>
               <td>{eaLabel(l.orderedEa, l.eaPerBox)}</td>
               <td>{l.expectedFocEa || "—"}</td>
               <td>{l.receivedEa}</td>
@@ -223,7 +223,7 @@ function PoDetail({ po, isOwner, onChanged, onEdit, onError }: { po: Po; isOwner
           </>
         )}
       </div>
-      {shareNote && <p className="mt-2 rounded bg-green-50 px-2 py-1 text-xs">{shareNote}</p>}
+      {shareNote && <p className="mt-2 tz-alert tz-alert-ok text-xs">{shareNote}</p>}
     </div>
   );
 }
@@ -248,12 +248,12 @@ function Suppliers({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   return (
     <div className="grid grid-cols-5 gap-4 text-sm">
       <div className="col-span-3">
-        <table className="w-full rounded border bg-panel">
-          <thead className="text-left text-xs text-slate-500"><tr><th className="p-2">Code</th><th>Name</th><th>WhatsApp</th>{isOwner && <th className="text-right">Payable (PKR)</th>}</tr></thead>
+        <table className="tz-table tz-card overflow-hidden">
+          <thead><tr><th className="p-2">Code</th><th>Name</th><th>WhatsApp</th>{isOwner && <th className="text-right">Payable (PKR)</th>}</tr></thead>
           <tbody>
             {list.map((s) => (
               <tr key={s.id} onClick={() => { if (!isOwner) return; setSel(s); setForm({ name: s.name, whatsappPhone: s.whatsappPhone, address: s.address, isActive: s.isActive }); }}
-                className={`border-t ${isOwner ? "cursor-pointer hover:bg-slate-50" : ""} ${s.isActive ? "" : "opacity-50"}`}>
+                className={`border-t ${isOwner ? "cursor-pointer hover:bg-raised" : ""} ${s.isActive ? "" : "opacity-50"}`}>
                 <td className={`p-2 ${mono}`}>{s.supplierCode}</td><td>{s.name}{!s.isActive && " (inactive)"}</td><td className={mono}>{s.whatsappPhone}</td>
                 {isOwner && <td className={`${mono} text-right`}>{formatPaisa(s.currentBalancePaisa)}</td>}
               </tr>
@@ -262,7 +262,7 @@ function Suppliers({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
         </table>
       </div>
       {isOwner && (
-        <div className="col-span-2 space-y-2 rounded border bg-panel p-3">
+        <div className="col-span-2 space-y-2 tz-section">
           <b>{sel ? `Edit ${sel.supplierCode}` : "New supplier"}</b>
           <input className={`${input} w-full`} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Name" />
           <input className={`${input} w-full`} value={form.whatsappPhone} onChange={(e) => setForm({ ...form, whatsappPhone: e.target.value })} placeholder="WhatsApp e.g. 0300 1234567" />
@@ -288,13 +288,13 @@ function ShareQueue({ onError }: ErrProps) {
   }
   return (
     <div className="text-sm">
-      <p className="mb-2 text-slate-600">Approved POs waiting to be sent on WhatsApp. Failed attempts are retried here.</p>
-      <ul className="divide-y rounded border bg-panel">
-        {jobs.length === 0 && <li className="p-3 text-slate-500">Nothing waiting</li>}
+      <p className="mb-2 text-muted">Approved POs waiting to be sent on WhatsApp. Failed attempts are retried here.</p>
+      <ul className="divide-y tz-card">
+        {jobs.length === 0 && <li className="p-3 text-muted">Nothing waiting</li>}
         {jobs.map((j) => (
           <li key={j.jobId} className="flex items-center gap-3 p-2">
             <b className={mono}>{j.poNumber}</b>
-            <span className="text-xs text-slate-600">attempts {j.attempts}{j.lastError && ` · ${j.lastError}`}</span>
+            <span className="text-xs text-muted">attempts {j.attempts}{j.lastError && ` · ${j.lastError}`}</span>
             <button className={`${btnLight} ml-auto`} onClick={() => void send(j)}>Send now</button>
           </li>
         ))}

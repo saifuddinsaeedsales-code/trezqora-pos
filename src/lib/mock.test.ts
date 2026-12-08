@@ -5,7 +5,7 @@ import { DEMO_LABEL, MOCK_MARKER, mockInvoke } from "./mock";
 const SCREEN_CALLS: [string, Record<string, unknown>][] = [
   ["app_status", {}], ["tx01_summary", {}], ["chain_health", {}], ["td_search", { text: "" }], ["td_get_medicine", { id: 1 }],
   ["td_list_discounts", {}], ["td_list_kits", {}], ["td_list_salts", {}], ["sup_list", {}], ["po_list", {}], ["po_pending_shares", {}],
-  ["claims_list", {}], ["recall_radar", {}], ["stock_batches", {}], ["shift_current", {}], ["pos_held_list", {}], ["cust_search", { text: "" }],
+  ["claims_list", {}], ["recall_radar", {}], ["stock_batches", {}], ["shift_current", {}], ["pos_held_list", {}], ["pos_draft_status", {}], ["cust_search", { text: "" }],
   ["ti_stock", {}], ["ti_expiry", {}], ["ti_blocked", {}], ["ti_dead_stock", {}], ["ti_discrepancies", {}], ["ti_count_list", {}],
   ["shift_list", {}], ["fin_vouchers", {}], ["fin_statement", { partyType: "CUSTOMER", partyId: 1 }],
   ["tv_users", {}], ["tv_compliance", {}], ["tv_fbr_queue", {}], ["tv_narcotics_report", {}], ["tv_recall_report", {}], ["tv_verify", {}],

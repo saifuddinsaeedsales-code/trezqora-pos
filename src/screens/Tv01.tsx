@@ -2,13 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { message, type Permissions } from "../lib/api";
 import {
   PERMISSION_KEYS, issueSummary, secondsLeft, tv, validAddress,
-  type BackupFile, type ComplianceView, type FbrJob, type LanStatus, type NarcoticsRow, type QuarantineRow, type RecallRow, type Report,
+  type BackupFile, type ComplianceView, type FbrJob, type LanStatus, type CounterRow, type NarcoticsRow, type QuarantineRow, type RecallRow, type Report,
   type RestoreReport, type UserRow, type VerifierReport,
 } from "../lib/tv";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
 import { clockText } from "../lib/deck";
-import { PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { Confirm, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 import { COPY_MAX, loadCopy, resetCopy, saveCopy, type HomeCopy } from "../lib/copy";
 import { profileApi, PROFILE_FIELDS, profileProblems, type PharmacyProfile } from "../lib/profile";
 
@@ -20,12 +20,12 @@ export default function Tv01({ initialTab }: EntryProps = {}) {
   const tab = pickTab(TABS, initialTab, "Rights");
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
-  if (!isOwner) return <p className="text-slate-600">TV01 is Owner-only.</p>;
+  if (!isOwner) return <p className="text-muted">TV01 is Owner-only.</p>;
   const props = { onError: (m: string) => { setOk(""); setErr(m); }, onOk: (m: string) => { setErr(""); setOk(m); } };
   return (
     <div className="mx-auto max-w-6xl">
-      {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
-      {ok && <p className="mb-2 rounded bg-green-100 px-3 py-2 text-sm text-green-800">{ok}</p>}
+      <ErrorBar text={err} />
+      {ok && <p className="mb-2 tz-alert tz-alert-ok text-sm text-accent-text">{ok}</p>}
       {tab === "Rights" && <Rights {...props} />}
       {tab === "Compliance" && <ComplianceTab {...props} />}
       {tab === "Reports" && <Reports {...props} />}
@@ -56,11 +56,11 @@ function Rights({ onError, onOk }: P) {
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2 text-sm"><span>Every change needs the Owner PIN and is audit-logged:</span><PinBox pin={pin} setPin={setPin} /></div>
-      <table className="w-full rounded border bg-panel text-sm">
+      <table className="tz-table tz-card overflow-hidden">
         <thead><tr className="text-left"><th>User</th><th>Role</th>{PERMISSION_KEYS.map(([k, label]) => <th key={k} className="px-1 text-center align-bottom text-xs font-normal">{label}</th>)}<th /></tr></thead>
         <tbody>
           {users.map((u) => (
-            <tr key={u.id} className={`border-t ${u.isActive ? "" : "text-slate-400"}`}>
+            <tr key={u.id} className={`border-t ${u.isActive ? "" : "text-muted"}`}>
               <td>{u.fullName} <span className="text-xs">({u.username})</span>{!u.isActive && <b className="ml-1 text-xs">INACTIVE</b>}</td>
               <td>{u.role}</td>
               {PERMISSION_KEYS.map(([k]) => (
@@ -78,8 +78,8 @@ function Rights({ onError, onOk }: P) {
           ))}
         </tbody>
       </table>
-      <p className="text-xs text-slate-500">Cost, profit and blind-closing figures stay hidden from cashiers whatever is ticked. Changes apply to an open session at once.</p>
-      <form className="flex flex-wrap items-end gap-2 rounded border bg-panel p-3 text-sm" onSubmit={(e) => { e.preventDefault(); void run(() => tv.createUser(pin, { ...nu, permissions: { pos_sale: true } }), "Cashier created"); setNu({ username: "", fullName: "", pin: "" }); }}>
+      <p className="text-xs text-muted">Cost, profit and blind-closing figures stay hidden from cashiers whatever is ticked. Changes apply to an open session at once.</p>
+      <form className="flex flex-wrap items-end gap-2 tz-section text-sm" onSubmit={(e) => { e.preventDefault(); void run(() => tv.createUser(pin, { ...nu, permissions: { pos_sale: true } }), "Cashier created"); setNu({ username: "", fullName: "", pin: "" }); }}>
         <b className="w-full">New cashier</b>
         <input className={input} placeholder="username" value={nu.username} onChange={(e) => setNu({ ...nu, username: e.target.value })} />
         <input className={input} placeholder="Full name" value={nu.fullName} onChange={(e) => setNu({ ...nu, fullName: e.target.value })} />
@@ -108,24 +108,24 @@ function ComplianceTab({ onError, onOk }: P) {
   const row = (k: keyof typeof s, title: string, note: string) => (
     <div className="flex items-start gap-3 border-t py-2">
       <button className={s[k] ? btn : btnLight} onClick={() => void toggle(k)}>{s[k] ? "ON" : "OFF"}</button>
-      <div><b>{title}</b><p className="text-xs text-slate-600">{note}</p></div>
+      <div><b>{title}</b><p className="text-xs text-muted">{note}</p></div>
     </div>
   );
   return (
     <div className="space-y-4 text-sm">
-      <div className="rounded border bg-panel p-3">
+      <div className="tz-section">
         <div className="mb-2 flex items-center gap-2"><span>Owner PIN for changes:</span><PinBox pin={pin} setPin={setPin} /></div>
         {row("drap2dEnabled", "DRAP 2D Track & Trace", "Blind verify of every pack is mandatory at the counter when ON.")}
         {row("fbrPosEnabled", "FBR Tier-1 POS", "New sales are marked FBR PENDING and queued. Nothing is sent: FBR integration is not configured (needs FBR registration).")}
         {row("srbTaxEnabled", "SRB / provincial tax slabs", "Records that provincial slabs apply. Tax always comes from each medicine's line-level tax_bp.")}
       </div>
-      <div className="rounded border bg-panel p-3">
+      <div className="tz-section">
         <div className="mb-2 flex items-center gap-3">
           <b>FBR offline queue</b><span>{view.fbrPending} pending</span>
-          <span className="rounded bg-amber-100 px-2 text-xs">Transport: not configured (no live sending)</span>
+          <span className="rounded bg-warn px-2 text-xs">Transport: not configured (no live sending)</span>
           <button className={btnLight} onClick={() => void tv.fbrRetry().then((r) => { onOk(`Tried ${r.attempted}; still pending ${r.stillPending}`); load(); }).catch((e) => onError(message(e)))}>Retry now</button>
         </div>
-        <table className="w-full text-xs">
+        <table className="tz-table text-xs">
           <thead><tr className="text-left"><th>Invoice</th><th>Status</th><th>Attempts</th><th>Next try (UTC)</th><th>Last error</th></tr></thead>
           <tbody>{jobs.map((j) => <tr key={j.id} className="border-t"><td className={mono}>{j.invoiceNumber}</td><td>{j.status}</td><td>{j.attempts}</td><td>{j.nextAttemptAt}</td><td>{j.lastError}</td></tr>)}</tbody>
         </table>
@@ -148,7 +148,7 @@ function Reports({ onError }: P) {
   const reveal = (p: string) => tv.reveal(p).catch((e) => onError(message(e)));
   return (
     <div className="space-y-4 text-sm">
-      <div className="rounded border bg-panel p-3">
+      <div className="tz-section">
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <b>Narcotics register</b>
           <input type="date" className={input} value={from} onChange={(e) => setFrom(e.target.value)} />
@@ -157,7 +157,7 @@ function Reports({ onError }: P) {
           {narc?.pdfPath && <button className={btnLight} onClick={() => void reveal(narc.pdfPath)}>Show PDF</button>}
         </div>
         {narc && (
-          <table className="w-full text-xs">
+          <table className="tz-table text-xs">
             <thead><tr className="text-left"><th>Date</th><th>Medicine</th><th>Batch</th><th>Type</th><th>Ref</th><th className="text-right">In</th><th className="text-right">Out</th><th className="text-right">Balance</th><th>Patient / Doctor / Rx</th></tr></thead>
             <tbody>{narc.rows.map((r, i) => (
               <tr key={i} className="border-t"><td>{r.localDate}</td><td>{r.medicine}</td><td>{r.batchNumber}</td><td>{r.entryType}</td><td className={mono}>{r.refNumber}</td>
@@ -167,14 +167,14 @@ function Reports({ onError }: P) {
           </table>
         )}
       </div>
-      <div className="rounded border bg-panel p-3">
+      <div className="tz-section">
         <div className="mb-2 flex items-center gap-2">
           <b>DRAP recall report</b>
           <button className={btn} onClick={() => void tv.recalls().then(setRec).catch((e) => onError(message(e)))}>Build PDF</button>
           {rec?.pdfPath && <button className={btnLight} onClick={() => void reveal(rec.pdfPath)}>Show PDF</button>}
         </div>
         {rec && (
-          <table className="w-full text-xs">
+          <table className="tz-table text-xs">
             <thead><tr className="text-left"><th>Date</th><th>Recall</th><th>Medicine</th><th>Batch</th><th>Reason</th><th className="text-right">Stock left</th><th className="text-right">Sold</th><th className="text-right">Invoices</th></tr></thead>
             <tbody>{rec.rows.map((r) => (
               <tr key={r.recallRef} className="border-t"><td>{r.localDate}</td><td>{r.recallRef}</td><td>{r.medicine}</td><td>{r.batchNumber}</td><td>{r.reason}</td>
@@ -203,12 +203,12 @@ function Verifier({ onError }: P) {
       <button className={btn} disabled={busy} onClick={() => { setBusy(true); void tv.verify().then(keep).catch((e) => onError(message(e))).finally(() => setBusy(false)); }}>
         {busy ? "Verifying…" : "Verify everything now"}
       </button>
-      <p className="text-xs text-slate-600">Checks every hash chain and items digest, payments = invoice totals, stock cache = movements, party balances = ledger, narcotics register = controlled stock. It never repairs anything.</p>
+      <p className="text-xs text-muted">Checks every hash chain and items digest, payments = invoice totals, stock cache = movements, party balances = ledger, narcotics register = controlled stock. It never repairs anything.</p>
       {r && (r.ok ? (
-        <p className="rounded bg-green-100 p-3 text-green-800">All checks pass: {r.chainsChecked} chains, {r.rowsChecked} rows.</p>
+        <p className="rounded bg-primary-soft p-3 text-accent-text">All checks pass: {r.chainsChecked} chains, {r.rowsChecked} rows.</p>
       ) : (
-        <div className="rounded border-2 border-red-600 bg-red-50 p-3">
-          <b className="text-red-700">RED TAMPER ALERT — {issueSummary(r.issues)}</b>
+        <div className="rounded border-2 border-danger bg-danger-soft p-3">
+          <b className="text-danger">RED TAMPER ALERT — {issueSummary(r.issues)}</b>
           <ul className="mt-2 list-disc pl-5 text-xs">{r.issues.slice(0, 200).map((i, n) => <li key={n}><b>{i.kind}</b> {i.detail}</li>)}</ul>
         </div>
       ))}
@@ -221,13 +221,14 @@ function Verifier({ onError }: P) {
 function Checks({ r }: { r: RestoreReport }) {
   return (
     <ul className="mt-2 text-xs">
-      {r.checks.map((c) => <li key={c.name} className={c.ok ? "text-green-700" : "text-red-700"}>{c.ok ? "✓" : "✗"} {c.name}: {c.detail}</li>)}
+      {r.checks.map((c) => <li key={c.name} className={c.ok ? "text-accent-text" : "text-danger"}><b>{c.ok ? "PASS" : "FAIL"}</b> {c.name}: {c.detail}</li>)}
     </ul>
   );
 }
 
 function Vault({ onError, onOk }: P) {
   const refreshStatus = useApp((s) => s.refresh);
+  const [ask, setAsk] = useState(false);
   const [files, setFiles] = useState<BackupFile[]>([]);
   const [path, setPath] = useState("");
   const [code, setCode] = useState("");
@@ -237,30 +238,29 @@ function Vault({ onError, onOk }: P) {
   useUnsaved("recovery code", code.trim() !== "" && !check?.restored);
   return (
     <div className="space-y-4 text-sm">
-      <div className="rounded border bg-panel p-3">
+      <div className="tz-section">
         <b>Backups found</b>
         <ul className="mt-2 max-h-60 overflow-auto text-xs">
           {files.map((f) => (
-            <li key={f.path} className={`cursor-pointer border-t p-1 ${path === f.path ? "bg-slate-100" : ""}`} onClick={() => { setPath(f.path); setCheck(null); }}>
+            <li key={f.path} className={`cursor-pointer border-t p-1 ${path === f.path ? "bg-raised" : ""}`} onClick={() => { setPath(f.path); setCheck(null); }}>
               <span className={mono}>{f.name}</span> · {(f.sizeBytes / 1024).toFixed(0)} KB · {f.recordedSha ? "SHA-256 recorded" : "no SHA-256 record here"}
             </li>
           ))}
-          {files.length === 0 && <li className="text-slate-500">No backup files in the configured folders.</li>}
+          {files.length === 0 && <li className="text-muted">No backup files in the configured folders.</li>}
         </ul>
       </div>
-      <div className="space-y-2 rounded border bg-panel p-3">
+      <div className="space-y-2 tz-section">
         <b>1-Click Disaster Recovery</b>
         <input className={`${input} w-full`} placeholder="Backup file path" value={path} onChange={(e) => { setPath(e.target.value); setCheck(null); }} />
         <input className={`${input} w-full`} placeholder="Owner recovery code" value={code} onChange={(e) => setCode(e.target.value)} />
         <div className="flex items-center gap-2">
           <button className={btnLight} disabled={!path || !code} onClick={() => void tv.restoreCheck(path, code).then(setCheck).catch((e) => onError(message(e)))}>Check backup</button>
           <PinBox pin={pin} setPin={setPin} />
-          <button className={btn} disabled={!check?.ok} onClick={() => {
-            if (!window.confirm("Replace the live database with this backup? The current files are kept beside it.")) return;
-            void tv.restore(path, code, pin).then((r) => { setCheck(r); if (r.restored) onOk("Restored. Sign in again."); void refreshStatus(); }).catch((e) => onError(message(e)));
-          }}>Restore</button>
+          <button className={btn} disabled={!check?.ok} onClick={() => setAsk(true)}>Restore</button>
+          {ask && <Confirm title="Replace the live database?" text="The backup replaces the live database. The current files are kept beside it." yes="Restore now" onNo={() => setAsk(false)}
+            onYes={() => { setAsk(false); void tv.restore(path, code, pin).then((r) => { setCheck(r); if (r.restored) onOk("Restored. Sign in again."); void refreshStatus(); }).catch((e) => onError(message(e))); }} />}
         </div>
-        <p className="text-xs text-slate-600">The backup is checked first (SHA-256, recovery code, integrity, every hash chain and cross-check). Nothing is switched unless all pass.</p>
+        <p className="text-xs text-muted">The backup is checked first (SHA-256, recovery code, integrity, every hash chain and cross-check). Nothing is switched unless all pass.</p>
         {check && <Checks r={check} />}
       </div>
     </div>
@@ -271,6 +271,7 @@ function Vault({ onError, onOk }: P) {
 
 function Lan({ onError, onOk }: P) {
   const [st, setSt] = useState<LanStatus | null>(null);
+  const [retire, setRetire] = useState<CounterRow | null>(null);
   const [pin, setPin] = useState("");
   const [code, setCode] = useState<{ code: string; expiresAt: string } | null>(null);
   const [left, setLeft] = useState(0);
@@ -288,18 +289,18 @@ function Lan({ onError, onOk }: P) {
   const primary = st.local.isPrimary;
   return (
     <div className="space-y-4 text-sm">
-      <div className="rounded border bg-panel p-3">
+      <div className="tz-section">
         <p>This counter: <b>C{st.local.selfCounterId}</b> ({primary ? "main counter" : "secondary"}) · Sync {st.local.lanEnabled ? "on" : "off"}
           {primary && <> · Server {st.serverAddress ?? "starting…"}</>}
           {!primary && <> · Waiting to send: {st.pendingPush}</>}</p>
-        {st.lastSync && <p className={st.lastSync.ok ? "text-green-700" : "text-red-700"}>Last sync {st.lastSync.at} UTC: {st.lastSync.ok ? `sent ${st.lastSync.pushed}, received ${st.lastSync.pulled}` : st.lastSync.error}</p>}
+        {st.lastSync && <p className={st.lastSync.ok ? "text-accent-text" : "text-danger"}>Last sync {st.lastSync.at} UTC: {st.lastSync.ok ? `sent ${st.lastSync.pushed}, received ${st.lastSync.pulled}` : st.lastSync.error}</p>}
         <div className="mt-2 flex items-center gap-2"><span>Owner PIN:</span><PinBox pin={pin} setPin={setPin} /></div>
       </div>
       {primary ? (
         <>
-          <div className="space-y-2 rounded border bg-panel p-3">
+          <div className="space-y-2 tz-section">
             <b>Network access</b>
-            <p className="text-xs text-slate-600">OFF (default): the sync server listens on 127.0.0.1 only. Turn ON to let paired counters on this network connect. Every request is encrypted and signed.</p>
+            <p className="text-xs text-muted">OFF (default): the sync server listens on 127.0.0.1 only. Turn ON to let paired counters on this network connect. Every request is encrypted and signed.</p>
             <div className="flex items-center gap-2">
               <button className={st.local.listenLan ? btn : btnLight} onClick={() => void tv.setListen(pin, !st.local.listenLan, Number(port)).then(() => { onOk("Saved"); setTimeout(load, 1500); }).catch((e) => onError(message(e)))}>
                 {st.local.listenLan ? "ON" : "OFF"}
@@ -307,19 +308,19 @@ function Lan({ onError, onOk }: P) {
               <span>Port</span><input className={`${input} w-24`} value={port} onChange={(e) => setPort(e.target.value)} />
             </div>
           </div>
-          <div className="space-y-2 rounded border bg-panel p-3">
+          <div className="space-y-2 tz-section">
             <b>Pair a new counter</b>
             {code && left > 0 && st.pairingOpen ? (
-              <p>Type this code on the new counter: <span className="ml-2 rounded bg-slate-100 px-3 py-1 text-2xl font-bold tracking-widest">{code.code}</span> <span className="ml-2 text-xs">{left}s left · wrong tries {st.pairingWrongAttempts}/5</span>
+              <p>Type this code on the new counter: <span className="ml-2 rounded bg-raised px-3 py-1 text-2xl font-bold tracking-widest">{code.code}</span> <span className="ml-2 text-xs">{left}s left · wrong tries {st.pairingWrongAttempts}/5</span>
                 <button className={`${btnLight} ml-3`} onClick={() => void tv.pairingCancel().then(() => setCode(null))}>Cancel</button></p>
             ) : (
               <button className={btn} onClick={() => void tv.pairingStart(pin).then((c) => { setCode(c); setLeft(secondsLeft(c.expiresAt)); load(); }).catch((e) => onError(message(e)))}>Show pairing code</button>
             )}
-            {code && !st.pairingOpen && <p className="text-xs text-slate-600">Pairing window closed (used, expired, or 5 wrong codes).</p>}
+            {code && !st.pairingOpen && <p className="text-xs text-muted">Pairing window closed (used, expired, or 5 wrong codes).</p>}
           </div>
         </>
       ) : (
-        <div className="space-y-2 rounded border bg-panel p-3">
+        <div className="space-y-2 tz-section">
           <b>Main counter address</b>
           <div className="flex items-center gap-2">
             <input className={`${input} w-56`} placeholder="192.168.1.10:47815" value={addr} onChange={(e) => setAddr(e.target.value)} />
@@ -328,13 +329,15 @@ function Lan({ onError, onOk }: P) {
           </div>
         </div>
       )}
-      <table className="w-full rounded border bg-panel text-sm">
+      <table className="tz-table tz-card overflow-hidden">
         <thead><tr className="text-left"><th>Counter</th><th>Name</th><th>Role</th><th>Paired</th><th>Last seen (UTC)</th><th>Active</th><th /></tr></thead>
         <tbody>{st.counters.map((c) => (
           <tr key={c.id} className="border-t"><td className={mono}>{c.counterCode}</td><td>{c.counterName}</td><td>{c.isPrimary ? "Main" : "Secondary"}</td><td>{c.pairedAt ?? ""}</td><td>{c.lastSeenAt}</td><td>{c.isActive ? "Yes" : "No"}</td>
-            <td>{primary && !c.isPrimary && c.isActive && <button className={btnLight} onClick={() => { if (window.confirm(`Retire ${c.counterCode}? Its key stops working at once.`)) void tv.deactivateCounter(pin, c.id).then(load).catch((e) => onError(message(e))); }}>Retire</button>}</td></tr>
+            <td>{primary && !c.isPrimary && c.isActive && <button className={btnLight} onClick={() => setRetire(c)}>Retire</button>}</td></tr>
         ))}</tbody>
       </table>
+      {retire && <Confirm title={`Retire ${retire.counterCode}?`} text="Its key stops working at once." yes="Retire counter" onNo={() => setRetire(null)}
+        onYes={() => { const c = retire; setRetire(null); void tv.deactivateCounter(pin, c.id).then(load).catch((e) => onError(message(e))); }} />}
       <Quarantine onError={onError} />
     </div>
   );
@@ -346,12 +349,12 @@ function Quarantine({ onError }: { onError: (m: string) => void }) {
   useEffect(() => { tv.quarantine().then(setRows).catch((e) => onError(message(e))); }, [onError]);
   if (!rows) return null;
   return (
-    <div className="space-y-1 rounded border bg-panel p-3">
+    <div className="space-y-1 tz-section">
       <b>Sync quarantine</b>
-      {rows.length === 0 ? <p className="text-xs text-slate-600">Nothing held. Every row from other counters was applied.</p> : (
+      {rows.length === 0 ? <p className="text-xs text-muted">Nothing held. Every row from other counters was applied.</p> : (
         <>
-          <p className="text-xs text-slate-600">{rows.length} row(s) from other counters are held because they conflict with data here. They are kept exactly as received; nothing was discarded or merged.</p>
-          <table className="w-full text-xs">
+          <p className="text-xs text-muted">{rows.length} row(s) from other counters are held because they conflict with data here. They are kept exactly as received; nothing was discarded or merged.</p>
+          <table className="tz-table text-xs">
             <thead><tr className="text-left"><th>From</th><th>Record</th><th>Change</th><th>Reason</th><th>Waits on</th><th>Held at (UTC)</th></tr></thead>
             <tbody>{rows.map((r) => (
               <tr key={r.id} className="border-t"><td className={mono}>{r.originCounter}</td><td className={mono}>{r.entityTable} {r.entityId}</td><td>{r.operation}</td><td>{r.reason}</td><td className={mono}>{r.dependsOn}</td><td>{r.heldAt}</td></tr>
@@ -387,21 +390,21 @@ function ProfileForm({ onError, onOk }: P) {
   }
   return (
     <div className="grid gap-3 text-sm md:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
-      <div className="space-y-2 rounded border bg-panel p-3">
+      <div className="space-y-2 tz-section">
         {PROFILE_FIELDS.map((f) => (
           <label key={f.key} className="block">
             {f.label}
             <input className={`${input} mt-1 w-full`} maxLength={f.max} value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
           </label>
         ))}
-        {problems.map((p) => <p key={p} className="text-red-700">⚠ {p}</p>)}
+        {problems.map((p) => <p key={p} role="alert" className="text-danger">{p}</p>)}
         <div className="flex gap-2">
           <PinBox pin={pin} setPin={setPin} />
           <button className={btn} disabled={!dirty || !pin || problems.length > 0} onClick={() => void save()}>Save profile</button>
         </div>
       </div>
       <div>
-        <p className="mb-1 text-xs text-mute">Top and bottom of a customer bill</p>
+        <p className="mb-1 text-xs text-muted">Top and bottom of a customer bill</p>
         <div className="thermal text-center break-words">
           <div className="font-bold">{form.name}</div>
           <div>{form.address}</div>
@@ -432,10 +435,10 @@ function ScreenText() {
   const apply = (next: HomeCopy, text: string) => { setSaved(next); setForm(next); setNote(text); };
   return (
     <div className="space-y-3 text-sm">
-      <p className="text-slate-500">Saved on this computer. A line left empty shows the default text.</p>
+      <p className="text-muted">Saved on this computer. A line left empty shows the default text.</p>
       <div className="grid gap-3 md:grid-cols-2">
         {TEXT_GROUPS.map((g) => (
-          <fieldset key={g.title} className="space-y-2 rounded border bg-panel p-3">
+          <fieldset key={g.title} className="space-y-2 tz-section">
             <legend className="px-1 font-bold">{g.title}</legend>
             {g.fields.map(([k, label]) => (
               <label key={k} className="block">
@@ -449,7 +452,7 @@ function ScreenText() {
       <div className="flex items-center gap-2">
         <button className={btn} onClick={() => { saveCopy(form); apply(loadCopy(), "Saved."); }}>Save text</button>
         <button className={btnLight} onClick={() => apply(resetCopy(), "Default text restored.")}>Reset to default</button>
-        {note && <span role="status" className="text-green-700">{note}</span>}
+        {note && <span role="status" className="text-accent-text">{note}</span>}
       </div>
     </div>
   );

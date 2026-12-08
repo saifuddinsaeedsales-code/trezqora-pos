@@ -30,11 +30,11 @@ const T0: &str = "2026-12-07 10:00:00";
 
 pub(crate) struct Shop {
     pub(crate) f: Fx,
-    paths: AppPaths,
-    sk: SigningKey,
-    pk: VerifyingKey,
-    probe: FixedProbe,
-    recovery_code: String,
+    pub(crate) paths: AppPaths,
+    pub(crate) sk: SigningKey,
+    pub(crate) pk: VerifyingKey,
+    pub(crate) probe: FixedProbe,
+    pub(crate) recovery_code: String,
 }
 
 fn probe(tag: &str) -> FixedProbe {
@@ -965,7 +965,7 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
     // Fresh.
     let mut fresh = db::open_in_memory(&key()).unwrap();
     let applied = migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
-    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3"]);
+    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4"]);
     assert_eq!(
         fresh
             .query_row("SELECT lan_enabled + applying + listen_lan FROM lan_local", [], |r| r
@@ -985,8 +985,8 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
     })
     .unwrap();
     assert!(called.get());
-    assert_eq!(applied, vec!["5.2.2", "5.2.3"]);
-    assert_eq!(versions(&old), vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3"]);
+    assert_eq!(applied, vec!["5.2.2", "5.2.3", "5.2.4"]);
+    assert_eq!(versions(&old), vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4"]);
     assert_eq!(
         old.query_row("SELECT username FROM users WHERE id = 1", [], |r| r.get::<_, String>(0))
             .unwrap(),

@@ -7,7 +7,7 @@ import {
 } from "../lib/tp";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { NoRight, MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { NoRight, MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar, StatusPill, AlertBar } from "./ui";
 
 const TABS = ["Receive (GRN)", "Urgent receive", "Return to supplier", "Claims", "Write-off", "Recall"] as const;
 type Tab = (typeof TABS)[number];
@@ -27,7 +27,7 @@ export default function Tm01({ initialTab }: EntryProps = {}) {
   if (!tabs.includes(tab)) return <NoRight />;
   return (
     <div className="mx-auto max-w-6xl">
-      {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
+      <ErrorBar text={err} />
       {tab === "Receive (GRN)" && <Receive onError={setErr} />}
       {tab === "Urgent receive" && <Urgent onError={setErr} />}
       {tab === "Return to supplier" && <ReturnOut onError={setErr} />}
@@ -74,9 +74,9 @@ const RowHead = () => (
 function ResultNote({ r }: { r: GrnResult }) {
   return (
     <div className="mt-3 space-y-1">
-      <p className="rounded bg-green-50 px-3 py-2 text-sm">Posted <b className={mono}>{r.grnNumber}</b> against {r.poNumber} (now {r.poStatus}). Paid cost PKR {formatPaisa(r.totalCostPaisa)}, {r.batchIds.length} batch(es).</p>
+      <p className="tz-alert tz-alert-ok text-sm">Posted <b className={mono}>{r.grnNumber}</b> against {r.poNumber} (now {r.poStatus}). Paid cost PKR {formatPaisa(r.totalCostPaisa)}, {r.batchIds.length} batch(es).</p>
       {r.coldChainItems.length > 0 && (
-        <p className="rounded bg-blue-600 px-3 py-2 text-sm font-semibold text-white">❄ Cold chain: put these in the fridge/freezer first: {r.coldChainItems.join(", ")}</p>
+        <AlertBar tone="cold" label="COLD CHAIN">Put these in the fridge or freezer first: {r.coldChainItems.join(", ")}</AlertBar>
       )}
     </div>
   );
@@ -123,24 +123,24 @@ function Receive({ onError }: ErrProps) {
 
   return (
     <div className="grid grid-cols-6 gap-4 text-sm">
-      <ul className="col-span-1 max-h-[70vh] divide-y overflow-auto rounded border bg-panel">
-        {pos.length === 0 && <li className="p-2 text-slate-500">No approved POs to receive</li>}
+      <ul className="col-span-1 max-h-[70vh] divide-y overflow-auto tz-card">
+        {pos.length === 0 && <li className="p-2 text-muted">No approved POs to receive</li>}
         {pos.map((p) => (
-          <li key={p.id} onClick={() => pick(p)} className={`cursor-pointer p-2 hover:bg-slate-50 ${po?.id === p.id ? "bg-slate-100" : ""}`}>
-            <b className={mono}>{p.poNumber}</b><div className="text-xs text-slate-600">{p.supplierName} · {p.status}</div>
+          <li key={p.id} onClick={() => pick(p)} className={`cursor-pointer p-2 hover:bg-raised ${po?.id === p.id ? "bg-raised" : ""}`}>
+            <b className={mono}>{p.poNumber}</b><div className="text-xs text-muted">{p.supplierName} · {p.status}</div>
           </li>
         ))}
       </ul>
       <div className="col-span-5">
         {done && <ResultNote r={done} />}
         {po && (
-          <div className="rounded border bg-panel p-3">
+          <div className="tz-section">
             <div className="mb-2 flex items-center gap-2">
-              <b>Receive {po.poNumber}</b> <span className="text-slate-600">{po.supplierName}</span>
+              <b>Receive {po.poNumber}</b> <span className="text-muted">{po.supplierName}</span>
               <input className={`${input} ml-auto w-48`} value={invoice} onChange={(e) => setInvoice(e.target.value)} placeholder="Supplier invoice no." />
             </div>
-            <table className="w-full">
-              <thead className="text-left text-xs text-slate-500"><tr><th>Item / open qty</th>{<RowHead />}</tr></thead>
+            <table className="tz-table">
+              <thead><tr><th>Item / open qty</th>{<RowHead />}</tr></thead>
               <tbody>
                 {rows.map((r) => {
                   const l = item(r.ref);
@@ -148,11 +148,11 @@ function Receive({ onError }: ErrProps) {
                   const o = openQty(l);
                   const bad = (r.batch || r.boxes || r.loose || r.foc) && parseRow(r, l.eaPerBox).problems.length > 0;
                   return (
-                    <tr key={r.key} className={`border-t ${bad || over.includes(l) ? "bg-red-50" : isColdChain(l.storageTemp) ? "bg-blue-50" : ""}`}>
+                    <tr key={r.key} className={`border-t ${bad || over.includes(l) ? "bg-danger-soft" : isColdChain(l.storageTemp) ? "bg-cold-soft" : ""}`}>
                       <td>
-                        {isColdChain(l.storageTemp) && "❄ "}{l.brandName} {l.strength}
-                        <div className="text-xs text-slate-500">open {eaLabel(o.paid, l.eaPerBox)}{o.foc ? ` + FOC ${o.foc}` : ""}</div>
-                        {bad && <div className="text-xs font-bold text-red-700">⚠ check {parseRow(r, l.eaPerBox).problems.join(", ")}</div>}
+                        {isColdChain(l.storageTemp) && <><StatusPill kind="COLD CHAIN" />{" "}</>}{l.brandName} {l.strength}
+                        <div className="text-xs text-muted">open {eaLabel(o.paid, l.eaPerBox)}{o.foc ? ` + FOC ${o.foc}` : ""}</div>
+                        {bad && <div className="text-xs font-bold text-danger">Check {parseRow(r, l.eaPerBox).problems.join(", ")}</div>}
                       </td>
                       <RowCells r={r} set={set(r.key)} />
                       <td><button className="text-xs underline" title="Second batch for this item" onClick={() => setRows((rs) => { const i = rs.findIndex((x) => x.key === r.key); return [...rs.slice(0, i + 1), blankRow(r.ref), ...rs.slice(i + 1)]; })}>+batch</button></td>
@@ -161,8 +161,8 @@ function Receive({ onError }: ErrProps) {
                 })}
               </tbody>
             </table>
-            {over.length > 0 && <p className="mt-2 text-xs text-red-700">More than the open quantity for: {over.map((l) => l.brandName).join(", ")}</p>}
-            <p className="mt-2 text-xs text-slate-500">Leave a row empty to skip it. FOC goes into its own zero-cost batch. A different cost or MRP makes a new batch.</p>
+            {over.length > 0 && <p className="mt-2 text-xs text-danger">More than the open quantity for: {over.map((l) => l.brandName).join(", ")}</p>}
+            <p className="mt-2 text-xs text-muted">Leave a row empty to skip it. FOC goes into its own zero-cost batch. A different cost or MRP makes a new batch.</p>
             <button className={`${btn} mt-2`} disabled={!ok} onClick={() => void post()}>Post GRN</button>
           </div>
         )}
@@ -200,8 +200,8 @@ function Urgent({ onError }: ErrProps) {
     } catch (e) { onError(message(e)); }
   }
   return (
-    <div className="rounded border bg-panel p-3 text-sm">
-      <p className="mb-2 text-slate-600">For stock that arrives without a PO. An URGENT PO is created and approved in your name, then received. The Owner sees it in the audit log.</p>
+    <div className="tz-section text-sm">
+      <p className="mb-2 text-muted">For stock that arrives without a PO. An URGENT PO is created and approved in your name, then received. The Owner sees it in the audit log.</p>
       <div className="mb-2 flex gap-2">
         <select className={input} value={supplierId} onChange={(e) => setSupplierId(Number(e.target.value))}>
           <option value={0}>Choose supplier…</option>
@@ -210,12 +210,12 @@ function Urgent({ onError }: ErrProps) {
         <input className={`${input} w-48`} value={invoice} onChange={(e) => setInvoice(e.target.value)} placeholder="Supplier invoice no." />
         <div className="flex-1"><MedPicker onPick={(h) => void add(h.id)} onError={onError} /></div>
       </div>
-      <table className="w-full">
-        <thead className="text-left text-xs text-slate-500"><tr><th>Item</th><RowHead /></tr></thead>
+      <table className="tz-table">
+        <thead><tr><th>Item</th><RowHead /></tr></thead>
         <tbody>
           {rows.map((r, i) => (
-            <tr key={r.key} className={`border-t ${parsed[i].problems.length ? "bg-red-50" : ""}`}>
-              <td>{r.label} <span className="text-xs text-slate-500">({r.eaPerBox}/box)</span>{parsed[i].problems.length > 0 && <div className="text-xs font-bold text-red-700">⚠ check {parsed[i].problems.join(", ")}</div>}</td>
+            <tr key={r.key} className={`border-t ${parsed[i].problems.length ? "bg-danger-soft" : ""}`}>
+              <td>{r.label} <span className="text-xs text-muted">({r.eaPerBox}/box)</span>{parsed[i].problems.length > 0 && <div className="text-xs font-bold text-danger">Check {parsed[i].problems.join(", ")}</div>}</td>
               <RowCells r={r} set={(k, v) => setRows((rs) => rs.map((x) => (x.key === r.key ? { ...x, [k]: v } : x)))} />
               <td><button className="text-xs underline" onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}>remove</button></td>
             </tr>
@@ -248,7 +248,7 @@ function ReturnOut({ onError }: ErrProps) {
     } catch (e) { onError(message(e)); }
   }
   return (
-    <div className="rounded border bg-panel p-3 text-sm">
+    <div className="tz-section text-sm">
       <div className="flex gap-2">
         <input className={`${input} w-56`} value={number} onChange={(e) => setNumber(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void find()} placeholder="GRN number e.g. GRN-000012" />
         <button className={btnLight} onClick={() => void find()}>Find</button>
@@ -256,16 +256,16 @@ function ReturnOut({ onError }: ErrProps) {
       {grn && (
         <>
           <p className="mt-2"><b className={mono}>{grn.grnNumber}</b> · {grn.supplierName} · {grn.poNumber} · {grn.createdAt.slice(0, 10)}</p>
-          <table className="mt-2 w-full">
-            <thead className="text-left text-xs text-slate-500"><tr><th>Item</th><th>Batch</th><th>Expiry</th><th>Type</th><th>Remaining</th><th>Return EA</th></tr></thead>
+          <table className="tz-table mt-2">
+            <thead><tr><th>Item</th><th>Batch</th><th>Expiry</th><th>Type</th><th>Remaining</th><th>Return EA</th></tr></thead>
             <tbody>
               {grn.batches.map((b) => {
                 const v = qty[b.batchId] ?? "";
                 const n = v.trim() ? Number(v) : 0;
                 const bad = v.trim() !== "" && (!Number.isInteger(n) || n < 0 || n > b.remainingEa);
                 return (
-                  <tr key={b.batchId} className={`border-t ${bad ? "bg-red-50" : ""}`}>
-                    <td>{b.brandName}{bad && <b className="ml-1 text-xs text-red-700">⚠ check quantity</b>}</td><td className={mono}>{b.batchNumber}</td><td>{b.expiryDate}</td><td>{b.isFoc ? "FOC" : "Paid"}{b.batchStatus !== "ACTIVE" && ` · ${b.batchStatus}`}</td>
+                  <tr key={b.batchId} className={`border-t ${bad ? "bg-danger-soft" : ""}`}>
+                    <td>{b.brandName}{bad && <b className="ml-1 text-xs text-danger">Check quantity</b>}</td><td className={mono}>{b.batchNumber}</td><td>{b.expiryDate}</td><td>{b.isFoc ? "FOC" : "Paid"}{b.batchStatus !== "ACTIVE" && ` · ${b.batchStatus}`}</td>
                     <td>{b.remainingEa}</td>
                     <td><input className={`${input} w-20`} disabled={b.remainingEa === 0} value={v} onChange={(e) => setQty({ ...qty, [b.batchId]: e.target.value })} /></td>
                   </tr>
@@ -276,7 +276,7 @@ function ReturnOut({ onError }: ErrProps) {
           <button className={`${btn} mt-2`} disabled={!ok} onClick={() => void post()}>Post return (RET-GP)</button>
         </>
       )}
-      {note && <p className="mt-2 rounded bg-green-50 px-3 py-2">{note}</p>}
+      {note && <p className="mt-2 tz-alert tz-alert-ok">{note}</p>}
     </div>
   );
 }
@@ -306,11 +306,11 @@ function Claims({ onError }: ErrProps) {
     <div className="grid grid-cols-5 gap-4 text-sm">
       <div className="col-span-3">
         <label className="mb-2 flex items-center gap-2"><input type="checkbox" checked={pendingOnly} onChange={(e) => setPendingOnly(e.target.checked)} /> Pending only</label>
-        <table className="w-full rounded border bg-panel">
-          <thead className="text-left text-xs text-slate-500"><tr><th className="p-2">Gate pass</th><th>Supplier</th><th className="text-right">Paid cost</th><th>Status</th><th className="text-right">Credit</th></tr></thead>
+        <table className="tz-table tz-card overflow-hidden">
+          <thead><tr><th className="p-2">Gate pass</th><th>Supplier</th><th className="text-right">Paid cost</th><th>Status</th><th className="text-right">Credit</th></tr></thead>
           <tbody>
             {claims.map((c) => (
-              <tr key={c.returnId} onClick={() => { setSel(c); setAmount(formatPaisa(c.totalPaidCostPaisa)); }} className={`cursor-pointer border-t hover:bg-slate-50 ${sel?.returnId === c.returnId ? "bg-slate-100" : ""}`}>
+              <tr key={c.returnId} onClick={() => { setSel(c); setAmount(formatPaisa(c.totalPaidCostPaisa)); }} className={`cursor-pointer border-t hover:bg-raised ${sel?.returnId === c.returnId ? "bg-raised" : ""}`}>
                 <td className={`p-2 ${mono}`}>{c.gatePassNumber}</td><td>{c.supplierName}</td><td className={`${mono} text-right`}>{formatPaisa(c.totalPaidCostPaisa)}</td>
                 <td>{c.claimStatus}</td><td className={`${mono} text-right`}>{c.settledCreditPaisa ? formatPaisa(c.settledCreditPaisa) : "—"}</td>
               </tr>
@@ -319,14 +319,14 @@ function Claims({ onError }: ErrProps) {
         </table>
       </div>
       {sel && sel.claimStatus === "PENDING" && (
-        <div className="col-span-2 space-y-2 rounded border bg-panel p-3">
+        <div className="col-span-2 space-y-2 tz-section">
           <b>Settle {sel.gatePassNumber}</b>
           <select className={`${input} w-full`} value={type} onChange={(e) => setType(e.target.value as typeof type)}>
             <option value="CREDIT_NOTE">Credit note (reduces what we owe)</option>
             <option value="REPLACEMENT">Replacement stock (link a GRN)</option>
           </select>
           {type === "CREDIT_NOTE"
-            ? <input className={`${input} w-full ${paisa === null ? "bg-red-50" : ""}`} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Credit amount (Rs)" />
+            ? <input className={`${input} w-full ${paisa === null ? "bg-danger-soft" : ""}`} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Credit amount (Rs)" />
             : <input className={`${input} w-full`} value={grnNo} onChange={(e) => setGrnNo(e.target.value)} placeholder="Replacement GRN number" />}
           <input className={`${input} w-full`} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes" />
           <button className={btn} disabled={type === "CREDIT_NOTE" ? !paisa : !grnNo.trim()} onClick={() => void settle()}>Settle</button>
@@ -360,7 +360,7 @@ function WriteOff({ onError }: ErrProps) {
     } catch (e) { setPin(""); onError(message(e)); }
   }
   return (
-    <div className="space-y-2 rounded border bg-panel p-3 text-sm">
+    <div className="space-y-2 tz-section text-sm">
       <MedPicker onPick={(h) => void pick(h.id, `${h.brandName} ${h.strength}`)} onError={onError} placeholder="Medicine to write off" />
       {med && (
         <>
@@ -379,7 +379,7 @@ function WriteOff({ onError }: ErrProps) {
           </div>
         </>
       )}
-      {note && <p className="rounded bg-green-50 px-3 py-2">{note}</p>}
+      {note && <p className="tz-alert tz-alert-ok">{note}</p>}
     </div>
   );
 }
@@ -403,7 +403,7 @@ function Recall({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   return (
     <div className="space-y-3 text-sm">
       {isOwner && (
-        <div className="space-y-2 rounded border bg-panel p-3">
+        <div className="space-y-2 tz-section">
           <b>Record a DRAP recall</b>
           <MedPicker onPick={(h) => setMed({ id: h.id, label: `${h.brandName} ${h.strength}` })} onError={onError} placeholder="Recalled medicine" />
           {med && <p>Medicine: <b>{med.label}</b></p>}
@@ -413,17 +413,17 @@ function Recall({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
             <input className={`${input} flex-1`} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason" />
             <button className={btn} disabled={!med || !ref.trim() || !batch.trim() || !reason.trim()} onClick={() => void record()}>Record recall</button>
           </div>
-          <p className="text-xs text-slate-500">Matching batches in stock are blocked from sale now. Future GRNs of that batch arrive blocked too.</p>
+          <p className="text-xs text-muted">Matching batches in stock are blocked from sale now. Future GRNs of that batch arrive blocked too.</p>
         </div>
       )}
-      <div className="rounded border bg-panel p-3">
-        <b>Recall radar</b> <span className="text-xs text-slate-500">(recalled batches still holding stock: return or write off)</span>
-        <table className="mt-2 w-full">
-          <thead className="text-left text-xs text-slate-500"><tr><th>Item</th><th>Batch</th><th>Expiry</th><th>Type</th><th>Remaining</th><th>Recall ref</th></tr></thead>
+      <div className="tz-section">
+        <b>Recall radar</b> <span className="text-xs text-muted">(recalled batches still holding stock: return or write off)</span>
+        <table className="tz-table mt-2">
+          <thead><tr><th>Item</th><th>Batch</th><th>Expiry</th><th>Type</th><th>Remaining</th><th>Recall ref</th></tr></thead>
           <tbody>
-            {radar.length === 0 && <tr><td colSpan={6} className="p-2 text-slate-500">No recalled stock on hand</td></tr>}
+            {radar.length === 0 && <tr><td colSpan={6} className="p-2 text-muted">No recalled stock on hand</td></tr>}
             {radar.map((r) => (
-              <tr key={r.batchId} className="border-t bg-red-50">
+              <tr key={r.batchId} className="border-t bg-danger-soft">
                 <td>{r.brandName}</td><td className={mono}>{r.batchNumber}</td><td>{r.expiryDate}</td><td>{r.isFoc ? "FOC" : "Paid"}</td><td>{r.remainingEa}</td><td className={mono}>{r.recallRef}</td>
               </tr>
             ))}

@@ -3,9 +3,9 @@ import type { UserDto } from "./api";
 /**
  * The T-Code directory: each code opens exactly one view; a view has no tabs to its siblings. Visibility mirrors the permission
  * checks the screens already make; Rust re-checks every command, so this is navigation only.
- * TS04 (invoice list) and TF04 (sales/margin/tax reports) are not listed: no screen or command exists for them.
+ * TS04 (invoice list & reprint) and TF04 (sales / margin / tax report) open the Reports screen (Capsule Round).
  */
-export type ScreenId = "TS01" | "TD01" | "TP01" | "TM01" | "TI01" | "TF01" | "TV01";
+export type ScreenId = "TS01" | "TD01" | "TP01" | "TM01" | "TI01" | "TF01" | "TV01" | "RPT";
 export interface TCode {
   code: string; label: string; screen: ScreenId; tab: string; intent?: "new" | "held" | "supplier";
   /** Any one of these rights; "ALL" = every signed-in user; empty = Owner only. */
@@ -18,6 +18,7 @@ export const BRANCHES: Branch[] = [
     { code: "TS01", label: "POS", screen: "TS01", tab: "Counter sale", need: ["pos_sale"] },
     { code: "TS02", label: "Held / Parked Bills", screen: "TS01", tab: "Counter sale", intent: "held", need: ["pos_sale"] },
     { code: "TS03", label: "Customer Return & Credit Reversal", screen: "TS01", tab: "Customer return", need: ["pos_sale", "pos_return"] },
+    { code: "TS04", label: "Invoice List & Reprint", screen: "RPT", tab: "Invoices", need: ["pos_sale"] },
   ] },
   { no: "02", title: "DRUG MASTER", items: [
     { code: "TD01", label: "Create / Edit Medicine", screen: "TD01", tab: "Medicines", intent: "new", need: [] },
@@ -52,6 +53,7 @@ export const BRANCHES: Branch[] = [
     { code: "TF01", label: "Blind 5-Channel Shift Closing", screen: "TF01", tab: "Blind closing", need: ["pos_sale", "pos_return"] },
     { code: "TF02", label: "Customer Credit Accounts", screen: "TF01", tab: "Statements", need: ["tf_khata_recovery"] },
     { code: "TF03", label: "Expense Voucher", screen: "TF01", tab: "Expense", need: ["pos_sale"] },
+    { code: "TF04", label: "Sales, Margin & Tax Report", screen: "RPT", tab: "Sales report", need: ["tx_view_sales"] },
     { code: "TF05", label: "Customer Credit Recovery", screen: "TF01", tab: "Customer Credit recovery", need: ["tf_khata_recovery"] },
     { code: "TF06", label: "Supplier Payment", screen: "TF01", tab: "Supplier payment", need: [] },
     { code: "TF07", label: "Shift Reports", screen: "TF01", tab: "Shift reports", need: [] },

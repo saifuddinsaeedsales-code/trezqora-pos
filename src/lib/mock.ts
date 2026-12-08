@@ -1,7 +1,10 @@
 /**
- * Browser preview only (`npm run dev` without Tauri). Clearly synthetic DEMO DATA so the screens render; nothing is
- * saved, and none of the Rust rules (permissions, FEFO, chain, PIN) run. Loaded only through the preview branch of
- * `invoke.ts`; a Tauri production build compiles that branch out, so this module is not in its bundle.
+ * Browser preview only (`npm run dev` without Tauri). Clearly synthetic DEMO DATA so the screens can be clicked
+ * through end to end. State lives in this module's memory only: a page reload starts again from the seed below.
+ * This is NOT the Rust backend: it imitates the main rules (FEFO, tax-inclusive MRP, rupee rounding, credit limit,
+ * refund channels, blind closing) so results carry across screens, but the database, hash chain, licence, printer
+ * and scanner are not exercised. Loaded only through the preview branch of `invoke.ts`; a Tauri production build
+ * compiles that branch out, so this module is not in its bundle.
  * Names, codes and numbers are invented: no real patient, licence, phone or CNIC data.
  */
 
@@ -12,137 +15,663 @@ export const DEMO_LABEL = "DEMO DATA";
 
 const NOT_SAVED = "DEMO DATA preview: nothing is saved here. Run the desktop app to post.";
 
-interface FakeMed { id: number; code: string; brand: string; strength: string; formula: string; form: string; pack: string; mrp: number; controlled: boolean; temp: string; barcode: string; ml: number }
+type Args = Record<string, unknown>;
+const fail = (msg: string): never => { throw msg; };
+const nowText = () => new Date().toISOString().slice(0, 19).replace("T", " ");
+const today = () => new Date().toISOString().slice(0, 10);
+const pad = (n: number) => String(n).padStart(6, "0");
+const halfUp = (num: number, den: number) => Math.floor((2 * num + den) / (2 * den));
+const roundingDiff = (p: number) => { const r = ((p % 100) + 100) % 100; return r >= 50 ? 100 - r : -r; };
+const money = (p: number) => `${p < 0 ? "-" : ""}${Math.trunc(Math.abs(p) / 100).toLocaleString("en-US")}.${String(Math.abs(p) % 100).padStart(2, "0")}`;
+const addDays = (d: number) => new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10);
+const daysLeft = (iso: string) => Math.round((Date.parse(iso) - Date.parse(today())) / 86_400_000);
+const seq: Record<string, number> = {};
+const next = (k: string) => (seq[k] = (seq[k] ?? 0) + 1);
 
-const MEDS: FakeMed[] = [
-  { id: 1, code: "DEMO-0001", brand: "DEMO Fakeamol", strength: "500mg", formula: "Fakeamol (demo salt)", form: "TABLET", pack: "10x10", mrp: 250, controlled: false, temp: "ROOM_15_25C", barcode: "0000000000001", ml: 0 },
-  { id: 2, code: "DEMO-0002", brand: "DEMO Syrupex", strength: "120mg/5ml", formula: "Fakeamol (demo salt)", form: "SYRUP", pack: "60ml", mrp: 9500, controlled: false, temp: "ROOM_15_25C", barcode: "0000000000002", ml: 60 },
-  { id: 3, code: "DEMO-0003", brand: "DEMO Controlex", strength: "50mg", formula: "Controlex (demo salt)", form: "CAPSULE", pack: "1x10", mrp: 1200, controlled: true, temp: "ROOM_15_25C", barcode: "0000000000003", ml: 0 },
-  { id: 4, code: "DEMO-0004", brand: "DEMO Coldvial", strength: "100IU", formula: "Coldvial (demo salt)", form: "INJECTION_VIAL", pack: "1 vial", mrp: 185000, controlled: false, temp: "FRIDGE_2_8C", barcode: "0000000000004", ml: 0 },
+// ------------------------------------------------------------------ users and session
+
+/** Demo sign-ins: demo.owner / 111111 (also the Owner PIN for approvals), demo.cashier / 222222. */
+const OWNER_PERMS = { pos_sale: true, pos_return: true, tm_grn: true, tm_supplier_return: true, tp_create_po: true, ti_view_stock: true, tf_khata_recovery: true, tx_view_sales: true };
+const USERS = [
+  { id: 1, username: "demo.owner", fullName: "DEMO Owner", role: "OWNER", pin: "111111", permissions: OWNER_PERMS as Record<string, boolean> },
+  { id: 2, username: "demo.cashier", fullName: "DEMO Cashier A", role: "CASHIER", pin: "222222", permissions: { pos_sale: true } as Record<string, boolean> },
 ];
-
-const user = { id: 1, username: "demo.owner", fullName: "DEMO Owner", role: "OWNER", permissions: { pos_sale: true, pos_return: true, tm_grn: true, tm_supplier_return: true, tp_create_po: true, ti_view_stock: true, tf_khata_recovery: true, tx_view_sales: true } };
+const OWNER_PIN = "111111";
+let current: (typeof USERS)[number] | null = USERS[0];
 let locked = false;
-let shift: { id: number; cashierId: number; openedAt: string; openingFloatPaisa: number } | null = null;
-let invSeq = 1;
+const pub = (u: (typeof USERS)[number]) => ({ id: u.id, username: u.username, fullName: u.fullName, role: u.role, permissions: u.permissions });
+const me = () => current ?? fail("Not signed in");
+const isOwner = () => me().role === "OWNER";
+const need = (...flags: string[]) => { const u = me(); if (u.role !== "OWNER" && !flags.some((f) => u.permissions[f])) fail(`needs the ${flags.join(" or ")} permission`); };
+const ownerOnly = () => { if (!isOwner()) fail("Owner only"); };
+const checkPin = (pin: unknown) => { if (String(pin ?? "") !== OWNER_PIN) fail("Owner PIN is wrong (demo Owner PIN is 111111)"); };
+
+// ------------------------------------------------------------------ medicines
+
+interface Med {
+  id: number; productCode: string; brandName: string; genericFormula: string; strength: string; manufacturer: string; dosageForm: string;
+  storageTemp: string; packLabel: string; stripsPerBox: number; eaPerStrip: number; mlPerBottle: number; rackLocation: string;
+  defaultSupplierId: number | null; minStockEa: number; taxBp: number; isControlledDrug: boolean; isActive: boolean; entityVersion: number;
+  barcodes: { id: number; barcode: string; label: string; packMultiplierEa: number }[];
+}
+const medSeed = (id: number, brandName: string, strength: string, genericFormula: string, dosageForm: string, packLabel: string, storageTemp: string, isControlledDrug: boolean, mlPerBottle: number, taxBp: number): Med => ({
+  id, productCode: `DEMO-${String(id).padStart(4, "0")}`, brandName, genericFormula, strength, manufacturer: "DEMO Maker", dosageForm, storageTemp, packLabel,
+  stripsPerBox: 1, eaPerStrip: 10, mlPerBottle, rackLocation: "DEMO-A1", defaultSupplierId: 1, minStockEa: 20, taxBp, isControlledDrug, isActive: true, entityVersion: 1,
+  barcodes: [{ id, barcode: `000000000000${id}`, label: "UNIT", packMultiplierEa: 1 }],
+});
+const MEDS: Med[] = [
+  medSeed(1, "DEMO Fakeamol", "500mg", "Fakeamol (demo salt)", "TABLET", "1x10", "ROOM_15_25C", false, 0, 0),
+  medSeed(2, "DEMO Syrupex", "120mg/5ml", "Fakeamol (demo salt)", "SYRUP", "60ml", "ROOM_15_25C", false, 60, 0),
+  medSeed(3, "DEMO Controlex", "50mg", "Controlex (demo salt)", "CAPSULE", "1x10", "ROOM_15_25C", true, 0, 0),
+  medSeed(4, "DEMO Coldvial", "100IU", "Coldvial (demo salt)", "INJECTION_VIAL", "1 vial", "FRIDGE_2_8C", false, 0, 1700),
+];
+seq.med = MEDS.length;
+seq.barcode = MEDS.length;
+const eaPerBox = (m: Med) => m.stripsPerBox * m.eaPerStrip;
+const medOf = (id: unknown) => MEDS.find((m) => m.id === Number(id)) ?? fail("medicine not found");
+const hit = (m: Med) => ({ id: m.id, productCode: m.productCode, brandName: m.brandName, genericFormula: m.genericFormula, strength: m.strength, manufacturer: m.manufacturer, dosageForm: m.dosageForm, packLabel: m.packLabel, rackLocation: m.rackLocation, isControlledDrug: m.isControlledDrug, isActive: m.isActive });
+const medicine = (m: Med) => ({ ...m, eaPerBox: eaPerBox(m), dedupSignature: "demo", barcodes: m.barcodes.map((b) => ({ ...b })) });
+const label = (m: Med) => `${m.brandName} ${m.strength}`.trim();
+
+function medInput(a: Args) {
+  const i = (a.input ?? {}) as Partial<Med>;
+  if (!String(i.brandName ?? "").trim()) fail("Brand name is required");
+  if (!String(i.genericFormula ?? "").trim()) fail("Generic formula is required");
+  if (!Number.isInteger(i.stripsPerBox) || (i.stripsPerBox ?? 0) < 1 || !Number.isInteger(i.eaPerStrip) || (i.eaPerStrip ?? 0) < 1) fail("pack size must be whole numbers of at least 1");
+  return i;
+}
+function addBarcode(m: Med, code: string, lbl: string) {
+  const c = code.trim();
+  if (!c) fail("barcode is empty");
+  if (MEDS.some((x) => x.barcodes.some((b) => b.barcode === c))) fail(`barcode ${c} is already used`);
+  m.barcodes.push({ id: next("barcode"), barcode: c, label: lbl, packMultiplierEa: lbl === "BOX" ? eaPerBox(m) : lbl === "STRIP" ? m.eaPerStrip : 1 });
+}
+
+// ------------------------------------------------------------------ batches (stock)
+
+interface Batch { id: number; medicineId: number; batchNumber: string; expiryDate: string; isFoc: boolean; status: string; initialEa: number; remainingEa: number; costPerEaPaisa: number; mrpPerEaPaisa: number; grnNumber: string; grnId: number }
+const BATCHES: Batch[] = [];
+const addBatch = (b: Omit<Batch, "id">) => { const x = { ...b, id: next("batch") }; BATCHES.push(x); return x; };
+// Opening stock so a sale works at once. Fakeamol has two batches so FEFO is visible (B1 expires first).
+addBatch({ medicineId: 1, batchNumber: "DEMO-B1", expiryDate: addDays(25), isFoc: false, status: "ACTIVE", initialEa: 30, remainingEa: 30, costPerEaPaisa: 180, mrpPerEaPaisa: 250, grnNumber: "GRN-OPENING", grnId: 0 });
+addBatch({ medicineId: 1, batchNumber: "DEMO-B2", expiryDate: addDays(400), isFoc: false, status: "ACTIVE", initialEa: 100, remainingEa: 100, costPerEaPaisa: 180, mrpPerEaPaisa: 250, grnNumber: "GRN-OPENING", grnId: 0 });
+addBatch({ medicineId: 2, batchNumber: "DEMO-S1", expiryDate: addDays(300), isFoc: false, status: "ACTIVE", initialEa: 20, remainingEa: 20, costPerEaPaisa: 7000, mrpPerEaPaisa: 9500, grnNumber: "GRN-OPENING", grnId: 0 });
+addBatch({ medicineId: 3, batchNumber: "DEMO-B3", expiryDate: addDays(200), isFoc: false, status: "ACTIVE", initialEa: 100, remainingEa: 100, costPerEaPaisa: 900, mrpPerEaPaisa: 1200, grnNumber: "GRN-OPENING", grnId: 0 });
+addBatch({ medicineId: 4, batchNumber: "DEMO-V1", expiryDate: addDays(120), isFoc: false, status: "ACTIVE", initialEa: 5, remainingEa: 5, costPerEaPaisa: 150000, mrpPerEaPaisa: 185000, grnNumber: "GRN-OPENING", grnId: 0 });
+
+const sellable = (medicineId: number) => BATCHES
+  .filter((b) => b.medicineId === medicineId && b.status === "ACTIVE" && b.remainingEa > 0 && b.expiryDate >= today())
+  .sort((x, y) => (x.expiryDate < y.expiryDate ? -1 : x.expiryDate > y.expiryDate ? 1 : Number(x.isFoc) - Number(y.isFoc) || x.id - y.id));
+const onHand = (medicineId: number) => BATCHES.filter((b) => b.medicineId === medicineId && b.status === "ACTIVE").reduce((a, b) => a + b.remainingEa, 0);
+
+// ------------------------------------------------------------------ POS: quote / post (FEFO, MRP tax-inclusive)
+
+interface SaleLine { medicineId: number; qtyEa: number; dosePattern: string; durationCode: string; verify?: string[] }
+interface SaleIn { customerId: number | null; lines: SaleLine[]; payments?: { channel: string; amountPaisa: number }[]; patient?: Record<string, string>; refillPhone?: string }
+
+function plan(input: SaleIn) {
+  const taken = new Map<number, number>();
+  return input.lines.map((l, i) => {
+    const m = medOf(l.medicineId);
+    if (!m.isActive) fail(`Line ${i + 1}: ${label(m)} is inactive`);
+    if (!Number.isInteger(l.qtyEa) || l.qtyEa < 1) fail(`Line ${i + 1}: quantity must be at least 1`);
+    let left = l.qtyEa;
+    const picks: { b: Batch; qty: number }[] = [];
+    let available = 0;
+    for (const b of sellable(m.id)) {
+      const free = b.remainingEa - (taken.get(b.id) ?? 0);
+      if (free <= 0) continue;
+      available += free;
+      if (!left) continue;
+      const t = Math.min(free, left);
+      picks.push({ b, qty: t });
+      taken.set(b.id, (taken.get(b.id) ?? 0) + t);
+      left -= t;
+    }
+    if (left > 0) fail(`Line ${i + 1}: only ${available} EA of ${label(m)} in stock`);
+    // MRP is tax-inclusive: the bill adds no tax; the tax inside the price is mrp*bp/(10000+bp).
+    const gross = picks.reduce((a, p) => a + p.b.mrpPerEaPaisa * p.qty, 0);
+    const taxIncluded = halfUp(gross * m.taxBp, 10_000 + m.taxBp);
+    return { m, l, picks, gross, taxIncluded };
+  });
+}
+
+function quote(input: SaleIn) {
+  const p = plan(input);
+  const lines = p.map((x, i) => ({
+    lineNo: i + 1, medicineId: x.m.id, label: label(x.m), qtyEa: x.l.qtyEa, grossPaisa: x.gross, discountPaisa: 0, taxPaisa: 0, lineTotalPaisa: x.gross,
+    verifyNeeded: 0, daysSupply: 0, schedule: "", controlled: x.m.isControlledDrug, coldChain: x.m.storageTemp === "FRIDGE_2_8C" || x.m.storageTemp === "FREEZER_MINUS_20C",
+  }));
+  const sub = lines.reduce((a, l) => a + l.lineTotalPaisa, 0);
+  const rd = roundingDiff(sub);
+  return {
+    q: { lines, subtotalPaisa: sub, discountTotalPaisa: 0, taxTotalPaisa: 0, roundingDiffPaisa: rd, grandTotalPaisa: sub + rd,
+      needsPatient: lines.some((l) => l.controlled), verifyRequired: false, coldChain: lines.filter((l) => l.coldChain).map((l) => l.label), saltAdvisories: [] },
+    p,
+  };
+}
+
+interface Customer { id: number; customerCode: string; name: string; phone: string; cnic: string; creditLimitPaisa: number; currentBalancePaisa: number; isActive: boolean }
+const CUSTOMERS: Customer[] = [{ id: 1, customerCode: "CUST-0001", name: "DEMO Customer A", phone: "00000000001", cnic: "", creditLimitPaisa: 5_000_000, currentBalancePaisa: 0, isActive: true }];
+seq.cust = 1;
+interface Ledger { id: number; partyType: string; partyId: number; refType: string; refNumber: string; debitPaisa: number; creditPaisa: number; createdAt: string }
+const LEDGER: Ledger[] = [];
+const ledger = (partyType: string, partyId: number, refType: string, refNumber: string, debitPaisa: number, creditPaisa: number) =>
+  LEDGER.push({ id: next("ledger"), partyType, partyId, refType, refNumber, debitPaisa, creditPaisa, createdAt: nowText() });
+
+interface Shift { id: number; cashierId: number; openedAt: string; openingFloatPaisa: number; closedAt: string | null; declared: Record<string, number> | null; denominationsJson: string }
+const SHIFTS: Shift[] = [];
+const openShift = () => SHIFTS.find((s) => s.cashierId === me().id && !s.closedAt) ?? null;
+const requireShift = () => openShift() ?? fail("Open your shift in TS01 first");
+const shiftView = (s: Shift | null) => (s ? { id: s.id, cashierId: s.cashierId, openedAt: s.openedAt, openingFloatPaisa: s.openingFloatPaisa } : null);
+
+interface InvItem { salesItemId: number; medicineId: number; label: string; soldEa: number; returnedEa: number; lineTotalPaisa: number; refundedPaisa: number; picks: { batchId: number; qty: number }[] }
+interface Invoice { invoiceId: number; invoiceNumber: string; createdAt: string; customerId: number | null; customerName: string; paymentMode: string; grandTotalPaisa: number; roundingDiffPaisa: number; items: InvItem[]; payments: { channel: string; amountPaisa: number }[]; shiftId: number; cashier: string; returned: { mode: string; amount: number }[] }
+const INVOICES: Invoice[] = [];
+interface Return { id: number; number: string; shiftId: number; mode: string; amount: number; createdAt?: string }
+const RETURNS: Return[] = [];
+const HELD: { id: number; holdCode: string; customerId: number | null; cartJson: string; createdAt: string; counter: number }[] = [];
+
+/** CP-30 preview: one open-bill draft per demo user (this page only; it resets on reload like all demo data). */
+const DRAFTS = new Map<number, { draft: SaleIn & { cartJson: string }; total: number | null; updatedAt: string }>();
+const draftTotal = (d: SaleIn) => { try { return quote({ ...d, payments: [] }).q.grandTotalPaisa; } catch { return null; } };
+
+function postSale(a: Args) {
+  need("pos_sale");
+  const shift = requireShift();
+  const input = a.input as SaleIn;
+  if (!input.lines.length) fail("the bill is empty");
+  const { q, p } = quote(input);
+  const pays = (input.payments ?? []).filter((x) => x.amountPaisa > 0);
+  const paid = pays.reduce((s, x) => s + x.amountPaisa, 0);
+  if (paid !== q.grandTotalPaisa) fail(`Payment: payments ${money(paid)} do not equal the total ${money(q.grandTotalPaisa)}`);
+  const credit = pays.find((x) => x.channel === "CREDIT")?.amountPaisa ?? 0;
+  const cust = input.customerId ? CUSTOMERS.find((c) => c.id === input.customerId) ?? null : null;
+  if (credit > 0) {
+    if (!cust) fail("Customer: a CREDIT payment needs a registered Customer Credit customer");
+    else if (cust.currentBalancePaisa + credit > cust.creditLimitPaisa) fail(`Customer: credit limit ${money(cust.creditLimitPaisa)} would be exceeded`);
+  }
+  if (q.needsPatient && !(input.patient?.name ?? "").trim()) fail("Patient: a controlled drug needs the patient name, doctor and prescription");
+  const n = next("inv");
+  const number = `INV-DEMO-${pad(n)}`;
+  for (const x of p) for (const pk of x.picks) pk.b.remainingEa -= pk.qty;
+  const channels = [...new Set(pays.map((x) => x.channel))];
+  const inv: Invoice = {
+    invoiceId: n, invoiceNumber: number, createdAt: nowText(), customerId: cust?.id ?? null, customerName: cust?.name ?? "",
+    paymentMode: channels.length === 1 ? channels[0] : "SPLIT", grandTotalPaisa: q.grandTotalPaisa, roundingDiffPaisa: q.roundingDiffPaisa,
+    items: p.map((x, i) => ({ salesItemId: n * 100 + i + 1, medicineId: x.m.id, label: label(x.m), soldEa: x.l.qtyEa, returnedEa: 0, lineTotalPaisa: x.gross, refundedPaisa: 0, picks: x.picks.map((pk) => ({ batchId: pk.b.id, qty: pk.qty })) })),
+    payments: pays, shiftId: shift.id, cashier: me().fullName, returned: [],
+  };
+  INVOICES.push(inv);
+  if (credit > 0 && cust) { cust.currentBalancePaisa += credit; ledger("CUSTOMER", cust.id, "INVOICE", number, credit, 0); }
+  DRAFTS.delete(me().id);
+  return { invoiceId: n, invoiceNumber: number, grandTotalPaisa: q.grandTotalPaisa, roundingDiffPaisa: q.roundingDiffPaisa, qrPayload: `TZQ1|${number}|demo`, createdAt: inv.createdAt, refillsRegistered: 0, refillSkipped: false };
+}
+
+function receipt(number: string) {
+  const inv = INVOICES.find((i) => i.invoiceNumber === number.trim().toUpperCase()) ?? fail(`invoice ${number} not found`);
+  const W = 48;
+  const lr = (l: string, r: string) => l.slice(0, W - r.length - 1).padEnd(W - r.length) + r;
+  const lines: [string, boolean, boolean][] = [
+    ["DEMO PHARMACY", true, true], ["DEMO address line", false, true], ["*** REPRINT (DEMO DATA) ***", true, true], ["-".repeat(W), false, false],
+    [`Invoice ${inv.invoiceNumber}`, true, false], [`Date ${inv.createdAt} UTC`, false, false], [`Cashier: ${inv.cashier}`, false, false],
+  ];
+  if (inv.customerName) lines.push([`Customer: ${inv.customerName}`, false, false]);
+  lines.push(["-".repeat(W), false, false]);
+  for (const it of inv.items) { lines.push([it.label, false, false]); lines.push([lr(`  ${it.soldEa} x ${money(Math.round(it.lineTotalPaisa / it.soldEa))}`, money(it.lineTotalPaisa)), false, false]); }
+  lines.push(["-".repeat(W), false, false]);
+  if (inv.roundingDiffPaisa) lines.push([lr("Rounding", money(inv.roundingDiffPaisa)), false, false]);
+  lines.push([lr("TOTAL PKR", money(inv.grandTotalPaisa)), true, false]);
+  for (const p of inv.payments) lines.push([lr(`  ${p.channel}`, money(p.amountPaisa)), false, false]);
+  lines.push(["Prices include sales tax (MRP)", false, true], ["DEMO footer", false, true]);
+  return { invoiceNumber: inv.invoiceNumber, widthChars: W, qr: `TZQ1|${inv.invoiceNumber}|demo`, lines: lines.map(([text, bold, center]) => ({ text, bold, center })) };
+}
+
+const invView = (inv: Invoice) => ({
+  invoiceId: inv.invoiceId, invoiceNumber: inv.invoiceNumber, createdAt: inv.createdAt, customerId: inv.customerId, customerName: inv.customerName,
+  paymentMode: inv.paymentMode, grandTotalPaisa: inv.grandTotalPaisa, roundingDiffPaisa: inv.roundingDiffPaisa,
+  items: inv.items.map(({ picks: _p, ...it }) => it),
+});
+const findInv = (ref: unknown) => {
+  const t = String(ref ?? "").trim().toUpperCase();
+  const num = t.startsWith("TZQ1|") ? t.split("|")[1] : t;
+  return INVOICES.find((i) => i.invoiceNumber === num) ?? fail(`invoice ${num || "(blank)"} not found`);
+};
+
+function postReturn(a: Args) {
+  need("pos_sale", "pos_return");
+  const shift = requireShift();
+  const input = a.input as { invoiceRef: string; lines: { salesItemId: number; returnedEa: number }[]; refundMode: string; ownerPin: string };
+  const mode = String(input.refundMode).toUpperCase();
+  if (!["CASH", "BANK_ONLINE", "CREDIT_ADJUST"].includes(mode)) fail("refund by CASH, BANK_ONLINE or CREDIT_ADJUST");
+  const inv = findInv(input.invoiceRef);
+  if (!(me().role !== "OWNER" && me().permissions.pos_return)) checkPin(input.ownerPin);
+  if (!input.lines.length) fail("choose at least one item to return");
+  const planR = input.lines.map((l) => {
+    const it = inv.items.find((x) => x.salesItemId === l.salesItemId) ?? fail("item is not on this invoice");
+    if (l.returnedEa < 1 || it.returnedEa + l.returnedEa > it.soldEa) fail("return quantity is more than what is left on this line");
+    const left = it.lineTotalPaisa - it.refundedPaisa;
+    const r = it.returnedEa + l.returnedEa === it.soldEa ? left : Math.min(halfUp(it.lineTotalPaisa * l.returnedEa, it.soldEa), left);
+    return { it, n: l.returnedEa, r };
+  });
+  const full = inv.items.every((it) => it.returnedEa + (planR.find((x) => x.it === it)?.n ?? 0) === it.soldEa);
+  const lines = planR.reduce((s, x) => s + x.r, 0);
+  const total = full ? Math.max(lines + inv.roundingDiffPaisa, 0) : lines;
+  if (mode === "CREDIT_ADJUST" && !inv.customerId) fail("CREDIT_ADJUST needs an invoice with a Customer Credit customer");
+  if (inv.paymentMode === "CREDIT" && mode !== "CREDIT_ADJUST") fail("this invoice was sold on Customer Credit: the return goes back to the Credit Account (CREDIT_ADJUST), not cash or bank");
+  const leg = (chs: string[]) => inv.payments.filter((p) => chs.includes(p.channel)).reduce((s, p) => s + p.amountPaisa, 0);
+  const refunded = (m: string) => inv.returned.filter((r) => r.mode === m).reduce((s, r) => s + r.amount, 0);
+  const moneyLeft = leg(["CASH", "CARD", "BANK_ONLINE"]) - refunded("CASH") - refunded("BANK_ONLINE");
+  const cap = mode === "CASH" ? Math.min(leg(["CASH"]) - refunded("CASH"), moneyLeft) : mode === "BANK_ONLINE" ? moneyLeft : Infinity;
+  if (total > cap) fail(`${mode} refund of ${money(total)} is more than the ${money(Math.max(cap, 0))} received that way and not yet refunded`);
+  // Stock goes back to the batches it came from (latest-expiry pick first).
+  for (const x of planR) {
+    let back = x.n;
+    for (const pk of [...x.it.picks].reverse()) {
+      if (!back) break;
+      const t = Math.min(pk.qty, back);
+      const b = BATCHES.find((y) => y.id === pk.batchId);
+      if (b) b.remainingEa += t;
+      back -= t;
+    }
+    x.it.returnedEa += x.n;
+    x.it.refundedPaisa += x.r;
+  }
+  inv.returned.push({ mode, amount: total });
+  const n = next("ret");
+  const number = `RET-INV-DEMO-${pad(n)}`;
+  RETURNS.push({ id: n, number, shiftId: shift.id, mode, amount: total, createdAt: nowText() });
+  if (mode === "CREDIT_ADJUST" && inv.customerId) {
+    const c = CUSTOMERS.find((x) => x.id === inv.customerId);
+    if (c) { c.currentBalancePaisa -= total; ledger("CUSTOMER", c.id, "RETURN", number, 0, total); }
+  }
+  return { returnId: n, returnNumber: number, invoiceNumber: inv.invoiceNumber, refundAmountPaisa: total, refundMode: mode, fullReturn: full };
+}
+
+// ------------------------------------------------------------------ suppliers, POs, GRN
+
+interface Supplier { id: number; supplierCode: string; name: string; whatsappPhone: string; address: string; currentBalancePaisa: number; isActive: boolean; entityVersion: number }
+const SUPPLIERS: Supplier[] = [{ id: 1, supplierCode: "SUP-0001", name: "DEMO Distributor A", whatsappPhone: "00000000000", address: "", currentBalancePaisa: 0, isActive: true, entityVersion: 1 }];
+seq.sup = 1;
+interface PoLine { id: number; medicineId: number; orderedEa: number; expectedFocEa: number; receivedEa: number; receivedFocEa: number; expectedCostPerEaPaisa: number }
+interface Po { id: number; poNumber: string; supplierId: number; poType: string; status: string; createdBy: number; approvedBy: number | null; approvedAt: string | null; cancelReason: string; createdAt: string; items: PoLine[] }
+const POS: Po[] = [];
+const poView = (p: Po) => {
+  const items = p.items.map((l) => { const m = medOf(l.medicineId); return { ...l, productCode: m.productCode, brandName: m.brandName, strength: m.strength, storageTemp: m.storageTemp, eaPerBox: eaPerBox(m) }; });
+  return { ...p, supplierName: SUPPLIERS.find((s) => s.id === p.supplierId)?.name ?? "?", pdfPath: "", expectedTotalPaisa: items.reduce((a, l) => a + l.orderedEa * l.expectedCostPerEaPaisa, 0), items };
+};
+function poLines(a: Args) {
+  const i = a.input as { supplierId: number; items: Omit<PoLine, "id" | "receivedEa" | "receivedFocEa">[] };
+  if (!SUPPLIERS.some((s) => s.id === i.supplierId)) fail("choose a supplier");
+  if (!i.items.length) fail("add at least one item");
+  for (const l of i.items) { medOf(l.medicineId); if (l.orderedEa < 1) fail("ordered quantity must be at least 1"); }
+  return { supplierId: i.supplierId, items: i.items.map((l) => ({ ...l, id: next("poItem"), receivedEa: 0, receivedFocEa: 0 })) };
+}
+const poOf = (id: unknown) => POS.find((p) => p.id === Number(id)) ?? fail("PO not found");
+
+interface Grn { grnId: number; grnNumber: string; supplierId: number; poNumber: string; createdAt: string; totalCostPaisa: number; batchIds: number[] }
+const GRNS: Grn[] = [];
+function expiryIso(s: string) {
+  const t = s.trim();
+  let m = /^(\d{2})\/(\d{2}|\d{4})$/.exec(t);
+  if (m) { const y = m[2].length === 2 ? 2000 + Number(m[2]) : Number(m[2]); const mo = Number(m[1]); return new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10); }
+  m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t);
+  return m ? t : fail(`expiry "${s}" is not MM/YY or YYYY-MM-DD`);
+}
+function grnPost(a: Args) {
+  need("tm_grn");
+  const i = a.input as { poId: number; supplierInvoiceNo: string; lines: { poItemId: number; batchNumber: string; expiry: string; receivedEa: number; receivedFocEa: number; costPerEaPaisa: number; mrpPerEaPaisa: number }[] };
+  const po = poOf(i.poId);
+  if (po.status !== "APPROVED_SENT" && po.status !== "PARTIAL") fail(`${po.poNumber} is ${po.status}; only an approved PO can be received`);
+  if (!i.lines.length) fail("enter at least one received line");
+  for (const l of i.lines) {
+    const pl = po.items.find((x) => x.id === l.poItemId) ?? fail("line is not on this PO");
+    const mine = i.lines.filter((x) => x.poItemId === l.poItemId);
+    if (pl.receivedEa + mine.reduce((s, x) => s + x.receivedEa, 0) > pl.orderedEa) fail(`${medOf(pl.medicineId).brandName}: more than ordered`);
+    if (pl.receivedFocEa + mine.reduce((s, x) => s + x.receivedFocEa, 0) > pl.expectedFocEa) fail(`${medOf(pl.medicineId).brandName}: more FOC than expected on the PO`);
+    if (!l.batchNumber.trim()) fail("batch number is required");
+    if (l.mrpPerEaPaisa <= 0) fail("MRP is required");
+    if (expiryIso(l.expiry) < today()) fail(`batch ${l.batchNumber} is already expired`);
+  }
+  const n = next("grn");
+  const number = `GRN-DEMO-${pad(n)}`;
+  const ids: number[] = [];
+  const cold: string[] = [];
+  let cost = 0;
+  for (const l of i.lines) {
+    const pl = po.items.find((x) => x.id === l.poItemId) as PoLine;
+    const m = medOf(pl.medicineId);
+    const exp = expiryIso(l.expiry);
+    if (l.receivedEa > 0) ids.push(addBatch({ medicineId: m.id, batchNumber: l.batchNumber.trim(), expiryDate: exp, isFoc: false, status: "ACTIVE", initialEa: l.receivedEa, remainingEa: l.receivedEa, costPerEaPaisa: l.costPerEaPaisa, mrpPerEaPaisa: l.mrpPerEaPaisa, grnNumber: number, grnId: n }).id);
+    if (l.receivedFocEa > 0) ids.push(addBatch({ medicineId: m.id, batchNumber: l.batchNumber.trim(), expiryDate: exp, isFoc: true, status: "ACTIVE", initialEa: l.receivedFocEa, remainingEa: l.receivedFocEa, costPerEaPaisa: 0, mrpPerEaPaisa: l.mrpPerEaPaisa, grnNumber: number, grnId: n }).id);
+    pl.receivedEa += l.receivedEa;
+    pl.receivedFocEa += l.receivedFocEa;
+    cost += l.receivedEa * l.costPerEaPaisa;
+    if (m.storageTemp === "FRIDGE_2_8C" || m.storageTemp === "FREEZER_MINUS_20C") cold.push(label(m));
+  }
+  po.status = po.items.every((l) => l.receivedEa >= l.orderedEa && l.receivedFocEa >= l.expectedFocEa) ? "COMPLETED_LOCKED" : "PARTIAL";
+  const sup = SUPPLIERS.find((s) => s.id === po.supplierId);
+  if (sup) sup.currentBalancePaisa += cost;
+  ledger("SUPPLIER", po.supplierId, "GRN", number, 0, cost);
+  GRNS.push({ grnId: n, grnNumber: number, supplierId: po.supplierId, poNumber: po.poNumber, createdAt: nowText(), totalCostPaisa: cost, batchIds: ids });
+  return { grnId: n, grnNumber: number, poNumber: po.poNumber, poStatus: po.status, totalCostPaisa: cost, batchIds: ids, coldChainItems: cold };
+}
+const grnView = (g: Grn) => ({
+  grnId: g.grnId, grnNumber: g.grnNumber, supplierId: g.supplierId, supplierName: SUPPLIERS.find((s) => s.id === g.supplierId)?.name ?? "?", poNumber: g.poNumber,
+  createdAt: g.createdAt, totalCostPaisa: g.totalCostPaisa,
+  batches: BATCHES.filter((b) => g.batchIds.includes(b.id)).map((b) => ({ batchId: b.id, medicineId: b.medicineId, brandName: medOf(b.medicineId).brandName, batchNumber: b.batchNumber, expiryDate: b.expiryDate, isFoc: b.isFoc, batchStatus: b.status, initialEa: b.initialEa, remainingEa: b.remainingEa, costPerEaPaisa: b.costPerEaPaisa })),
+});
+
+// ------------------------------------------------------------------ inventory (TI01) and cycle counts
+
+const owner = <T,>(v: T) => (isOwner() ? v : null);
+function stockRows(a: Args) {
+  need("ti_view_stock");
+  const f = (a.filter ?? {}) as { text?: string; coldOnly?: boolean; lowOnly?: boolean };
+  const t = String(f.text ?? "").toLowerCase();
+  return MEDS.filter((m) => `${m.brandName} ${m.genericFormula} ${m.productCode}`.toLowerCase().includes(t)).map((m) => {
+    const bs = BATCHES.filter((b) => b.medicineId === m.id && b.status === "ACTIVE");
+    const regular = bs.filter((b) => !b.isFoc).reduce((s, b) => s + b.remainingEa, 0);
+    const foc = bs.filter((b) => b.isFoc).reduce((s, b) => s + b.remainingEa, 0);
+    const total = regular + foc;
+    const box = eaPerBox(m);
+    const cold = m.storageTemp === "FRIDGE_2_8C" || m.storageTemp === "FREEZER_MINUS_20C";
+    return {
+      medicineId: m.id, productCode: m.productCode, label: label(m), packLabel: m.packLabel, storageTemp: m.storageTemp, coldChain: cold, rackLocation: m.rackLocation,
+      regularEa: regular, focEa: foc, totalEa: total, boxes: Math.trunc(total / box), strips: Math.trunc((total % box) / m.eaPerStrip), looseEa: (total % box) % m.eaPerStrip,
+      blockedEa: 0, minStockEa: m.minStockEa, lowStock: total <= m.minStockEa, costValuePaisa: owner(bs.reduce((s, b) => s + b.remainingEa * b.costPerEaPaisa, 0)),
+    };
+  }).filter((r) => (!f.coldOnly || r.coldChain) && (!f.lowOnly || r.lowStock));
+}
+const batchRow = (b: Batch) => ({ batchId: b.id, medicineId: b.medicineId, label: label(medOf(b.medicineId)), batchNumber: b.batchNumber, expiryDate: b.expiryDate, daysLeft: daysLeft(b.expiryDate), isFoc: b.isFoc, batchStatus: b.status, remainingEa: b.remainingEa, coldChain: medOf(b.medicineId).storageTemp === "FRIDGE_2_8C", costValuePaisa: owner(b.remainingEa * b.costPerEaPaisa) });
+
+interface CountItem { itemId: number; batchId: number; physical: number | null; system: number | null }
+interface Count { id: number; countNumber: string; status: string; countedBy: number; approvedByOwnerId: number | null; createdAt: string; completedAt: string | null; items: CountItem[] }
+const COUNTS: Count[] = [];
+const countOf = (id: unknown) => COUNTS.find((c) => c.id === Number(id)) ?? fail("count not found");
+const countView = (c: Count) => ({
+  id: c.id, countNumber: c.countNumber, status: c.status, countedBy: c.countedBy, approvedByOwnerId: c.approvedByOwnerId, createdAt: c.createdAt, completedAt: c.completedAt,
+  lines: c.items.map((it) => {
+    const b = BATCHES.find((x) => x.id === it.batchId) as Batch;
+    const sys = c.status === "IN_PROGRESS" ? b.remainingEa : it.system;
+    return { itemId: it.itemId, batchId: b.id, medicineId: b.medicineId, label: label(medOf(b.medicineId)), batchNumber: b.batchNumber, expiryDate: b.expiryDate, isFoc: b.isFoc, physicalCountedEa: it.physical, systemEa: owner(sys), varianceEa: owner(it.physical === null || sys === null ? null : it.physical - sys) };
+  }),
+});
+
+// ------------------------------------------------------------------ finance (TF01)
+
+interface Voucher { id: number; voucherNumber: string; voucherType: string; partyId: number | null; partyName: string; expenseCategory: string; paymentChannel: string; amountPaisa: number; notes: string; shiftId: number | null; createdAt: string }
+const VOUCHERS: Voucher[] = [];
+const DENOMS = [5000, 1000, 500, 100, 50, 20, 10, 5, 2, 1];
+
+function expected(s: Shift) {
+  const inv = INVOICES.filter((i) => i.shiftId === s.id);
+  const leg = (ch: string) => inv.reduce((a, i) => a + i.payments.filter((p) => p.channel === ch).reduce((x, p) => x + p.amountPaisa, 0), 0);
+  const ref = (m: string) => RETURNS.filter((r) => r.shiftId === s.id && r.mode === m).reduce((a, r) => a + r.amount, 0);
+  const vou = (t: string, ch: string) => VOUCHERS.filter((v) => v.shiftId === s.id && v.voucherType === t && v.paymentChannel === ch).reduce((a, v) => a + v.amountPaisa, 0);
+  const net = (ch: string) => vou("CRV_CUSTOMER_RECEIPT", ch) - ref(ch) - vou("EXPENSE", ch) - vou("SPV_SUPPLIER_PAYMENT", ch);
+  return {
+    CASH: s.openingFloatPaisa + leg("CASH") + net("CASH"),
+    CREDIT: leg("CREDIT") - ref("CREDIT_ADJUST"),
+    EXPENSES: VOUCHERS.filter((v) => v.shiftId === s.id && v.voucherType === "EXPENSE").reduce((a, v) => a + v.amountPaisa, 0),
+    CARD: leg("CARD"),
+    BANK_ONLINE: leg("BANK_ONLINE") + net("BANK_ONLINE"),
+  } as Record<string, number>;
+}
+
+// ------------------------------------------------------------------ handlers
+
 const compliance = { drap2dEnabled: false, fbrPosEnabled: false, srbTaxEnabled: false };
 
 const shopProfile = { name: "DEMO PHARMACY", tagline: "DEMO branch", address: "DEMO address line", phone: "00000000000", drugLicenseNo: "DEMO-LIC-0000", ntnStrn: "DEMO-NTN-0000", footer: "DEMO footer" };
 
-const hit = (m: FakeMed) => ({ id: m.id, productCode: m.code, brandName: m.brand, genericFormula: m.formula, strength: m.strength, manufacturer: "DEMO Maker", dosageForm: m.form, packLabel: m.pack, rackLocation: "DEMO-A1", isControlledDrug: m.controlled, isActive: true });
-
-const medicine = (m: FakeMed) => ({
-  ...hit(m), storageTemp: m.temp, stripsPerBox: 1, eaPerStrip: 10, eaPerBox: 10, mlPerBottle: m.ml, defaultSupplierId: 1, minStockEa: 20, taxBp: 0,
-  dedupSignature: "demo", entityVersion: 1, barcodes: [{ id: m.id, barcode: m.barcode, label: "UNIT", packMultiplierEa: 1 }],
-});
-
-const nowText = () => new Date().toISOString().slice(0, 19).replace("T", " ");
-
-function quote(input: { lines: { medicineId: number; qtyEa: number; dosePattern: string; durationCode: string }[] }) {
-  const lines = input.lines.map((l, i) => {
-    const m = MEDS.find((x) => x.id === l.medicineId) ?? MEDS[0];
-    const total = m.mrp * l.qtyEa;
-    return { lineNo: i + 1, medicineId: m.id, label: `${m.brand} ${m.strength}`, qtyEa: l.qtyEa, grossPaisa: total, discountPaisa: 0, taxPaisa: 0, lineTotalPaisa: total, verifyNeeded: 1, daysSupply: 0, schedule: "", controlled: m.controlled, coldChain: m.temp === "FRIDGE_2_8C" };
-  });
-  const sub = lines.reduce((a, l) => a + l.lineTotalPaisa, 0);
-  const r = sub % 100;
-  const rd = r >= 50 ? 100 - r : -r;
-  return {
-    lines, subtotalPaisa: sub, discountTotalPaisa: 0, taxTotalPaisa: 0, roundingDiffPaisa: rd, grandTotalPaisa: sub + rd,
-    needsPatient: lines.some((l) => l.controlled), verifyRequired: false,
-    coldChain: lines.filter((l) => l.coldChain).map((l) => l.label), saltAdvisories: [],
-  };
-}
-
-const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
+const handlers: Record<string, (a: Args) => unknown> = {
   app_status: () => ({
     boot: "READY", error: null, machineId: "DEMO-MACHINE-0000", vendorKeyConfigured: false, plan: "DEMO", licenseState: "DEMO",
-    licenseDaysLeft: 99, clockState: "OK", postingAllowed: true, user, locked, counterCode: "C1",
+    licenseDaysLeft: 99, clockState: "OK", postingAllowed: true, user: current ? pub(current) : null, locked: current ? locked : false, counterCode: "C1",
   }),
-  login: () => user,
-  logout: () => undefined,
-  lock_session: () => { locked = true; },
-  unlock_session: () => { locked = false; },
-  tx01_summary: () => ({ heldBills: 0, expiryAlerts: 2, owner: { backups: [{ layer: "LOCAL", status: "OK (demo)", at: nowText(), path: "C:\\DEMO" }], recentEvents: [] } }),
-  chain_health: () => ({ ok: true, chainsChecked: 0, rowsChecked: 0, issues: ["DEMO DATA preview: no database"] }),
-  shop_profile: () => ({ ...shopProfile }),
-  shop_profile_set: (a) => { Object.assign(shopProfile, a.profile as object); return { ...shopProfile }; },
-  td_search: (a) => {
-    const t = String(a.text ?? "").toLowerCase();
-    return MEDS.filter((m) => `${m.brand} ${m.formula} ${m.code} ${m.barcode}`.toLowerCase().includes(t)).map(hit);
+  login: (a) => {
+    const u = USERS.find((x) => x.username === String(a.username ?? "").trim().toLowerCase());
+    if (!u || u.pin !== String(a.pin ?? "")) fail("Wrong username or PIN (demo: demo.owner / 111111, demo.cashier / 222222)");
+    current = u as (typeof USERS)[number]; locked = false;
+    return pub(current);
   },
-  td_get_medicine: (a) => medicine(MEDS.find((m) => m.id === a.id) ?? MEDS[0]),
+  logout: () => { current = null; locked = false; },
+  lock_session: () => { locked = true; },
+  unlock_session: (a) => { if (String(a.pin ?? "") !== me().pin) fail("Wrong PIN"); locked = false; },
+  tx01_summary: () => ({
+    heldBills: HELD.length, expiryAlerts: BATCHES.filter((b) => b.status === "ACTIVE" && b.remainingEa > 0 && daysLeft(b.expiryDate) <= 30).length,
+    owner: isOwner() ? { backups: [{ layer: "LOCAL", status: "OK (demo)", at: nowText(), path: "C:\\DEMO" }], recentEvents: [] } : null,
+  }),
+  shop_profile: () => ({ ...shopProfile }),
+  shop_profile_set: (a) => { ownerOnly(); checkPin(a.ownerPin); Object.assign(shopProfile, a.profile as object); return { ...shopProfile }; },
+  chain_health: () => ({ ok: true, chainsChecked: 0, rowsChecked: 0, issues: ["DEMO DATA preview: no database"] }),
+
+  // TD01
+  td_search: (a) => {
+    const words = String(a.text ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    return MEDS.filter((m) => (a.includeInactive || m.isActive) && words.every((w) => `${m.brandName} ${m.genericFormula} ${m.productCode} ${m.manufacturer} ${m.barcodes.map((b) => b.barcode).join(" ")}`.toLowerCase().includes(w))).map(hit);
+  },
+  td_get_medicine: (a) => medicine(medOf(a.id)),
+  td_create_medicine: (a) => {
+    ownerOnly();
+    const i = medInput(a);
+    const id = next("med");
+    const m: Med = { ...(i as Med), id, productCode: `DEMO-${String(id).padStart(4, "0")}`, isActive: true, entityVersion: 1, barcodes: [], mlPerBottle: i.mlPerBottle ?? 0, defaultSupplierId: i.defaultSupplierId ?? 1 };
+    if (MEDS.some((x) => x.brandName.toLowerCase() === m.brandName.toLowerCase() && x.strength.toLowerCase() === m.strength.toLowerCase())) fail("a medicine with this brand and strength already exists");
+    for (const b of (a.barcodes ?? []) as { barcode: string; label: string }[]) addBarcode(m, b.barcode, b.label);
+    MEDS.push(m);
+    return medicine(m);
+  },
+  td_update_medicine: (a) => {
+    ownerOnly();
+    const m = medOf(a.id);
+    if (Number(a.expectedVersion) !== m.entityVersion) fail("someone else changed this medicine; reopen it");
+    Object.assign(m, medInput(a), { id: m.id, productCode: m.productCode, barcodes: m.barcodes, isActive: m.isActive, entityVersion: m.entityVersion + 1 });
+    return medicine(m);
+  },
+  td_set_medicine_active: (a) => { ownerOnly(); const m = medOf(a.id); m.isActive = !!a.active; m.entityVersion++; return medicine(m); },
+  td_add_barcode: (a) => { ownerOnly(); const m = medOf(a.medicineId); const b = a.barcode as { barcode: string; label: string }; addBarcode(m, b.barcode, b.label); return medicine(m); },
+  td_remove_barcode: (a) => { ownerOnly(); const m = MEDS.find((x) => x.barcodes.some((b) => b.id === Number(a.barcodeId))) ?? fail("barcode not found"); m.barcodes = m.barcodes.filter((b) => b.id !== Number(a.barcodeId)); return medicine(m); },
   td_list_discounts: () => [],
   td_list_kits: () => [],
   td_list_salts: () => [],
   td_import_template: () => "Brand_Name,Generic_Formula\n",
-  sup_list: () => [{ id: 1, supplierCode: "SUP-0001", name: "DEMO Distributor A", whatsappPhone: "00000000000", address: "", currentBalancePaisa: 0, isActive: true, entityVersion: 1 }],
-  po_list: () => [],
+
+  // TP01 / TM01
+  sup_list: (a) => SUPPLIERS.filter((s) => a.includeInactive || s.isActive),
+  po_list: (a) => POS.filter((p) => !a.status || p.status === a.status).map(poView).reverse(),
+  po_create: (a) => {
+    need("tp_create_po");
+    const n = next("po");
+    const p: Po = { id: n, poNumber: `PO-DEMO-${pad(n)}`, poType: "MANUAL", status: "DRAFT", createdBy: me().id, approvedBy: null, approvedAt: null, cancelReason: "", createdAt: nowText(), ...poLines(a) };
+    POS.push(p);
+    return poView(p);
+  },
+  po_update: (a) => { need("tp_create_po"); const p = poOf(a.id); if (p.status !== "DRAFT" && p.status !== "AUTO_DRAFT") fail(`${p.poNumber} is ${p.status}; only a draft can be edited`); Object.assign(p, poLines(a)); return poView(p); },
+  po_approve: (a) => { ownerOnly(); checkPin(a.ownerPin); const p = poOf(a.id); if (p.status !== "DRAFT" && p.status !== "AUTO_DRAFT") fail(`${p.poNumber} is ${p.status}`); Object.assign(p, { status: "APPROVED_SENT", approvedBy: me().id, approvedAt: nowText() }); return poView(p); },
+  po_cancel: (a) => { const p = poOf(a.id); if (["COMPLETED_LOCKED", "CANCELLED", "PARTIAL"].includes(p.status)) fail(`${p.poNumber} is ${p.status}`); Object.assign(p, { status: "CANCELLED", cancelReason: String(a.reason ?? "") }); return poView(p); },
+  po_share: () => fail("DEMO DATA preview: WhatsApp and PDF run in the desktop app"),
   po_pending_shares: () => [],
+  grn_post: (a) => grnPost(a),
+  grn_get: (a) => grnView(GRNS.find((g) => g.grnNumber === String(a.number ?? "").trim().toUpperCase()) ?? fail(`GRN ${String(a.number)} not found`)),
   claims_list: () => [],
   recall_radar: () => [],
-  stock_batches: () => [],
-  shift_current: () => shift,
-  shift_open: (a) => (shift = { id: 1, cashierId: 1, openedAt: nowText(), openingFloatPaisa: Number(a.openingFloatPaisa ?? 0) }),
+  stock_batches: (a) => BATCHES.filter((b) => b.medicineId === Number(a.medicineId) && b.remainingEa > 0).map((b) => ({ batchId: b.id, batchNumber: b.batchNumber, expiryDate: b.expiryDate, isFoc: b.isFoc, batchStatus: b.status, remainingEa: b.remainingEa, costPerEaPaisa: b.costPerEaPaisa, grnNumber: b.grnNumber })),
+
+  // TS01
+  shift_current: () => (current ? shiftView(openShift()) : null),
+  shift_open: (a) => {
+    need("pos_sale", "pos_return");
+    if (openShift()) fail("you already have an open shift");
+    const s: Shift = { id: next("shift"), cashierId: me().id, openedAt: nowText(), openingFloatPaisa: Number(a.openingFloatPaisa ?? 0), closedAt: null, declared: null, denominationsJson: "{}" };
+    SHIFTS.push(s);
+    return shiftView(s);
+  },
   pos_scan: (a) => {
-    const m = MEDS.find((x) => x.barcode === String(a.code ?? "").trim());
-    return m ? [{ medicineId: m.id, qtyEa: 1 }] : [];
+    const code = String(a.code ?? "").trim();
+    for (const m of MEDS) { const b = m.barcodes.find((x) => x.barcode === code); if (b && m.isActive) return [{ medicineId: m.id, qtyEa: b.packMultiplierEa }]; }
+    return [];
   },
-  pos_quote: (a) => quote(a.input as Parameters<typeof quote>[0]),
-  // Preview only: the real calculator is Rust (dose.rs).
-  pos_dose: (a) => {
-    const med = MEDS.find((x) => x.id === a.medicineId);
-    const liquid = med?.form === "SYRUP" || med?.form === "DROPS";
-    const ml = /^(\d+(\.\d)?)ML\s+/.exec(String(a.pattern).trim().toUpperCase());
-    if (liquid !== !!ml) throw liquid ? "liquids need the dose in ml, like 5ml 1-1-1" : "ml doses are only for syrups and drops";
-    const pattern = String(a.pattern).trim().toUpperCase().slice(ml ? ml[0].length : 0);
-    const freq: Record<string, number> = { OD: 1, BD: 2, TDS: 3, QID: 4, Q4H: 6, Q6H: 4, Q8H: 3, Q12H: 2, Q24H: 1 };
-    const perDay = freq[pattern] ?? (/^(\d+(\.5)?)(-\d+(\.5)?){1,3}$/.test(pattern) ? pattern.split("-").reduce((t, n) => t + Number(n), 0) : 0);
-    const m = /^(\d{1,4})([DWM]?)$/.exec(String(a.duration).trim().toUpperCase());
-    const days = m ? Number(m[1]) * (m[2] === "W" ? 7 : m[2] === "M" ? 30 : 1) : 0;
-    if (!perDay || !days) throw "DEMO DATA preview: use a dose like 1-0-1 or BD, and days like 5";
-    const totalMl = ml ? Math.ceil(Number(ml[1]) * perDay * days) : 0;
-    return { daysSupply: days, qtyEa: ml ? Math.ceil(totalMl / (med?.ml || 1)) : Math.ceil(perDay * days), totalMl, scheduleEn: "", scheduleRomanUr: "" };
+  pos_quote: (a) => quote(a.input as SaleIn).q,
+  pos_dose: () => fail("DEMO DATA preview: the dose calculator runs in the desktop app"),
+  pos_post: (a) => postSale(a),
+  pos_hold: (a) => {
+    need("pos_sale");
+    const n = next("hold");
+    const h = { id: n, holdCode: `HOLD-${String(n).padStart(3, "0")}`, customerId: (a.customerId as number | null) ?? null, cartJson: String(a.cartJson ?? "[]"), createdAt: nowText(), counter: 1 };
+    HELD.push(h);
+    DRAFTS.delete(me().id);
+    return h;
   },
-  pos_post: (a) => {
-    const q = quote(a.input as Parameters<typeof quote>[0]);
-    const n = `INV-DEMO-${String(invSeq++).padStart(6, "0")}`;
-    return { invoiceId: invSeq, invoiceNumber: n, grandTotalPaisa: q.grandTotalPaisa, roundingDiffPaisa: q.roundingDiffPaisa, qrPayload: `TZQ1|${n}|fake`, createdAt: nowText(), refillsRegistered: 0, refillSkipped: false };
+  pos_draft_save: (a) => {
+    need("pos_sale");
+    const d = a.draft as SaleIn & { cartJson: string };
+    if (!d.lines.length) DRAFTS.delete(me().id);
+    else DRAFTS.set(me().id, { draft: { customerId: d.customerId ?? null, lines: d.lines, cartJson: String(d.cartJson ?? "") }, total: draftTotal(d), updatedAt: nowText() });
   },
-  pos_held_list: () => [],
-  pos_reprint: (a) => ({
-    invoiceNumber: String(a.invoiceNumber), widthChars: 48, qr: "TZQ1|fake",
-    lines: ([["DEMO PHARMACY", true, true], ["DEMO address line", false, true], ["*** REPRINT ***", true, true], ["-".repeat(48), false, false],
-      [`Invoice ${String(a.invoiceNumber)}`, true, false], ["Cashier: DEMO Owner", false, false], ["-".repeat(48), false, false], ["DEMO Fakeamol 500mg", false, false],
-      ["  2 x 2.50".padEnd(44) + "5.00", false, false], ["-".repeat(48), false, false], ["TOTAL PKR".padEnd(44) + "5.00", true, false], ["DEMO footer", false, true]] as const)
-      .map(([text, bold, center]) => ({ text, bold, center })),
-  }),
+  pos_draft_status: () => {
+    need("pos_sale");
+    const d = DRAFTS.get(me().id);
+    return d ? { status: "OK", updatedAt: d.updatedAt, lines: d.draft.lines.length } : { status: "NONE", updatedAt: "", lines: 0 };
+  },
+  pos_draft_resume: () => {
+    need("pos_sale");
+    const d = DRAFTS.get(me().id) ?? fail("no saved bill to resume");
+    const now = draftTotal(d.draft);
+    const changes = now === d.total ? [] : [now === null ? "the bill cannot be priced as it stands" : `Bill total was ${d.total ?? "-"} paisa, now ${now} paisa`];
+    return { draft: d.draft, changes, oldTotalPaisa: d.total, newTotalPaisa: now };
+  },
+  pos_draft_discard: () => { need("pos_sale"); DRAFTS.delete(me().id); },
+  pos_held_list: () => HELD.map(({ counter: _c, ...h }) => h),
+  pos_recall: (a) => {
+    const i = HELD.findIndex((h) => h.id === Number(a.id));
+    if (i < 0) fail("held bill not found (already recalled?)");
+    const [h] = HELD.splice(i, 1);
+    const { counter: _c, ...rest } = h;
+    return rest;
+  },
+  pos_reprint: (a) => { const k = String(a.invoiceNumber ?? "").toUpperCase(); REPRINTS[k] = (REPRINTS[k] ?? 0) + 1; return receipt(k); },
   pos_line_cancel: () => undefined,
-  cust_search: () => [{ id: 1, customerCode: "CUST-0001", name: "DEMO Customer A", phone: "00000000001", cnic: "", creditLimitPaisa: 0, currentBalancePaisa: 0, isActive: true }],
-  cret_lookup: () => { throw "DEMO DATA preview: no invoices are stored"; },
-  // TI01 / TF01 (fake figures only)
-  ti_stock: () => MEDS.map((m, i) => ({
-    medicineId: m.id, productCode: m.code, label: `${m.brand} ${m.strength}`, packLabel: m.pack, storageTemp: m.temp, coldChain: m.temp === "FRIDGE_2_8C",
-    rackLocation: "DEMO-A1", regularEa: 40 + i * 10, focEa: i === 0 ? 10 : 0, totalEa: 50 + i * 10 - (i === 0 ? 0 : 10), boxes: 0, strips: 4 + i, looseEa: 0,
-    blockedEa: 0, minStockEa: 20, lowStock: false, costValuePaisa: 10_000 * (i + 1),
-  })),
-  ti_expiry: () => [{ batchId: 1, medicineId: 1, label: "DEMO Fakeamol 500mg", batchNumber: "DEMO-B1", expiryDate: "2099-01-31", daysLeft: 25, isFoc: false, batchStatus: "ACTIVE", remainingEa: 30, coldChain: false, costValuePaisa: 3_000 }],
-  ti_blocked: () => [],
-  ti_dead_stock: () => [{ medicineId: 4, label: "DEMO Coldvial 100IU", totalEa: 5, lastSaleAt: null, costValuePaisa: 500_000 }],
+  cust_search: (a) => {
+    const t = String(a.text ?? "").toLowerCase();
+    return CUSTOMERS.filter((c) => c.isActive && `${c.name} ${c.phone} ${c.customerCode}`.toLowerCase().includes(t));
+  },
+  cust_create: (a) => {
+    const i = a.input as { name: string; phone: string; cnic: string; creditLimitPaisa: number };
+    if (!i.name.trim() || !i.phone.trim()) fail("Customer: name and phone are required");
+    if (CUSTOMERS.some((c) => c.phone === i.phone.trim())) fail("Customer: this phone is already registered");
+    const n = next("cust");
+    const c: Customer = { id: n, customerCode: `CUST-${String(n).padStart(4, "0")}`, name: i.name.trim(), phone: i.phone.trim(), cnic: i.cnic, creditLimitPaisa: i.creditLimitPaisa, currentBalancePaisa: 0, isActive: true };
+    CUSTOMERS.push(c);
+    return c;
+  },
+  cret_lookup: (a) => { need("pos_sale", "pos_return"); return invView(findInv(a.invoiceRef)); },
+  cret_post: (a) => postReturn(a),
+
+  // TI01
+  ti_stock: (a) => stockRows(a),
+  ti_expiry: (a) => BATCHES.filter((b) => b.status === "ACTIVE" && b.remainingEa > 0 && daysLeft(b.expiryDate) <= Number(a.withinDays ?? 90)).sort((x, y) => (x.expiryDate < y.expiryDate ? -1 : 1)).map(batchRow),
+  ti_blocked: () => BATCHES.filter((b) => b.status !== "ACTIVE" && b.remainingEa > 0).map(batchRow),
+  ti_dead_stock: () => MEDS.filter((m) => onHand(m.id) > 0 && !INVOICES.some((i) => i.items.some((it) => it.medicineId === m.id))).map((m) => ({ medicineId: m.id, label: label(m), totalEa: onHand(m.id), lastSaleAt: null, costValuePaisa: owner(BATCHES.filter((b) => b.medicineId === m.id).reduce((s, b) => s + b.remainingEa * b.costPerEaPaisa, 0)) })),
   ti_discrepancies: () => [],
-  ti_count_list: () => [],
-  shift_list: () => [],
-  fin_vouchers: () => [],
-  fin_statement: (a) => ({
-    partyType: a.partyType, partyId: a.partyId, partyName: "DEMO Customer A", closingBalancePaisa: 0, cachedBalancePaisa: 0,
-    rows: [{ id: 1, refType: "INVOICE", refNumber: "INV-DEMO-000001", debitPaisa: 50_000, creditPaisa: 0, runningBalancePaisa: 50_000, createdAt: nowText() },
-      { id: 2, refType: "CRV", refNumber: "CRV-DEMO-000001", debitPaisa: 0, creditPaisa: 50_000, runningBalancePaisa: 0, createdAt: nowText() }],
-  }),
+  ti_count_list: () => COUNTS.map((c) => ({ id: c.id, countNumber: c.countNumber, status: c.status, lines: c.items.length, counted: c.items.filter((i) => i.physical !== null).length, createdAt: c.createdAt })).reverse(),
+  ti_count_start: (a) => {
+    need("ti_view_stock");
+    const ids = (a.medicineIds ?? []) as number[];
+    const bs = BATCHES.filter((b) => ids.includes(b.medicineId) && b.status === "ACTIVE" && b.remainingEa > 0);
+    if (!bs.length) fail("no stock batches for the chosen medicines");
+    const n = next("count");
+    const c: Count = { id: n, countNumber: `CC-DEMO-${pad(n)}`, status: "IN_PROGRESS", countedBy: me().id, approvedByOwnerId: null, createdAt: nowText(), completedAt: null, items: bs.map((b) => ({ itemId: next("countItem"), batchId: b.id, physical: null, system: null })) };
+    COUNTS.push(c);
+    return countView(c);
+  },
+  ti_count_get: (a) => countView(countOf(a.id)),
+  ti_count_record: (a) => {
+    const c = countOf(a.id);
+    if (c.status !== "IN_PROGRESS") fail(`${c.countNumber} is ${c.status}`);
+    for (const e of (a.entries ?? []) as { itemId: number; physicalEa: number }[]) { const it = c.items.find((x) => x.itemId === e.itemId) ?? fail("line not on this count"); it.physical = e.physicalEa; }
+    return countView(c);
+  },
+  ti_count_refresh: (a) => countView(countOf(a.id)),
+  ti_count_approve: (a) => {
+    ownerOnly(); checkPin(a.ownerPin);
+    const c = countOf(a.id);
+    if (c.status !== "IN_PROGRESS") fail(`${c.countNumber} is ${c.status}`);
+    if (c.items.some((i) => i.physical === null)) fail("count every line before approving");
+    let adj = 0; let net = 0;
+    for (const it of c.items) {
+      const b = BATCHES.find((x) => x.id === it.batchId) as Batch;
+      it.system = b.remainingEa;
+      const v = (it.physical as number) - b.remainingEa;
+      if (v) { adj++; net += v; b.remainingEa = it.physical as number; }
+    }
+    Object.assign(c, { status: "APPROVED_LOCKED", approvedByOwnerId: me().id, completedAt: nowText() });
+    return { countNumber: c.countNumber, adjustments: adj, netVarianceEa: net };
+  },
+
+  // TF01
+  shift_close: (a) => {
+    const s = requireShift();
+    const i = a.input as { denominations: Record<string, number>; declaredCreditPaisa: number; declaredExpensesPaisa: number; declaredCardPaisa: number; declaredBankOnlinePaisa: number };
+    for (const k of Object.keys(i.denominations)) if (!DENOMS.includes(Number(k))) fail(`Rs ${k} is not a Pakistani note or coin`);
+    const cash = Object.entries(i.denominations).reduce((t, [k, n]) => t + Number(k) * 100 * n, 0);
+    s.closedAt = nowText();
+    s.declared = { CASH: cash, CREDIT: i.declaredCreditPaisa, EXPENSES: i.declaredExpensesPaisa, CARD: i.declaredCardPaisa, BANK_ONLINE: i.declaredBankOnlinePaisa };
+    s.denominationsJson = JSON.stringify(i.denominations);
+    return { shiftId: s.id, closedAt: s.closedAt, declaredCashPaisa: cash, declaredCreditPaisa: i.declaredCreditPaisa, declaredExpensesPaisa: i.declaredExpensesPaisa, declaredCardPaisa: i.declaredCardPaisa, declaredBankOnlinePaisa: i.declaredBankOnlinePaisa, headHash: "DEMO0000000000000000000000000000", anchorsRecorded: 0 };
+  },
+  shift_report: (a) => {
+    ownerOnly();
+    const s = SHIFTS.find((x) => x.id === Number(a.shiftId)) ?? fail("shift not found");
+    if (!s.closedAt || !s.declared) fail("This shift is still open");
+    const e = expected(s);
+    const d = s.declared as Record<string, number>;
+    return {
+      shiftId: s.id, cashierId: s.cashierId, cashierName: USERS.find((u) => u.id === s.cashierId)?.fullName ?? "?", openedAt: s.openedAt, closedAt: s.closedAt, openingFloatPaisa: s.openingFloatPaisa,
+      cashDenominationsJson: s.denominationsJson, rowHash: "DEMO",
+      channels: ["CASH", "CREDIT", "EXPENSES", "CARD", "BANK_ONLINE"].map((ch) => ({ channel: ch, declaredPaisa: d[ch], expectedPaisa: e[ch], variancePaisa: d[ch] - e[ch], status: d[ch] < e[ch] ? "SHORT" : d[ch] > e[ch] ? "EXCESS" : "BALANCED" })),
+    };
+  },
+  shift_list: () => SHIFTS.map((s) => ({ id: s.id, counterId: 1, cashierName: USERS.find((u) => u.id === s.cashierId)?.fullName ?? "?", openedAt: s.openedAt, closedAt: s.closedAt, status: s.closedAt ? "CLOSED_LOCKED" : "OPEN" })).reverse(),
+  fin_post_voucher: (a) => {
+    const i = a.input as { kind: "CRV" | "SPV" | "EXPENSE"; partyId: number | null; expenseCategory: string; paymentChannel: string; amountPaisa: number; notes: string };
+    if (!(i.amountPaisa > 0)) fail("amount must be more than zero");
+    const s = openShift();
+    if (i.paymentChannel === "CASH" && !s) fail("a cash voucher needs your open shift");
+    const type = i.kind === "CRV" ? "CRV_CUSTOMER_RECEIPT" : i.kind === "SPV" ? "SPV_SUPPLIER_PAYMENT" : "EXPENSE";
+    const n = next(`v${i.kind}`);
+    const number = `${i.kind === "EXPENSE" ? "EXP" : i.kind}-DEMO-${pad(n)}`;
+    let partyName = "";
+    if (i.kind === "CRV") {
+      const c = CUSTOMERS.find((x) => x.id === i.partyId) ?? fail("choose a customer");
+      if (i.amountPaisa > c.currentBalancePaisa) fail(`receipt is more than the ${money(c.currentBalancePaisa)} owed`);
+      c.currentBalancePaisa -= i.amountPaisa; partyName = c.name; ledger("CUSTOMER", c.id, "CRV", number, 0, i.amountPaisa);
+    } else if (i.kind === "SPV") {
+      const sp = SUPPLIERS.find((x) => x.id === i.partyId) ?? fail("choose a supplier");
+      sp.currentBalancePaisa -= i.amountPaisa; partyName = sp.name; ledger("SUPPLIER", sp.id, "SPV", number, i.amountPaisa, 0);
+    }
+    const v: Voucher = { id: n, voucherNumber: number, voucherType: type, partyId: i.partyId, partyName, expenseCategory: i.expenseCategory, paymentChannel: i.paymentChannel, amountPaisa: i.amountPaisa, notes: i.notes, shiftId: s?.id ?? null, createdAt: nowText() };
+    VOUCHERS.push(v);
+    return v;
+  },
+  fin_vouchers: () => [...VOUCHERS].reverse(),
+  fin_statement: (a) => {
+    const type = String(a.partyType);
+    const id = Number(a.partyId);
+    const party = type === "CUSTOMER" ? CUSTOMERS.find((c) => c.id === id) : SUPPLIERS.find((s) => s.id === id);
+    if (!party) fail("party not found");
+    let run = 0;
+    // Customer: debit raises what they owe. Supplier: credit raises what we owe.
+    const rows = LEDGER.filter((l) => l.partyType === type && l.partyId === id).map((l) => {
+      run += type === "CUSTOMER" ? l.debitPaisa - l.creditPaisa : l.creditPaisa - l.debitPaisa;
+      return { id: l.id, refType: l.refType, refNumber: l.refNumber, debitPaisa: l.debitPaisa, creditPaisa: l.creditPaisa, runningBalancePaisa: run, createdAt: l.createdAt };
+    });
+    return { partyType: type, partyId: id, partyName: party?.name ?? "?", closingBalancePaisa: run, cachedBalancePaisa: party?.currentBalancePaisa ?? 0, rows };
+  },
+
   // TV01 (Stage 6), DEMO DATA only
-  tv_users: () => [
-    { id: 1, username: "demo.owner", fullName: "DEMO Owner", role: "OWNER", permissions: user.permissions, isActive: true, lockedUntil: null, entityVersion: 1 },
-    { id: 2, username: "demo.cashier", fullName: "DEMO Cashier A", role: "CASHIER", permissions: { pos_sale: true }, isActive: true, lockedUntil: null, entityVersion: 1 },
-  ],
+  tv_users: () => USERS.map((u) => ({ id: u.id, username: u.username, fullName: u.fullName, role: u.role, permissions: u.permissions, isActive: true, lockedUntil: null, entityVersion: 1 })),
   tv_compliance: () => ({ switches: compliance, fbrPending: compliance.fbrPosEnabled ? 1 : 0, fbrLastError: "", fbrTransportConfigured: false }),
   tv_compliance_set: (a) => { Object.assign(compliance, a.switches as object); return handlers.tv_compliance(a); },
   tv_fbr_queue: () => (compliance.fbrPosEnabled ? [{ id: 1, invoiceNumber: "INV-DEMO-000001", status: "PENDING", attempts: 0, nextAttemptAt: nowText(), lastError: "" }] : []),
@@ -163,6 +692,75 @@ const handlers: Record<string, (a: Record<string, unknown>) => unknown> = {
   lan_discover: () => [],
   lan_quarantine: () => [],
 };
+
+
+// ------------------------------------------------------------------ Capsule Round: reports (TS04, TF04, Dashboard), licence/recovery
+
+const REPRINTS: Record<string, number> = {};
+const viewSales = () => isOwner() || !!me().permissions.tx_view_sales;
+function demoDay(date: string) {
+  const inv = INVOICES.filter((i) => i.createdAt.slice(0, 10) === date);
+  const ret = RETURNS.filter((r) => (r.createdAt ?? "").slice(0, 10) === date);
+  const leg = (c: string) => inv.reduce((a, i) => a + i.payments.filter((p) => p.channel === c).reduce((x, p) => x + p.amountPaisa, 0), 0);
+  const sales = inv.reduce((a, i) => a + i.grandTotalPaisa, 0);
+  const refunds = ret.reduce((a, r) => a + r.amount, 0);
+  const cost = isOwner() ? inv.reduce((a, i) => a + i.items.reduce((x, it) => x + it.picks.reduce((y, pk) => y + pk.qty * (BATCHES.find((b) => b.id === pk.batchId)?.costPerEaPaisa ?? 0), 0), 0), 0) : null;
+  return {
+    date, bills: inv.length, grossPaisa: sales - inv.reduce((a, i) => a + i.roundingDiffPaisa, 0), discountPaisa: 0, taxPaisa: 0, roundingPaisa: inv.reduce((a, i) => a + i.roundingDiffPaisa, 0), salesPaisa: sales,
+    cashPaisa: leg("CASH"), cardPaisa: leg("CARD"), bankOnlinePaisa: leg("BANK_ONLINE"), creditPaisa: leg("CREDIT"), returns: ret.length, returnsPaisa: refunds,
+    netPaisa: sales - refunds, costPaisa: cost, focSalesPaisa: isOwner() ? 0 : null, marginPaisa: cost === null ? null : sales - refunds - cost,
+  };
+}
+Object.assign(handlers, {
+  rpt_invoices: (a: Args) => {
+    need("pos_sale");
+    const f = (a.filter ?? {}) as { text?: string; from?: string; to?: string };
+    const t = String(f.text ?? "").trim().toLowerCase();
+    return INVOICES.filter((i) => viewSales() || (i.cashier === me().fullName && openShift() !== null && i.shiftId === openShift()?.id))
+      .filter((i) => !t || i.invoiceNumber.toLowerCase().includes(t) || i.customerName.toLowerCase().includes(t))
+      .filter((i) => (!f.from || i.createdAt.slice(0, 10) >= f.from) && (!f.to || i.createdAt.slice(0, 10) <= f.to))
+      .slice().reverse().map((i) => ({
+        invoiceNumber: i.invoiceNumber, createdAt: i.createdAt, localDate: i.createdAt.slice(0, 10), cashierName: i.cashier, customerName: i.customerName,
+        paymentMode: i.paymentMode, grandTotalPaisa: i.grandTotalPaisa, itemsEa: i.items.reduce((x, it) => x + it.soldEa, 0),
+        returnedEa: i.items.reduce((x, it) => x + it.returnedEa, 0), reprints: REPRINTS[i.invoiceNumber] ?? 0,
+      }));
+  },
+  rpt_sales: (a: Args) => {
+    if (!viewSales()) fail("not allowed: needs the view-sales permission (tx_view_sales)");
+    const from = String(a.from ?? ""), to = String(a.to ?? "");
+    if (from > to) fail("the start date is after the end date");
+    const dates = [...new Set([...INVOICES.map((i) => i.createdAt.slice(0, 10)), ...RETURNS.map((r) => (r.createdAt ?? "").slice(0, 10))])].filter((d) => d >= from && d <= to).sort();
+    const days = dates.map(demoDay);
+    const total = days.reduce((t, d) => {
+      const out: Record<string, unknown> = { ...t };
+      for (const [k, v] of Object.entries(d)) if (typeof v === "number") out[k] = ((t as unknown as Record<string, number | null>)[k] ?? 0) + v;
+      return out as typeof d;
+    }, { ...demoDay("none"), date: `${from}..${to}` });
+    return { from, to, days, total, marginVisible: isOwner() };
+  },
+  rpt_dashboard: () => {
+    if (!viewSales()) fail("not allowed: needs the view-sales permission (tx_view_sales)");
+    const d = demoDay(today());
+    const week = Array.from({ length: 7 }, (_, i) => {
+      const date = addDays(i - 6);
+      return { date, salesPaisa: demoDay(date).salesPaisa, expensesPaisa: VOUCHERS.filter((v) => v.voucherType === "EXPENSE" && v.createdAt.slice(0, 10) === date).reduce((x, v) => x + v.amountPaisa, 0) };
+    });
+    return { today: today(), billsToday: d.bills, salesTodayPaisa: d.salesPaisa, paidTodayPaisa: d.cashPaisa + d.cardPaisa + d.bankOnlinePaisa, creditTodayPaisa: d.creditPaisa, returnsTodayPaisa: d.returnsPaisa, week };
+  },
+  apply_renewal: () => { ownerOnly(); fail("DEMO DATA preview: no vendor key, so no licence can be renewed here."); },
+  recovery_challenge: () => ({ machineId: "DEMO-MACHINE-0000", nonce: "DEMO-NONCE-0000" }),
+  unlock_clock: () => fail("DEMO DATA preview: the clock is never locked here."),
+  reset_owner_pin: () => fail("DEMO DATA preview: a vendor token is needed; none exists here."),
+  rehost_installation: () => fail("rehosting is only available when this computer does not match the installation"),
+  cust_set_limit: (a: Args) => {
+    ownerOnly();
+    const c = CUSTOMERS.find((x) => x.id === Number(a.id)) ?? fail("customer not found");
+    const v = Number(a.limitPaisa);
+    if (!Number.isSafeInteger(v) || v < 0) fail("credit limit must be 0 or more");
+    c.creditLimitPaisa = v;
+    return { ...c };
+  },
+});
 
 export async function mockInvoke(cmd: string, args: Record<string, unknown>): Promise<unknown> {
   const h = handlers[cmd];

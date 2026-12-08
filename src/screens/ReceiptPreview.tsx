@@ -13,7 +13,7 @@ export default function ReceiptPreview({ receipt, onClose }: { receipt: Receipt;
   useBlockedKeys();
   const mm = receipt.widthChars <= 32 ? 58 : 80;
   return (
-    <div className="fixed inset-0 z-30 flex flex-col items-center gap-2 bg-black/75 p-4">
+    <div className="fixed inset-0 z-30 flex flex-col items-center gap-2 bg-nav/70 p-4 text-on-nav">
       <p className="text-sm">Sent to the printer · {mm} mm slip</p>
       <div role="dialog" aria-modal="true" aria-label="Receipt preview" className="thermal min-h-0 overflow-auto" style={{ width: `calc(${receipt.widthChars}ch + 2rem)` }}>
         {receipt.lines.map((l, i) => (

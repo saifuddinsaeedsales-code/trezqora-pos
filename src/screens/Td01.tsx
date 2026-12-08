@@ -6,15 +6,12 @@ import {
 } from "../lib/td";
 import { useEscLayer, useUnsaved } from "../lib/guard";
 import { useApp } from "../store/app";
-import { NoRight, pickTab, type EntryProps } from "./ui";
+import { NoRight, pickTab, type EntryProps, ErrorBar, input, btn, btnLight, mono } from "./ui";
 
 const TABS = ["Medicines", "Discounts", "Kits", "Salts", "Import"] as const;
 type Tab = (typeof TABS)[number];
 const OWNER_TABS: Tab[] = ["Discounts", "Import"];
 
-const input = "rounded border px-2 py-1";
-const btn = "rounded bg-accent px-3 py-1 font-bold text-onaccent disabled:opacity-40";
-const mono = "font-mono tabular-nums";
 
 /** TD01 — Drug Master, Kits & Standard Bulk Importer. Every rule is re-checked in Rust; the UI only hints. */
 export default function Td01({ initialTab, intent }: EntryProps = {}) {
@@ -24,7 +21,7 @@ export default function Td01({ initialTab, intent }: EntryProps = {}) {
   if (!isOwner && OWNER_TABS.includes(tab)) return <NoRight />;
   return (
     <div className="mx-auto max-w-6xl">
-      {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
+      <ErrorBar text={err} />
       {tab === "Medicines" && <Medicines isOwner={isOwner} startNew={intent === "new"} onError={setErr} />}
       {tab === "Discounts" && isOwner && <Discounts onError={setErr} />}
       {tab === "Kits" && <Kits isOwner={isOwner} onError={setErr} />}
@@ -68,12 +65,12 @@ function Medicines({ isOwner, startNew, onError }: { isOwner: boolean; startNew:
           <input ref={ref} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, formula, company, code or barcode" className={`${input} flex-1`} />
           {isOwner && <button className={btn} onClick={() => { setSel(null); setCreating(true); }}>New</button>}
         </div>
-        <ul className="mt-2 max-h-[65vh] divide-y overflow-auto rounded border bg-panel text-sm">
-          {hits.length === 0 && <li className="p-3 text-slate-500">{q ? "No matches" : "Type to search (prefix match on every word)"}</li>}
+        <ul className="mt-2 max-h-[65vh] divide-y overflow-auto tz-card text-sm">
+          {hits.length === 0 && <li className="p-3 text-muted">{q ? "No matches" : "Type to search (prefix match on every word)"}</li>}
           {hits.map((h) => (
-            <li key={h.id} onClick={() => void open(h.id)} className={`cursor-pointer p-2 hover:bg-slate-50 ${sel?.id === h.id ? "bg-slate-100" : ""} ${h.isActive ? "" : "opacity-50"}`}>
+            <li key={h.id} onClick={() => void open(h.id)} className={`cursor-pointer p-2 hover:bg-raised ${sel?.id === h.id ? "bg-raised" : ""} ${h.isActive ? "" : "opacity-50"}`}>
               <div className="flex justify-between"><b>{h.brandName} {h.strength}{!h.isActive && " (INACTIVE)"}</b><span className={mono}>{h.productCode}</span></div>
-              <div className="text-xs text-slate-600">{h.genericFormula} · {h.dosageForm} · {h.packLabel} · {h.manufacturer} {h.isControlledDrug ? "· CONTROLLED" : ""} {h.rackLocation && `· ${h.rackLocation}`}</div>
+              <div className="text-xs text-muted">{h.genericFormula} · {h.dosageForm} · {h.packLabel} · {h.manufacturer} {h.isControlledDrug ? "· CONTROLLED" : ""} {h.rackLocation && `· ${h.rackLocation}`}</div>
             </li>
           ))}
         </ul>
@@ -119,7 +116,7 @@ function MedicineForm({ initial, onSaved, onError }: { initial?: Medicine; onSav
     <label className="flex flex-col text-xs">{label}<input className={`${input} ${mono}`} inputMode="numeric" value={Number.isNaN(m[k]) ? "" : String(m[k])} onChange={(e) => set(k, int(e.target.value))} /></label>
   );
   return (
-    <form className="space-y-3 rounded border bg-panel p-4" onSubmit={(e) => { e.preventDefault(); void save(); }}
+    <form className="space-y-3 tz-section" onSubmit={(e) => { e.preventDefault(); void save(); }}
       onKeyDown={(e) => { if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); void save(); } }}>
       <b>{initial ? `Edit ${initial.productCode}` : "New medicine (code is assigned on save)"}</b>
       <div className="grid grid-cols-3 gap-2">
@@ -144,7 +141,7 @@ function MedicineForm({ initial, onSaved, onError }: { initial?: Medicine; onSav
         {!initial && <label className="flex flex-col text-xs">Unit barcode (optional)<input className={`${input} ${mono}`} value={barcode} onChange={(e) => setBarcode(e.target.value)} /></label>}
       </div>
       <p className={`text-xs ${mono}`}>1 box = {Number.isInteger(m.stripsPerBox * m.eaPerStrip) ? m.stripsPerBox * m.eaPerStrip : "?"} EA</p>
-      {problems.length > 0 && <ul className="text-xs text-red-700">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
+      {problems.length > 0 && <ul className="text-xs text-danger">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
       <button className={btn} disabled={busy || problems.length > 0}>Save (Ctrl+S)</button>
     </form>
   );
@@ -158,13 +155,13 @@ function MedicineDetail({ med, isOwner, onChanged, onError }: { med: Medicine; i
   useUnsaved("new barcode", bc.trim() !== "");
   if (editing) return <MedicineForm initial={med} onSaved={(m) => { setEditing(false); onChanged(m); }} onError={onError} />;
   return (
-    <div className="space-y-3 rounded border bg-panel p-4 text-sm">
+    <div className="space-y-3 tz-section text-sm">
       <div className="flex items-center justify-between">
-        <b>{med.brandName} {med.strength} <span className={`${mono} text-slate-500`}>{med.productCode}</span></b>
+        <b>{med.brandName} {med.strength} <span className={`${mono} text-muted`}>{med.productCode}</span></b>
         {isOwner && (
           <div className="flex gap-2">
             <button className={btn} onClick={() => setEditing(true)}>Edit</button>
-            <button className="rounded border px-3 py-1" onClick={() => void act(() => td.setActive(med.id, !med.isActive))}>{med.isActive ? "Deactivate" : "Activate"}</button>
+            <button className={btnLight} onClick={() => void act(() => td.setActive(med.id, !med.isActive))}>{med.isActive ? "Deactivate" : "Activate"}</button>
           </div>
         )}
       </div>
@@ -174,10 +171,10 @@ function MedicineDetail({ med, isOwner, onChanged, onError }: { med: Medicine; i
       <div>
         <b>Barcodes</b>
         <ul className={mono}>
-          {med.barcodes.length === 0 && <li className="text-slate-500">None</li>}
+          {med.barcodes.length === 0 && <li className="text-muted">None</li>}
           {med.barcodes.map((b) => (
             <li key={b.id} className="flex items-center gap-3">{b.barcode} · {b.label} · ×{b.packMultiplierEa} EA
-              {isOwner && <button className="text-xs text-red-700" onClick={() => void act(() => td.removeBarcode(b.id))}>remove</button>}
+              {isOwner && <button className="text-xs text-danger" onClick={() => void act(() => td.removeBarcode(b.id))}>remove</button>}
             </li>
           ))}
         </ul>
@@ -216,8 +213,8 @@ function Discounts({ onError }: ErrProps) {
   }
   return (
     <div className="space-y-3 text-sm">
-      <p className="text-slate-600">Precedence: ITEM &gt; BRAND (company) &gt; CATEGORY (dosage form). Most specific wins; discounts never stack. Every change needs the Owner PIN and is audit-logged.</p>
-      <div className="flex flex-wrap items-end gap-2 rounded border bg-panel p-3">
+      <p className="text-muted">Precedence: ITEM &gt; BRAND (company) &gt; CATEGORY (dosage form). Most specific wins; discounts never stack. Every change needs the Owner PIN and is audit-logged.</p>
+      <div className="flex flex-wrap items-end gap-2 tz-section">
         <select className={input} value={scope} onChange={(e) => setScope(e.target.value)}><option>ITEM</option><option>BRAND</option><option>CATEGORY</option></select>
         {scope === "CATEGORY" && <select className={input} value={target} onChange={(e) => setTarget(e.target.value)}>{DOSAGE_FORMS.map((f) => <option key={f}>{f}</option>)}</select>}
         {scope === "BRAND" && <input className={input} value={target} onChange={(e) => setTarget(e.target.value)} placeholder="Company name" />}
@@ -225,7 +222,7 @@ function Discounts({ onError }: ErrProps) {
           <div className="relative">
             <input className={input} value={q} onChange={(e) => { setQ(e.target.value); setMedId(null); }} placeholder="Find medicine" />
             {!medId && hits.length > 0 && (
-              <ul className="absolute z-10 w-72 rounded border bg-panel shadow">{hits.slice(0, 8).map((h) => <li key={h.id} className="cursor-pointer p-1 hover:bg-slate-100" onClick={() => { setMedId(h.id); setQ(`${h.brandName} ${h.strength}`); }}>{h.brandName} {h.strength} <span className={mono}>{h.productCode}</span></li>)}</ul>
+              <ul className="absolute z-10 w-72 rounded-2xl border bg-card shadow-lg">{hits.slice(0, 8).map((h) => <li key={h.id} className="cursor-pointer p-1 hover:bg-raised" onClick={() => { setMedId(h.id); setQ(`${h.brandName} ${h.strength}`); }}>{h.brandName} {h.strength} <span className={mono}>{h.productCode}</span></li>)}</ul>
             )}
           </div>
         )}
@@ -233,7 +230,7 @@ function Discounts({ onError }: ErrProps) {
         <PinBox pin={pin} setPin={setPin} />
         <button className={btn} disabled={bp === null || !pin || (scope === "ITEM" && !medId)} onClick={() => void save()}>Save rule</button>
       </div>
-      <table className="w-full rounded border bg-panel">
+      <table className="tz-table tz-card overflow-hidden">
         <thead><tr className="text-left"><th className="p-2">Scope</th><th>Target</th><th>Discount</th><th>Status</th><th /></tr></thead>
         <tbody>
           {rules.map((r) => (
@@ -267,8 +264,8 @@ function Kits({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   }
   return (
     <div className="grid grid-cols-2 gap-4 text-sm">
-      <ul className="divide-y rounded border bg-panel">
-        {kits.length === 0 && <li className="p-3 text-slate-500">No kits yet.</li>}
+      <ul className="divide-y tz-card">
+        {kits.length === 0 && <li className="p-3 text-muted">No kits yet.</li>}
         {kits.map((k) => (
           <li key={k.id} className="p-2">
             <b className={mono}>{k.kitCode}</b> {k.kitName} {k.isActive ? "" : "(off)"} · {k.items.length} item(s)
@@ -277,7 +274,7 @@ function Kits({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
         ))}
       </ul>
       {isOwner && (
-        <div className="space-y-2 rounded border bg-panel p-3">
+        <div className="space-y-2 tz-section">
           <b>{editId ? "Edit kit" : "New kit"}</b>
           <input className={`${input} w-full`} value={name} onChange={(e) => setName(e.target.value)} placeholder="Kit name" />
           <input className={`${input} w-full`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Add medicine…" />
@@ -290,7 +287,7 @@ function Kits({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
             <div key={it.medicineId} className="flex items-center gap-2">
               <span className="flex-1">{it.label}</span>
               <input className={`${input} w-20 ${mono}`} value={it.qtyEa} onChange={(e) => { const v = /^\d+$/.test(e.target.value) ? Number.parseInt(e.target.value, 10) : 0; setItems((x) => x.map((y, j) => (j === i ? { ...y, qtyEa: v } : y))); }} /> EA
-              <button className="text-xs text-red-700" onClick={() => setItems((x) => x.filter((_, j) => j !== i))}>×</button>
+              <button className="text-xs text-danger" onClick={() => setItems((x) => x.filter((_, j) => j !== i))}>×</button>
             </div>
           ))}
           <button className={btn} disabled={!name.trim() || items.length === 0} onClick={() => void save()}>Save kit</button>
@@ -309,9 +306,9 @@ function Salts({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   const run = (f: () => Promise<unknown>) => f().then(() => { onError(""); return load(); }).catch((e) => onError(message(e)));
   return (
     <div className="space-y-3 text-sm">
-      <p className="text-slate-600">Advisories show in amber at the counter and never block a sale. Clinical source and review of this list is an Owner item.</p>
+      <p className="text-muted">Advisories show in amber at the counter and never block a sale. Clinical source and review of this list is an Owner item.</p>
       {isOwner && (
-        <div className="flex flex-wrap gap-2 rounded border bg-panel p-3">
+        <div className="flex flex-wrap gap-2 tz-section">
           <input className={input} value={p.saltA} onChange={(e) => setP({ ...p, saltA: e.target.value })} placeholder="Salt A" />
           <input className={input} value={p.saltB} onChange={(e) => setP({ ...p, saltB: e.target.value })} placeholder="Salt B" />
           <select className={input} value={p.severity} onChange={(e) => setP({ ...p, severity: e.target.value })}><option>MODERATE</option><option>SEVERE</option></select>
@@ -319,12 +316,12 @@ function Salts({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
           <button className={btn} onClick={() => void run(() => td.saveSalt(p)).then(() => setP({ ...p, saltA: "", saltB: "", warningNote: "" }))}>Save pair</button>
         </div>
       )}
-      <ul className="divide-y rounded border bg-panel">
-        {pairs.length === 0 && <li className="p-3 text-slate-500">No pairs yet.</li>}
+      <ul className="divide-y tz-card">
+        {pairs.length === 0 && <li className="p-3 text-muted">No pairs yet.</li>}
         {pairs.map((x) => (
           <li key={x.id} className="flex items-center gap-3 p-2">
-            <b>{x.saltA} + {x.saltB}</b><span className={x.severity === "SEVERE" ? "text-red-700" : "text-amber-700"}>{x.severity}</span><span className="flex-1">{x.warningNote}</span>
-            {isOwner && <button className="text-xs text-red-700" onClick={() => void run(() => td.removeSalt(x.id))}>remove</button>}
+            <b>{x.saltA} + {x.saltB}</b><span className={x.severity === "SEVERE" ? "text-danger" : "text-warn-ink"}>{x.severity}</span><span className="flex-1">{x.warningNote}</span>
+            {isOwner && <button className="text-xs text-danger" onClick={() => void run(() => td.removeSalt(x.id))}>remove</button>}
           </li>
         ))}
       </ul>
@@ -362,36 +359,36 @@ function Importer({ onError }: ErrProps) {
   }
   return (
     <div className="space-y-3 text-sm">
-      <div className="flex items-center gap-3 rounded border bg-panel p-3">
-        <button className="rounded border px-3 py-1" onClick={() => void td.template().then((t) => saveTextFile("trezqora_import_template.csv", t)).catch((e) => onError(message(e)))}>Download template</button>
+      <div className="flex items-center gap-3 tz-section">
+        <button className={btnLight} onClick={() => void td.template().then((t) => saveTextFile("trezqora_import_template.csv", t)).catch((e) => onError(message(e)))}>Download template</button>
         <input type="file" accept=".csv,.xlsx,.xlsm,.xls,.ods" onChange={(e) => void pick(e.target.files?.[0])} />
         {busy && <span>Working…</span>}
       </div>
-      <p className="text-slate-600">Costs and MRP are PKR per EA. Expiry accepts YYYY-MM-DD or MM/YY (stored as the month's last day). The whole file imports or nothing does.</p>
-      {done && <p className="rounded bg-green-100 px-3 py-2 text-green-800">{done}</p>}
+      <p className="text-muted">Costs and MRP are PKR per EA. Expiry accepts YYYY-MM-DD or MM/YY (stored as the month's last day). The whole file imports or nothing does.</p>
+      {done && <p className="tz-alert tz-alert-ok text-accent-text">{done}</p>}
       {pv && (
-        <div className="space-y-2 rounded border bg-panel p-3">
+        <div className="space-y-2 tz-section">
           <p className={mono}>
-            Rows {pv.totalRows} · <span className="text-green-700">green {pv.validRows}</span> · <span className="text-red-700">red {pv.invalidRows}</span> · opening batches {pv.openingRows} ({pv.openingQtyEa} EA, PKR {formatPaisa(pv.openingCostPaisa)})
+            Rows {pv.totalRows} · <span className="text-accent-text">green {pv.validRows}</span> · <span className="text-danger">red {pv.invalidRows}</span> · opening batches {pv.openingRows} ({pv.openingQtyEa} EA, PKR {formatPaisa(pv.openingCostPaisa)})
           </p>
-          {pv.fileErrors.map((e) => <p key={e} className="text-red-700">{e}</p>)}
+          {pv.fileErrors.map((e) => <p key={e} className="text-danger">{e}</p>)}
           <div className="max-h-[45vh] overflow-auto">
-            <table className="w-full">
+            <table className="tz-table">
               <thead><tr className="text-left"><th className="p-1">Row</th><th>Brand</th><th>Formula</th><th>Opening</th><th>Problems</th></tr></thead>
               <tbody>
                 {pv.rows.map((r) => (
-                  <tr key={r.rowNo} className={r.ok ? "bg-green-50" : "bg-red-50"}>
-                    <td className={`p-1 ${mono}`}>{r.ok ? "✓" : "✗"} {r.rowNo}</td><td>{r.brandName}</td><td>{r.genericFormula}</td><td>{r.hasOpening ? "yes" : ""}</td><td className="text-red-800">{r.errors.join("; ")}</td>
+                  <tr key={r.rowNo} className={r.ok ? "bg-primary-soft" : "bg-danger-soft"}>
+                    <td className={`p-1 ${mono}`}><b>{r.ok ? "OK" : "ERROR"}</b> {r.rowNo}</td><td>{r.brandName}</td><td>{r.genericFormula}</td><td>{r.hasOpening ? "yes" : ""}</td><td className="text-danger">{r.errors.join("; ")}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            {pv.rowsTruncated && <p className="text-xs text-slate-500">Showing every red row and the first green rows.</p>}
+            {pv.rowsTruncated && <p className="text-xs text-muted">Showing every red row and the first green rows.</p>}
           </div>
           <div className="flex items-center gap-2">
             <PinBox pin={pin} setPin={setPin} />
             <button className={btn} disabled={!pv.canImport || !pin || busy} onClick={() => void commit()}>Import all {pv.validRows} rows</button>
-            {!pv.canImport && <span className="text-red-700">Fix every red row, then choose the file again.</span>}
+            {!pv.canImport && <span className="text-danger">Fix every red row, then choose the file again.</span>}
           </div>
         </div>
       )}

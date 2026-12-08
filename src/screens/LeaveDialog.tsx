@@ -21,17 +21,17 @@ export default function LeaveDialog({ leave }: { leave: Leave }) {
   useBlockedKeys();
   const bill = leave.labels.includes("TS01 bill");
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
-      <div role="alertdialog" aria-modal="true" aria-labelledby="leave-title" className="flex w-[28rem] max-w-full flex-col gap-3 rounded-xl border-2 border-accent bg-panel p-5">
-        <b id="leave-title" className="text-lg">⚠ Unsaved entries</b>
+    <div className="tz-dialog-back">
+      <div role="alertdialog" aria-modal="true" aria-labelledby="leave-title" className="tz-dialog">
+        <b id="leave-title" className="text-lg">Warning: unsaved entries</b>
         <p className="text-sm">Not saved yet: <b>{leave.labels.join(", ")}</b>.</p>
-        <p className="text-sm text-mute">
+        <p className="text-sm text-muted">
           {leave.signOut ? "Signing out discards them all, including the bill."
             : bill ? "The bill lines are kept. Payment, customer and prescription entries are cleared. To park the bill instead, stay and press F2."
             : "If you leave, what you typed is discarded."}
         </p>
-        <button autoFocus onClick={stay} className="rounded-lg bg-accent p-2 font-bold text-onaccent">Stay here (Esc)</button>
-        <button onClick={() => { askLeave(null); leave.run(); }} className="rounded-lg border p-2">
+        <button autoFocus onClick={stay} className="tz-btn tz-btn-primary">Stay here (Esc)</button>
+        <button onClick={() => { askLeave(null); leave.run(); }} className="tz-btn tz-btn-secondary">
           {leave.signOut ? "Discard and sign out" : bill ? "Leave, keep the bill lines" : "Discard and leave"}
         </button>
       </div>

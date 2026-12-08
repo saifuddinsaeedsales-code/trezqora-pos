@@ -3,6 +3,8 @@ import { profileApi, type PharmacyProfile } from "../lib/profile";
 import { api, message, type StatusDto, type Tx01Dto } from "../lib/api";
 import type { CartLine, Shift } from "../lib/ts";
 import { ts } from "../lib/ts";
+import type { Customer } from "../lib/ts";
+import { draftApi, draftQueue } from "../lib/draft";
 
 /** The front page (Command Deck); every other `screen` value is a T-Code or the owner panel. */
 export const HOME = "HOME";
@@ -14,6 +16,9 @@ export interface LedgerCheck { ok: boolean; at: string; chains: number; rows: nu
 
 /** An Omni-Bar item ("3*panadol"), handed to TS01 to resolve and add. */
 export interface PendingItem { qty: number; query: string }
+
+/** CP-30: what changed since a resumed bill was saved, shown on the counter screen before payment. */
+export interface ResumedNote { changes: string[]; oldTotalPaisa: number | null; newTotalPaisa: number | null; customer: Customer | null }
 
 interface S {
   status: StatusDto | null;
@@ -46,6 +51,11 @@ interface S {
   addLine: (qty: number, query: string, open?: boolean) => void;
   takePending: () => PendingItem[];
   setCart: (f: (c: CartLine[]) => CartLine[]) => void;
+  /** CP-30: the user id whose "Resume bill / Discard" question is settled; the bill is auto-saved only then. */
+  draftGate: number | null;
+  setDraftGate: (id: number | null) => void;
+  resumed: ResumedNote | null;
+  setResumed: (r: ResumedNote | null) => void;
   clearCart: () => void;
   go: (s: string) => void;
   lock: () => Promise<void>;
@@ -88,7 +98,7 @@ export const useApp = create<S>((set, get) => ({
   refresh: async () => {
     try {
       const status = await api.status();
-      set(status.user ? { status, error: null } : { status, error: null, ledger: null, shift: undefined, tx01: null, profile: null, homeTab: "front" });
+      set(status.user ? { status, error: null } : { status, error: null, ledger: null, shift: undefined, tx01: null, profile: null, homeTab: "front", draftGate: null, resumed: null });
     } catch (e) {
       set({ error: message(e) });
     }
@@ -107,6 +117,10 @@ export const useApp = create<S>((set, get) => ({
     return p;
   },
   setCart: (f) => set((s) => ({ cart: f(s.cart) })),
+  draftGate: null,
+  setDraftGate: (draftGate) => set({ draftGate }),
+  resumed: null,
+  setResumed: (resumed) => set({ resumed }),
   clearCart: () => set({ cart: [] }),
   go: (screen) => set((s) => ({ screen, navKey: s.navKey + 1, leave: null })),
   lock: async () => {
@@ -114,8 +128,12 @@ export const useApp = create<S>((set, get) => ({
     await get().refresh();
   },
   logout: async () => {
+    // Signing out discards the bill (the leave dialog says so), so its CP-30 draft goes too; an unsettled draft stays.
+    const { status, draftGate } = get();
+    await draftQueue.flush();
+    if (status?.user && draftGate === status.user.id) await draftApi.discard().catch(() => undefined);
     await api.logout();
-    set({ cart: [], pending: [], screen: HOME, homeTab: "front", profile: null, tx01: null, leave: null, ledger: null, shift: undefined });
+    set({ draftGate: null, resumed: null, cart: [], pending: [], screen: HOME, homeTab: "front", profile: null, tx01: null, leave: null, ledger: null, shift: undefined });
     await get().refresh();
   },
   setError: (error) => set({ error }),

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { changeDue, errorTarget, fillPayments, looksLikeCode } from "./ts";
+import { changeDue, errorTarget, fillPayments, looksLikeCode, refundModesFor } from "./ts";
 import { invoke, isTauri } from "./invoke";
 
 describe("payments (integer paisa)", () => {
@@ -46,5 +46,15 @@ describe("browser preview fallback", () => {
   it("detects Tauri", () => {
     (globalThis as Record<string, unknown>).window = { __TAURI_INTERNALS__: {} };
     expect(isTauri()).toBe(true);
+  });
+});
+
+describe("refund channel rule in the UI (CP-06)", () => {
+  it("offers only CREDIT_ADJUST for a CREDIT invoice", () => {
+    expect(refundModesFor({ paymentMode: "CREDIT", customerId: 7 })).toEqual(["CREDIT_ADJUST"]);
+  });
+  it("offers money refunds for cash/split invoices, CREDIT_ADJUST only with a customer", () => {
+    expect(refundModesFor({ paymentMode: "CASH", customerId: null })).toEqual(["CASH", "BANK_ONLINE"]);
+    expect(refundModesFor({ paymentMode: "SPLIT", customerId: 3 })).toEqual(["CASH", "BANK_ONLINE", "CREDIT_ADJUST"]);
   });
 });

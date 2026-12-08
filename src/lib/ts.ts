@@ -128,3 +128,10 @@ export function errorTarget(msg: string): { kind: "line"; index: number } | { ki
 export function looksLikeCode(s: string): boolean {
   return /^\d{8,14}$/.test(s.trim()) || /^KIT-\d{4,}$/i.test(s.trim());
 }
+
+/** Refund modes the rules allow for this invoice: a CREDIT invoice goes back to the Credit Account only (Audit Fix Round). */
+export function refundModesFor(inv: Pick<InvoiceView, "paymentMode" | "customerId">): string[] {
+  if (inv.paymentMode === "CREDIT") return ["CREDIT_ADJUST"];
+  return REFUND_MODES.filter((m) => m !== "CREDIT_ADJUST" || inv.customerId);
+}
+

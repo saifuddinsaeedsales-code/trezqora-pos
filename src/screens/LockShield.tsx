@@ -23,12 +23,13 @@ export default function LockShield() {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-paper">
-      <form onSubmit={submit} className="w-80 rounded-xl border bg-panel p-6">
-        <h2 className="mb-3 text-lg font-bold">Locked</h2>
-        <input ref={ref} type="password" inputMode="numeric" placeholder="PIN" className="mb-3 w-full rounded border p-2" value={pin} onChange={(e) => setPin(e.target.value)} />
-        {err && <p className="mb-2 text-sm text-red-700">{err}</p>}
-        <button className="w-full rounded bg-accent p-2 font-bold text-onaccent">Unlock</button>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-page">
+      <form onSubmit={submit} className="tz-card w-80 p-7 shadow-lg">
+        <h2 className="mb-1 text-lg font-extrabold">Locked</h2>
+        <p className="mb-3 text-sm text-muted">The bill in progress is kept. Enter your PIN to go on.</p>
+        <input ref={ref} type="password" inputMode="numeric" aria-label="PIN" placeholder="PIN" className="tz-input mb-3 w-full" value={pin} onChange={(e) => setPin(e.target.value)} />
+        {err && <p role="alert" className="tz-error mb-2">{err}</p>}
+        <button className="tz-btn tz-btn-primary w-full">Unlock</button>
       </form>
     </div>
   );

@@ -5,6 +5,7 @@ import { parseOmni } from "../lib/omnibar";
 import { ALL_TCODES, findTcode, hasRight } from "../lib/tcodes";
 import { openItem, openTcode } from "../store/nav";
 import { useApp } from "../store/app";
+import { Confirm } from "./ui";
 
 export const OMNI_ID = "omni-input";
 
@@ -14,6 +15,7 @@ export default function OmniBar() {
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   const [list, setList] = useState<string[] | null>(null);
+  const [askClear, setAskClear] = useState(0);
   useEscLayer(list !== null, "dropdown", () => setList(null));
   useEscLayer(note !== "", "dropdown", () => setNote(""));
 
@@ -36,7 +38,8 @@ export default function OmniBar() {
     if (cmd.kind === "command") {
       const { cart, clearCart } = useApp.getState();
       if (cmd.name !== "clear") setNote(`Command "/${cmd.name}" is not available yet.`);
-      else if (!cart.length || window.confirm(`Clear the bill in progress (${cart.length} line(s))?`)) clearCart();
+      else if (!cart.length) clearCart();
+      else setAskClear(cart.length);
       return;
     }
     // Something shaped like a T-Code is never treated as a medicine name.
@@ -48,34 +51,34 @@ export default function OmniBar() {
   return (
     <form onSubmit={submit} role="search" className="relative flex min-w-0 flex-1 items-stretch">
       <div className="omni">
-        <svg aria-hidden="true" viewBox="0 0 24 24" className="ml-3 h-4 w-4 shrink-0 text-accent" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" /></svg>
         <input
           id={OMNI_ID} autoFocus autoComplete="off" spellCheck={false} aria-label="Command or medicine"
           value={text} onChange={(e) => { setText(e.target.value); setNote(""); setList(null); }}
-          placeholder="T-Code, barcode or 3*panadol"
+          placeholder="T-Code, barcode or 3*panadol   (Ctrl+K)"
           className="min-w-0 flex-1 bg-transparent px-2 py-1.5 font-mono text-sm outline-none"
         />
         {text && (
-          <button type="button" aria-label="Clear command" className="px-2 text-lg leading-none text-mute" onClick={() => { setText(""); setNote(""); document.getElementById(OMNI_ID)?.focus(); }}>×</button>
+          <button type="button" aria-label="Clear command" className="px-2 text-xs font-semibold text-muted underline" onClick={() => { setText(""); setNote(""); document.getElementById(OMNI_ID)?.focus(); }}>Clear</button>
         )}
         <button
-          type="button" aria-label="Recent T-Codes" aria-expanded={list !== null} title="Recent T-Codes (Ctrl+K focuses this box)" className="mr-1 shrink-0 rounded-full px-2 py-1 text-xs text-mute hover:bg-sel"
+          type="button" aria-label="Recent T-Codes" aria-expanded={list !== null} title="Recent T-Codes (Ctrl+K focuses this box)" className="mr-1 shrink-0 rounded-full bg-raised px-3 py-1 text-xs font-semibold hover:bg-border"
           onClick={() => { setNote(""); setList(list === null && user ? history(user) : null); }}
-        >Recent ▾</button>
+        >Recent</button>
       </div>
       {list !== null && (
-        <ul className="absolute right-0 left-0 top-full z-30 mt-1 max-h-[60vh] overflow-auto rounded-lg border bg-panel text-sm shadow-xl">
-          {list.length === 0 && <li className="p-3 text-mute">No T-Codes opened yet.</li>}
+        <ul className="absolute right-0 left-0 top-full z-30 mt-1 max-h-[60vh] overflow-auto rounded-2xl border bg-card p-1 text-sm shadow-xl">
+          {list.length === 0 && <li className="p-3 text-muted">No T-Codes opened yet.</li>}
           {list.map((c) => (
             <li key={c}>
-              <button type="button" className="flex w-full gap-3 px-3 py-1.5 text-left hover:bg-sel" onClick={() => run(c)}>
-                <b className="font-mono text-accent">{c}</b><span>{findTcode(user, c)?.label ?? ALL_TCODES.find((t) => t.code === c)?.label}</span>
+              <button type="button" className="flex w-full gap-3 rounded-full px-3 py-1.5 text-left hover:bg-raised" onClick={() => run(c)}>
+                <b className="font-mono">{c}</b><span>{findTcode(user, c)?.label ?? ALL_TCODES.find((t) => t.code === c)?.label}</span>
               </button>
             </li>
           ))}
         </ul>
       )}
-      {note && <p role="status" className="absolute left-0 top-full z-30 mt-1 rounded-lg border border-accent bg-panel px-3 py-1.5 text-sm shadow-xl">⚠ {note}</p>}
+      {askClear > 0 && <Confirm title="Clear the bill in progress?" text={`${askClear} line(s) on the counter will be removed.`} yes="Clear the bill" onNo={() => setAskClear(0)} onYes={() => { setAskClear(0); useApp.getState().clearCart(); }} />}
+      {note && <p role="status" className="absolute left-0 top-full z-30 mt-1 rounded-full border border-ink bg-card px-4 py-1.5 text-sm shadow-xl">{note}</p>}
     </form>
   );
 }
