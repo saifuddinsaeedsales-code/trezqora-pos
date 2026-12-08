@@ -68,12 +68,25 @@ body { font-family: var(--font-sans); font-variant-numeric: tabular-nums; backgr
 
 input, select, textarea { font-variant-numeric: tabular-nums; }
 
-/* Front page: command tree (30%) and bento deck (70%). */
-.deck { display: grid; grid-template-columns: minmax(0, 30fr) minmax(0, 70fr); grid-template-rows: minmax(0, 1fr); gap: 0.75rem; height: 100%; }
-.deck-main { display: flex; min-height: 0; min-width: 0; flex-direction: column; gap: 0.75rem; overflow: auto; }
-.deck-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; }
-.deck-mid { display: grid; flex: 1 1 0; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0.75rem; min-height: 12rem; }
-.deck-audit { flex: 0 0 11.5rem; }
+/* Front page: compact command tree (220-240px) and the rest of the window for the hero or dashboard. */
+.home { display: grid; grid-template-columns: clamp(220px, 15rem, 240px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0.75rem; height: 100%; }
+.home-nav { overflow: hidden; }
+.home-full { grid-template-columns: minmax(0, 1fr); }
+.home-main { display: flex; min-height: 0; min-width: 0; flex-direction: column; gap: 0.75rem; overflow: auto; }
+.home-main > * { flex: none; }
+.home-main > .hero { flex: 1 0 auto; }
+.hero { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2rem; padding: 2rem 3rem; background-image: radial-gradient(ellipse at 25% 45%, color-mix(in srgb, var(--color-accent) 13%, transparent), transparent 65%); }
+.hero-title { margin: 0.5rem 0; font-size: 3rem; font-weight: 800; line-height: 1.1; }
+.hero-art { width: 15rem; height: 15rem; }
+.dash-title { font-size: 2.1rem; font-weight: 800; line-height: 1.12; }
+.insights { display: flex; align-items: center; }
+.insight { display: flex; flex-direction: column; justify-content: center; border: 1px solid color-mix(in srgb, var(--color-edge) 55%, transparent); border-radius: 0.8rem; padding: 0.6rem 0.9rem; text-align: left; font-size: 0.85rem; }
+.insight-1 { position: relative; z-index: 3; width: 12rem; height: 6.5rem; background: var(--color-sel); box-shadow: 0 12px 24px rgb(0 0 0 / 0.35); }
+.insight-2 { position: relative; z-index: 2; width: 8.5rem; height: 5.6rem; margin-left: -0.4rem; background: color-mix(in srgb, var(--color-sel) 65%, var(--color-panel)); box-shadow: 0 10px 20px rgb(0 0 0 / 0.3); }
+.insight-3 { width: 8.5rem; height: 4.8rem; margin-left: -0.4rem; background: var(--color-panel); box-shadow: 0 8px 16px rgb(0 0 0 / 0.25); }
+.dash-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.75rem; }
+.dash-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; }
+.dash-row:has(.dash-wide) { grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr) minmax(0, 1.3fr); }
 .deck-card { border: 1px solid color-mix(in srgb, var(--color-edge) 55%, transparent); border-radius: 0.75rem; background: var(--color-panel); }
 .deck-title { padding: 0.5rem 0.75rem 0.25rem; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; color: var(--color-mute); }
 
@@ -85,11 +98,16 @@ input, select, textarea { font-variant-numeric: tabular-nums; }
 .pos-checkout { position: sticky; bottom: 0; flex: none; }
 .pos-total { font-size: clamp(2rem, 3.6vw, 4rem); line-height: 1.05; }
 
+@media (max-width: 1100px) {
+  .dash-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .dash-row:has(.dash-wide) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .dash-wide { grid-column: 1 / -1; order: 3; }
+}
+
 @media (max-width: 900px) {
-  .deck { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; height: auto; }
-  .deck-main { overflow: visible; }
-  .deck-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .deck-mid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; flex: none; }
+  .home { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; height: auto; }
+  .home-main { overflow: visible; }
+  .dash-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pos { display: flex; flex: none; flex-direction: column; }
   .pos-lines, .pos-extras { flex: none; }
 }

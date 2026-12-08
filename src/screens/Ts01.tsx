@@ -10,11 +10,11 @@ import {
 import { parseOmni } from "../lib/omnibar";
 import { useEscLayer, useUnsaved } from "../lib/guard";
 import { useApp } from "../store/app";
+import { openTcode } from "../store/nav";
 import ReceiptPreview from "./ReceiptPreview";
-import { PinBox, Tabs, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { NoRight, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
 
 const TABS = ["Counter sale", "Customer return"] as const;
-type Tab = (typeof TABS)[number];
 let keySeq = 1;
 
 /** TS01 — High-Speed POS & Returns. Ctrl+S posts and prints; F2 hold; F3 recall; F8 remove line. Rust re-checks all. */
@@ -23,22 +23,24 @@ export default function Ts01({ initialTab, intent }: EntryProps = {}) {
   const isOwner = user?.role === "OWNER";
   const canSell = isOwner || !!user?.permissions?.pos_sale;
   const canReturn = canSell || !!user?.permissions?.pos_return;
-  const [tab, setTab] = useState<Tab>(canSell ? pickTab(TABS, initialTab, "Counter sale") : "Customer return");
+  const tab = pickTab(TABS, initialTab, "Counter sale");
   const [shift, setShift] = useState<Shift | null | undefined>(undefined);
   const [err, setErr] = useState("");
   const load = useCallback(() => ts.shift().then(setShift).catch((e) => setErr(message(e))), []);
   useEffect(() => { void load(); }, [load]);
   const loadShift = useApp((s) => s.loadShift);
   if (!canReturn) return <p className="text-slate-600">TS01 needs the “POS sale” permission. Ask the Owner.</p>;
+  if (tab === "Counter sale" && !canSell) return <NoRight />;
   if (shift === undefined) return <p>Loading…</p>;
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      <Tabs title="POS" tabs={TABS.filter((t) => t !== "Counter sale" || canSell)} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
       {shift === null ? (
         <OpenShift onOpened={(s) => { setShift(s); void loadShift(); }} onError={setErr} />
+      ) : tab === "Counter sale" && intent === "held" ? (
+        <HeldBills onError={setErr} />
       ) : tab === "Counter sale" ? (
-        <Sale showHeld={intent === "held"} onError={setErr} />
+        <Sale onError={setErr} />
       ) : (
         <CustomerReturn needsPin={isOwner || !user?.permissions?.pos_return} onError={setErr} />
       )}
@@ -62,9 +64,55 @@ function OpenShift({ onOpened, onError }: { onOpened: (s: Shift) => void } & Err
   );
 }
 
+/** Takes a held bill off the shelf (Rust removes it and audit-logs the recall) and appends it to the bill. */
+async function recallInto(h: HeldBill, setCart: (f: (c: CartLine[]) => CartLine[]) => void) {
+  const r = await ts.recall(h.id);
+  const lines = JSON.parse(r.cartJson) as CartLine[];
+  setCart((c) => [...c, ...lines.map((l) => ({ ...l, key: keySeq++ }))]);
+}
+
+// ------------------------------------------------------------------ Held / parked bills (TS02)
+
+function HeldBills({ onError }: ErrProps) {
+  const setCart = useApp((s) => s.setCart);
+  const inProgress = useApp((s) => s.cart.length);
+  const [rows, setRows] = useState<HeldBill[] | null>(null);
+  const busy = useRef(false);
+  useEffect(() => { ts.held().then(setRows).catch((e) => { setRows([]); onError(message(e)); }); }, [onError]);
+  async function recall(h: HeldBill) {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      await recallInto(h, setCart);
+      openTcode("TS01");
+    } catch (e) { onError(message(e)); } finally { busy.current = false; }
+  }
+  const count = (h: HeldBill) => {
+    try { return (JSON.parse(h.cartJson) as CartLine[]).length; } catch { return "?"; }
+  };
+  return (
+    <div className="rounded-xl border bg-panel p-3 text-sm">
+      {inProgress > 0 && <p className="mb-2 rounded bg-amber-100 px-3 py-2">⚠ A bill with {inProgress} line(s) is in progress. A recalled bill is added to it.</p>}
+      {rows === null ? <p>Loading…</p> : rows.length === 0 ? <p className="text-slate-500">No held bills.</p> : (
+        <table className="w-full">
+          <thead className="text-left text-xs text-slate-500"><tr><th className="py-1">Held bill</th><th>Held at (UTC)</th><th>Lines</th><th /></tr></thead>
+          <tbody>
+            {rows.map((h) => (
+              <tr key={h.id} className="border-t">
+                <td className={`py-2 ${mono}`}>{h.holdCode}</td><td className={mono}>{h.createdAt.slice(0, 16)}</td><td className={mono}>{count(h)}</td>
+                <td className="text-right"><button className={btn} onClick={() => void recall(h)}>Recall</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ Counter sale
 
-function Sale({ showHeld, onError }: { showHeld: boolean } & ErrProps) {
+function Sale({ onError }: ErrProps) {
   const cart = useApp((s) => s.cart);
   const setCart = useApp((s) => s.setCart);
   const takePending = useApp((s) => s.takePending);
@@ -119,7 +167,6 @@ function Sale({ showHeld, onError }: { showHeld: boolean } & ErrProps) {
     scanRef.current?.focus();
   }, [takePending, resolve, pendingCount]);
   useEffect(() => { setOnCounter(true); return () => setOnCounter(false); }, [setOnCounter]);
-  useEffect(() => { if (showHeld) ts.held().then(setHeld).catch((e) => onError(message(e))); }, [showHeld, onError]);
 
   useUnsaved("TS01 bill", cart.length > 0 || customer !== null || Object.values(legs).some((v) => v?.trim()) || tendered.trim() !== "" || Object.values(patient).some((v) => v.trim()) || refillPhone.trim() !== "");
   useEscLayer(hits.length > 0, "dropdown", () => setHits([]));
@@ -228,9 +275,7 @@ function Sale({ showHeld, onError }: { showHeld: boolean } & ErrProps) {
 
   async function recall(h: HeldBill) {
     try {
-      const r = await ts.recall(h.id);
-      const lines = JSON.parse(r.cartJson) as CartLine[];
-      setCart((c) => [...c, ...lines.map((l) => ({ ...l, key: keySeq++ }))]);
+      await recallInto(h, setCart);
       setHeld(null);
       scanRef.current?.focus();
     } catch (e) { onError(message(e)); }

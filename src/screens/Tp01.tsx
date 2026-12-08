@@ -4,21 +4,19 @@ import { formatPaisa, td } from "../lib/td";
 import { eaLabel, rupeesToPaisa, toEa, tp, type PendingShare, type Po, type PoInput, type Supplier, type SupplierInput } from "../lib/tp";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { MedPicker, PinBox, Tabs, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
 
 const TABS = ["Purchase Orders", "Suppliers", "Share queue"] as const;
-type Tab = (typeof TABS)[number];
 
 /** TP01 — Purchasing: suppliers, PO lifecycle, Owner-PIN approval, velocity Auto-PO, PDF + WhatsApp share queue. */
 export default function Tp01({ initialTab, intent }: EntryProps = {}) {
   const isOwner = useApp((s) => s.status?.user?.role === "OWNER");
   const canPo = useApp((s) => s.status?.user?.role === "OWNER" || !!s.status?.user?.permissions?.tp_create_po);
-  const [tab, setTab] = useState<Tab>(pickTab(TABS, initialTab, "Purchase Orders"));
+  const tab = pickTab(TABS, initialTab, "Purchase Orders");
   const [err, setErr] = useState("");
   if (!canPo) return <p className="text-slate-600">TP01 needs the “Create PO” permission. Ask the Owner.</p>;
   return (
     <div className="mx-auto max-w-6xl">
-      <Tabs title="Purchasing" tabs={TABS} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
       {tab === "Purchase Orders" && <Orders isOwner={isOwner} startNew={intent === "new"} onError={setErr} />}
       {tab === "Suppliers" && <Suppliers isOwner={isOwner} onError={setErr} />}

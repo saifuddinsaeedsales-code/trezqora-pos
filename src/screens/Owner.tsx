@@ -19,7 +19,6 @@ export default function Owner() {
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
-      <h1 className="text-lg font-bold">Licence &amp; backup</h1>
       <section className="rounded border bg-panel p-4 text-sm">
         <b>License</b>
         <p>Plan: {status?.plan} · State: {status?.licenseState} · Days left: {status?.licenseDaysLeft}</p>

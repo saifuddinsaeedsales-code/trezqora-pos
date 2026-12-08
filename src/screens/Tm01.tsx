@@ -7,7 +7,7 @@ import {
 } from "../lib/tp";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { MedPicker, PinBox, Tabs, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { NoRight, MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
 
 const TABS = ["Receive (GRN)", "Urgent receive", "Return to supplier", "Claims", "Write-off", "Recall"] as const;
 type Tab = (typeof TABS)[number];
@@ -22,12 +22,11 @@ export default function Tm01({ initialTab }: EntryProps = {}) {
     Claims: isOwner, "Write-off": isOwner, Recall: can("ti_view_stock"),
   };
   const tabs = TABS.filter((t) => allowed[t]);
-  const [tab, setTab] = useState<Tab>(pickTab(tabs, initialTab, tabs[0] ?? "Recall"));
+  const tab = pickTab(TABS, initialTab, TABS[0]);
   const [err, setErr] = useState("");
-  if (tabs.length === 0) return <p className="text-slate-600">TM01 needs a receiving, return or stock permission. Ask the Owner.</p>;
+  if (!tabs.includes(tab)) return <NoRight />;
   return (
     <div className="mx-auto max-w-6xl">
-      <Tabs title="Stock in / out" tabs={tabs} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
       {tab === "Receive (GRN)" && <Receive onError={setErr} />}
       {tab === "Urgent receive" && <Urgent onError={setErr} />}
@@ -67,8 +66,9 @@ function RowCells({ r, set }: { r: RecvRow; set: (k: keyof RecvRow, v: string) =
     </>
   );
 }
+/** Header cells only: the caller supplies the row. */
 const RowHead = () => (
-  <tr><th>Batch</th><th>Expiry</th><th>DRAP serial</th><th>Boxes</th><th>+EA</th><th>FOC EA</th><th>Cost/EA</th><th>MRP/EA</th><th /></tr>
+  <><th>Batch</th><th>Expiry</th><th>DRAP serial</th><th>Boxes</th><th>+EA</th><th>FOC EA</th><th>Cost/EA</th><th>MRP/EA</th><th /></>
 );
 
 function ResultNote({ r }: { r: GrnResult }) {

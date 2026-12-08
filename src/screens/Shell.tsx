@@ -24,24 +24,30 @@ const isTextField = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.tagName === "INPUT");
 
 export default function Shell() {
-  const { status, screen, navKey, leave, loadShift } = useApp();
+  const { status, screen, homeTab, navKey, leave, loadShift, loadProfile } = useApp();
+  const front = screen === HOME && homeTab === "front";
   const isOwner = status?.user?.role === "OWNER";
 
-  // Esc: dropdown, then modal, then the front page with the Omni-Bar focused. Ctrl+K and "/" focus the Omni-Bar.
+  // Blueprint 3: the Omni-Bar exists only on the front page. Esc, Ctrl+K and "/" lead there and focus it
+  // (an unsaved entry asks first). Esc closes an open dropdown or dialog before leaving.
   useEffect(() => {
+    const toOmni = () => {
+      const s = useApp.getState();
+      if (s.screen === HOME && s.homeTab === "front") focusOmni();
+      else goHome(focusOmni);
+    };
     const h = (e: KeyboardEvent) => {
       if (useApp.getState().status?.locked) return;
       if (e.key === "Escape") {
         if (e.defaultPrevented || closeTopLayer()) return;
         e.preventDefault();
-        if (useApp.getState().screen === HOME) focusOmni();
-        else goHome(focusOmni);
+        toOmni();
       } else if (e.ctrlKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        focusOmni();
+        toOmni();
       } else if (e.key === "/" && !e.ctrlKey && !e.altKey && !e.metaKey && !isTextField(e.target)) {
         e.preventDefault();
-        focusOmni();
+        toOmni();
       }
     };
     window.addEventListener("keydown", h);
@@ -49,6 +55,7 @@ export default function Shell() {
   }, []);
 
   useEffect(() => { void loadShift(); }, [loadShift, navKey]);
+  useEffect(() => { void loadProfile(); }, [loadProfile, navKey]);
 
   const banner =
     status && !status.postingAllowed
@@ -61,14 +68,17 @@ export default function Shell() {
 
   const entry = ALL_TCODES.find((t) => t.code === screen);
   const Screen = entry ? SCREENS[entry.screen] : null;
+  const title = screen === OWNER_PANEL ? "Licence & backup" : entry?.label ?? "";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex items-center gap-3 border-b border-edge/50 bg-field px-4 py-2">
-        <button aria-label="TREZQORA front page" title="Front page (Esc)" onClick={() => goHome(focusOmni)} className="shrink-0 rounded-lg">
-          <TrezqoraLogo />
-        </button>
-        <div className="flex min-w-0 flex-1 justify-center"><div className="flex w-full max-w-3xl"><OmniBar /></div></div>
+        {front ? <HomeHeader /> : screen === HOME ? <DashboardHeader /> : (
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <button aria-label="Back to the front page" title="Front page (Esc)" onClick={() => goHome(focusOmni)} className="shrink-0 rounded-lg border px-3 py-1 hover:bg-sel">←</button>
+            <h1 className="truncate text-lg font-bold">{title}</h1>
+          </div>
+        )}
         <ShiftPill />
         <UserPill isOwner={isOwner} />
       </header>
@@ -84,6 +94,29 @@ export default function Shell() {
   );
 }
 
+/** Front page only: brand and the Omni-Bar. */
+function HomeHeader() {
+  return (
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+      <TrezqoraLogo />
+      <div className="flex min-w-[16rem] flex-1 justify-center"><div className="flex w-full max-w-2xl"><OmniBar /></div></div>
+    </div>
+  );
+}
+
+/** Dashboard: no back arrow; the brand itself leads back to the front page (Esc does too). */
+function DashboardHeader() {
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-3">
+      <button aria-label="TREZQORA, back to the front page" title="Front page (Esc)" onClick={() => goHome(focusOmni)} className="shrink-0 rounded-lg">
+        <TrezqoraLogo />
+      </button>
+      <span aria-hidden="true" className="h-6 w-px bg-edge/60" />
+      <h1 className="truncate text-lg font-bold">Dashboard</h1>
+    </div>
+  );
+}
+
 function ShiftPill() {
   const shift = useApp((s) => s.shift);
   const open = shift && shift !== "error";
@@ -94,18 +127,26 @@ function ShiftPill() {
   );
 }
 
+const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("");
+
 function UserPill({ isOwner }: { isOwner: boolean }) {
   const user = useApp((s) => s.status?.user);
+  const pharmacy = useApp((s) => s.profile?.name);
   const [open, setOpen] = useState(false);
   useEscLayer(open, "dropdown", () => setOpen(false));
   const pick = (f: () => void) => () => { setOpen(false); f(); };
   return (
     <div className="relative shrink-0">
-      <button aria-expanded={open} onClick={() => setOpen(!open)} className="max-w-[16rem] truncate whitespace-nowrap rounded-full bg-sel px-3 py-1 text-xs">
-        <b>{user?.role}</b> · {user?.fullName} ▾
+      <button aria-expanded={open} onClick={() => setOpen(!open)} className="flex max-w-[18rem] items-center gap-2 rounded-full bg-sel py-1 pl-1 pr-3 text-left text-xs">
+        <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-field font-bold">{initials(user?.fullName ?? "")}</span>
+        <span className="min-w-0 leading-tight">
+          <span className="block truncate"><b>{user?.fullName}</b> ▾</span>
+          <span className="block truncate text-mute">{pharmacy || user?.role}</span>
+        </span>
       </button>
       {open && (
         <div className="absolute right-0 top-full z-30 mt-1 w-48 rounded-lg border bg-panel p-1 text-sm shadow-xl">
+          <p className="px-3 py-1 text-xs text-mute">Role: {user?.role}</p>
           {isOwner && <button className="block w-full rounded px-3 py-1.5 text-left hover:bg-sel" onClick={pick(openOwnerPanel)}>Licence &amp; backup</button>}
           <button className="block w-full rounded px-3 py-1.5 text-left hover:bg-sel" onClick={pick(signOut)}>Sign out</button>
         </div>

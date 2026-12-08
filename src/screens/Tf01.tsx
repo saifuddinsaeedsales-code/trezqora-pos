@@ -10,7 +10,7 @@ import {
 } from "../lib/tf";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { Tabs, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
+import { NoRight, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps } from "./ui";
 
 const TABS = ["Blind closing", "Customer Credit recovery", "Expense", "Supplier payment", "Statements", "Shift reports"] as const;
 type Tab = (typeof TABS)[number];
@@ -25,12 +25,11 @@ export default function Tf01({ initialTab, intent }: EntryProps = {}) {
     "Supplier payment": isOwner, Statements: can("tf_khata_recovery"), "Shift reports": isOwner,
   };
   const tabs = TABS.filter((t) => allowed[t]);
-  const [tab, setTab] = useState<Tab>(pickTab(tabs, initialTab, tabs[0] ?? "Statements"));
+  const tab = pickTab(TABS, initialTab, TABS[0]);
   const [err, setErr] = useState("");
-  if (tabs.length === 0) return <p className="text-slate-600">TF01 needs a sale or Customer Credit permission. Ask the Owner.</p>;
+  if (!tabs.includes(tab)) return <NoRight />;
   return (
     <div className="mx-auto max-w-5xl">
-      <Tabs title="Finance" tabs={tabs} tab={tab} setTab={(t) => { setTab(t); setErr(""); }} />
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
       {tab === "Blind closing" && <Closing onError={setErr} />}
       {tab === "Customer Credit recovery" && <VoucherForm kind="CRV" onError={setErr} />}

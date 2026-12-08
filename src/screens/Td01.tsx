@@ -6,9 +6,7 @@ import {
 } from "../lib/td";
 import { useEscLayer, useUnsaved } from "../lib/guard";
 import { useApp } from "../store/app";
-import { guarded } from "../store/nav";
-import { ALL_TCODES } from "../lib/tcodes";
-import { pickTab, type EntryProps } from "./ui";
+import { NoRight, pickTab, type EntryProps } from "./ui";
 
 const TABS = ["Medicines", "Discounts", "Kits", "Salts", "Import"] as const;
 type Tab = (typeof TABS)[number];
@@ -20,20 +18,12 @@ const mono = "font-mono tabular-nums";
 
 /** TD01 — Drug Master, Kits & Standard Bulk Importer. Every rule is re-checked in Rust; the UI only hints. */
 export default function Td01({ initialTab, intent }: EntryProps = {}) {
-  const screen = useApp((s) => s.screen);
-  const entry = ALL_TCODES.find((t) => t.code === screen);
   const isOwner = useApp((s) => s.status?.user?.role === "OWNER");
-  const [tab, setTab] = useState<Tab>(pickTab(TABS.filter((t) => isOwner || !OWNER_TABS.includes(t)), initialTab, "Medicines"));
+  const tab = pickTab(TABS, initialTab, "Medicines");
   const [err, setErr] = useState("");
-  const tabs = TABS.filter((t) => isOwner || !OWNER_TABS.includes(t));
+  if (!isOwner && OWNER_TABS.includes(tab)) return <NoRight />;
   return (
     <div className="mx-auto max-w-6xl">
-      <div className="mb-3 flex gap-2">
-        <h1 className="mr-3 self-center font-bold">{entry && <span className="mr-2 font-mono text-accent">{entry.code}</span>}{entry && entry.tab === tab ? entry.label : "Drug Master"}</h1>
-        {tabs.map((t) => (
-          <button key={t} onClick={() => { if (t !== tab) guarded(() => { setTab(t); setErr(""); }); }} className={`rounded px-3 py-1 text-sm ${tab === t ? "bg-accent font-bold text-onaccent" : "border bg-panel"}`}>{t}</button>
-        ))}
-      </div>
       {err && <p className="mb-2 rounded bg-red-100 px-3 py-2 text-sm text-red-800">{err}</p>}
       {tab === "Medicines" && <Medicines isOwner={isOwner} startNew={intent === "new"} onError={setErr} />}
       {tab === "Discounts" && isOwner && <Discounts onError={setErr} />}

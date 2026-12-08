@@ -25,12 +25,28 @@ describe("T-Code directory", () => {
   });
   it("shows the Owner everything and each cashier only what their rights allow", () => {
     expect(codes(user("OWNER"))).toHaveLength(ALL_TCODES.length);
-    expect(codes(user("CASHIER"))).toEqual(["TD02"]);
-    expect(codes(user("CASHIER", { pos_sale: true }))).toEqual(["TS01", "TS02", "TS03", "TD02", "TF01", "TF03"]);
-    expect(codes(user("CASHIER", { ti_view_stock: true }))).toEqual(["TD02", "TD03", "TI01", "TI02", "TI03"]);
-    expect(codes(user("CASHIER", { tm_grn: true }))).toEqual(["TD02", "TM01"]);
+    expect(codes(user("CASHIER"))).toEqual(["TD02", "TD06", "TD07"]);
+    expect(codes(user("CASHIER", { pos_sale: true }))).toEqual(["TS01", "TS02", "TS03", "TD02", "TD06", "TD07", "TF01", "TF03"]);
+    expect(codes(user("CASHIER", { ti_view_stock: true }))).toEqual(["TD02", "TD03", "TD06", "TD07", "TI01", "TI02", "TI03", "TI05", "TI06", "TI07"]);
+    expect(codes(user("CASHIER", { tm_grn: true }))).toEqual(["TD02", "TD06", "TD07", "TM01", "TM03"]);
+    expect(codes(user("CASHIER", { tm_supplier_return: true }))).toEqual(["TD02", "TD06", "TD07", "TM04"]);
+    expect(codes(user("CASHIER", { tf_khata_recovery: true }))).toEqual(["TD02", "TD06", "TD07", "TF02", "TF05"]);
     expect(findTcode(user("CASHIER", { pos_sale: true }), "tv01")).toBeNull();
     expect(findTcode(null, "TS01")).toBeNull();
+  });
+  it("gives every module view its own T-Code, so removing the tab strip hides nothing", () => {
+    const views = ALL_TCODES.map((t) => `${t.screen}:${t.tab}`);
+    const tabs: Record<string, string[]> = {
+      TS01: ["Counter sale", "Customer return"], TD01: ["Medicines", "Discounts", "Kits", "Salts", "Import"],
+      TP01: ["Purchase Orders", "Suppliers", "Share queue"],
+      TM01: ["Receive (GRN)", "Urgent receive", "Return to supplier", "Claims", "Write-off", "Recall"],
+      TI01: ["Stock", "Expiry radar", "Blocked / recalled", "Dead stock", "Discrepancies", "Cycle count"],
+      TF01: ["Blind closing", "Customer Credit recovery", "Expense", "Supplier payment", "Statements", "Shift reports"],
+      TV01: ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile"],
+    };
+    for (const [screen, list] of Object.entries(tabs)) for (const tab of list) expect(views).toContain(`${screen}:${tab}`);
+    for (const t of ALL_TCODES) expect(tabs[t.screen]).toContain(t.tab);
+    for (const t of ALL_TCODES) expect(parseOmni(t.code)).toEqual({ kind: "tcode", code: t.code });
   });
   it("parses the numbered codes and no longer treats TX as one", () => {
     expect(parseOmni("ti04")).toEqual({ kind: "tcode", code: "TI04" });

@@ -35,6 +35,94 @@ fn owner_pin_write<T>(
     })
 }
 
+// ------------------------------------------------------------------ pharmacy profile
+
+/// The pharmacy's own identity, printed at the top and bottom of customer bills (existing `app_settings` columns).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PharmacyProfile {
+    pub name: String,
+    /// Tagline or branch; stored as `receipt_header`.
+    #[serde(default)]
+    pub tagline: String,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub drug_license_no: String,
+    #[serde(default)]
+    pub ntn_strn: String,
+    /// Stored as `receipt_footer`.
+    #[serde(default)]
+    pub footer: String,
+}
+
+/// Readable by any signed-in user (it is printed on every bill).
+pub fn get_profile(ctx: &CoreContext) -> Result<PharmacyProfile> {
+    Ok(ctx.conn.query_row(
+        "SELECT pharmacy_name, receipt_header, pharmacy_address, pharmacy_phone, drap_license_no, ntn_strn, receipt_footer
+         FROM app_settings WHERE id = 1",
+        [],
+        |r| {
+            Ok(PharmacyProfile {
+                name: r.get(0)?,
+                tagline: r.get(1)?,
+                address: r.get(2)?,
+                phone: r.get(3)?,
+                drug_license_no: r.get(4)?,
+                ntn_strn: r.get(5)?,
+                footer: r.get(6)?,
+            })
+        },
+    )?)
+}
+
+/// One printable line: the thermal printer prints Latin text only, so anything else is refused, not turned into "?".
+fn bill_line(label: &str, value: &str, max: usize) -> Result<String> {
+    let t = value.trim();
+    if t.len() > max || !t.chars().all(|c| c == ' ' || c.is_ascii_graphic()) {
+        return Err(CoreError::Invalid(format!(
+            "{label}: one line of English letters, digits and punctuation, at most {max} characters"
+        )));
+    }
+    Ok(t.to_string())
+}
+
+/// Owner + Owner PIN + primary counter; audit-logged. Reaches other counters through the existing settings sync.
+pub fn set_profile(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, input: &PharmacyProfile, now: &str) -> Result<PharmacyProfile> {
+    let p = PharmacyProfile {
+        name: bill_line("pharmacy name", &input.name, 80)?,
+        tagline: bill_line("tagline", &input.tagline, 120)?,
+        address: bill_line("address", &input.address, 200)?,
+        phone: bill_line("phone", &input.phone, 40)?,
+        drug_license_no: bill_line("drug licence number", &input.drug_license_no, 60)?,
+        ntn_strn: bill_line("NTN/STRN", &input.ntn_strn, 60)?,
+        footer: bill_line("footer", &input.footer, 200)?,
+    };
+    if p.name.is_empty() {
+        return Err(CoreError::Invalid("pharmacy name is required".into()));
+    }
+    owner_pin_write(ctx, u, owner_pin, "PHARMACY_PROFILE_SET", "app_settings", now, || {
+        ctx.conn.execute(
+            "UPDATE app_settings SET pharmacy_name = ?1, receipt_header = ?2, pharmacy_address = ?3, pharmacy_phone = ?4,
+                drap_license_no = ?5, ntn_strn = ?6, receipt_footer = ?7 WHERE id = 1",
+            params![p.name, p.tagline, p.address, p.phone, p.drug_license_no, p.ntn_strn, p.footer],
+        )?;
+        audit::log(
+            &ctx.conn,
+            &ctx.env,
+            "PHARMACY_PROFILE_SET",
+            Some(u.id),
+            "app_settings",
+            &serde_json::to_string(&p)?,
+            now,
+        )?;
+        Ok(())
+    })?;
+    get_profile(ctx)
+}
+
 // ------------------------------------------------------------------ users and rights
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]

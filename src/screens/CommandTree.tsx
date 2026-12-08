@@ -2,9 +2,9 @@ import { useState } from "react";
 import type { UserDto } from "../lib/api";
 import { favorites, toggleFavorite } from "../lib/prefs";
 import { BRANCHES, canOpen, findTcode, type TCode } from "../lib/tcodes";
-import { openTcode } from "../store/nav";
+import { openDashboard, openTcode } from "../store/nav";
 
-/** Left pane of the front page: favorites, then the six branches. Only the user's own T-Codes appear. */
+/** Compact left pane of the front page: Dashboard, favorites, then the six branches. Only the user's own T-Codes appear. */
 export default function CommandTree({ user }: { user: UserDto }) {
   const [fav, setFav] = useState(() => favorites(user));
   const [open, setOpen] = useState<Record<string, boolean>>({ "01": true });
@@ -26,12 +26,14 @@ export default function CommandTree({ user }: { user: UserDto }) {
   };
 
   return (
-    <nav aria-label="Command tree" className="deck-card flex min-h-0 flex-col">
-      <h2 className="deck-title">COMMAND TREE</h2>
+    <nav aria-label="Command tree" className="deck-card home-nav flex min-h-0 flex-col pt-2">
       <div className="min-h-0 flex-1 overflow-auto px-1 pb-2">
+        <button className="mb-2 flex w-full items-center gap-2 rounded-lg bg-sel px-3 py-2 text-left text-sm font-bold hover:text-accent" onClick={openDashboard}>
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4 text-accent" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" /></svg>
+          Dashboard
+        </button>
         <h3 className="px-2 py-1 text-xs font-bold tracking-wider text-accent">★ FAVORITES</h3>
         <ul>
-          {fav.length === 0 && <li className="px-2 pb-1 text-xs text-mute">Press ☆ beside a T-Code to pin it here.</li>}
           {fav.map((c) => findTcode(user, c)).filter((t): t is TCode => t !== null).map(row)}
         </ul>
         {BRANCHES.map((b) => {
