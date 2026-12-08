@@ -26,7 +26,7 @@ rand = "0.8"
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl", "backup"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
-sha2 = "0.10"
+sha2 = "0.11"
 # LAN pairing (Blueprint 1.7/1.10). Pre-release pinned: 0.4.0 pulls curve25519-dalek 4.x (RUSTSEC-2026-0620).
 spake2 = { version = "=0.5.0-pre.0", features = ["getrandom"] }
 zeroize = "1.9.2"
