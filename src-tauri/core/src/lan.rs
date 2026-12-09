@@ -333,6 +333,10 @@ pub struct JoinGrant {
     pub pharmacy_name: String,
     pub lan_shared_secret_hex: String,
     pub chain_master_secret_hex: String,
+    /// R2-A: the primary's licence profile (`MODE|CURRENCY|TAX_MODE`). Missing in grants from older builds, which
+    /// means the legacy profile.
+    #[serde(default)]
+    pub entitlement_profile: String,
 }
 
 impl Drop for JoinGrant {
@@ -446,7 +450,7 @@ fn active_counters(conn: &Connection) -> Result<i64> {
 /// Owner opens a pairing window on the primary (Owner PIN, audit-logged). Refused when the license's
 /// `max_counters` is already used by active counters.
 pub fn start_pairing(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, now: &str) -> Result<(PairingSession, PairingCode)> {
-    perms::owner_write(ctx, u, "LAN pairing")?;
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::MultiCounter, "LAN pairing")?;
     if !is_primary(&ctx.conn, ctx.env.counter_id)? {
         return Err(CoreError::Forbidden("pairing is started on the primary counter".into()));
     }
@@ -623,6 +627,7 @@ pub fn pair_confirm(ctx: &CoreContext, s: &mut PairingSession, c: &PairConfirm, 
         pharmacy_name: pharmacy,
         lan_shared_secret_hex: hex_encode(lan_secret.as_slice()),
         chain_master_secret_hex: hex_encode(chain_secret.as_slice()),
+        entitlement_profile: ctx.license.ent.profile(),
     };
     let json = Zeroizing::new(serde_json::to_vec(&grant)?);
     Ok(PairConfirmReply {
@@ -768,7 +773,7 @@ pub fn list_counters(conn: &Connection) -> Result<Vec<CounterRow>> {
 
 /// Owner retires a secondary (Owner PIN, primary only). Its key stops working at once; history stays.
 pub fn deactivate_counter(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, counter_id: i64, now: &str) -> Result<()> {
-    perms::owner_write(ctx, u, "counter management")?;
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::MultiCounter, "counter management")?;
     if !is_primary(&ctx.conn, ctx.env.counter_id)? {
         return Err(CoreError::Forbidden("counters are managed on the primary".into()));
     }

@@ -201,6 +201,7 @@ fn check_refund_channel(conn: &Connection, inv: &InvoiceView, mode: &str, refund
 
 pub fn post(ctx: &CoreContext, u: &AuthUser, input: &CustomerReturnInput, now: &str) -> Result<CustomerReturnResult> {
     can_start(u)?;
+    ctx.ensure_module(crate::entitlement::Module::Pos)?;
     ctx.ensure_posting_allowed()?;
     let conn = &ctx.conn;
     let mode = input.refund_mode.trim().to_ascii_uppercase();

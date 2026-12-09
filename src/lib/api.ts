@@ -3,6 +3,11 @@ import { displayText } from "./terms";
 
 export interface Permissions { [k: string]: boolean }
 export interface UserDto { id: number; username: string; fullName: string; role: string; permissions: Permissions }
+/** R2-A: the signed licence profile (read-only). Absent/null = legacy licence (PK / PKR / INCLUSIVE, the seven original modules). */
+export interface EntitlementDto {
+  explicit: boolean; mode: string; currency: string; taxMode: string; timezone: string; maxBranches: number;
+  modules: string[]; unknownModules: string[];
+}
 export interface StatusDto {
   boot: "NOT_SETUP" | "READY" | "HARDWARE_MISMATCH" | "FAILED";
   error: string | null;
@@ -13,6 +18,7 @@ export interface StatusDto {
   licenseDaysLeft: number | null;
   clockState: string | null;
   counterCode?: string | null;
+  entitlements?: EntitlementDto | null;
   postingAllowed: boolean;
   user: UserDto | null;
   locked: boolean;

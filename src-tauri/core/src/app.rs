@@ -7,6 +7,7 @@ use crate::chain::ChainKey;
 use crate::clock::{self, ClockState};
 use crate::crypto::{hkdf32, open, random_bytes, seal};
 use crate::db::{self, DbKey};
+use crate::entitlement::{self, Module};
 use crate::index::MedicineIndex;
 use crate::keyring::Keyring;
 use crate::license::{self, LicenseInfo, LicenseState};
@@ -103,6 +104,7 @@ pub struct AppStatus {
     pub license_days_left: i64,
     pub clock_state: String,
     pub posting_allowed: bool,
+    pub entitlements: entitlement::EntitlementView,
 }
 
 /// Everything the running app needs. Holds secrets in memory only as long as the process runs.
@@ -200,6 +202,7 @@ pub fn first_time_setup(
     let info = license::verify_license(pk, &input.license_key, &machine, date_part(&now))?;
     let existing = anchor::read_all(&anchor::stores(&paths.anchor_dir)).ok().and_then(|c| c.data);
     anchor::check_trial(existing.as_ref(), &info.payload.plan)?;
+    entitlement::check_fresh(existing.as_ref().and_then(|a| a.highest_issued_at.as_deref()), &info)?;
     if !info.allows_posting() {
         return Err(license::LicenseError::BadPlan.into());
     }
@@ -258,6 +261,11 @@ pub fn first_time_setup(
             &format!("plan {} machine {}", info.payload.plan, machine),
             &now,
         )?;
+        if info.ent.explicit {
+            // The licence fixes the first-run time zone (one of the contract zones, all supported fixed-offset zones).
+            tx.execute("UPDATE app_settings SET timezone = ?1 WHERE id = 1", params![info.ent.timezone])?;
+        }
+        entitlement::record_apply(&tx, &env, &info, "SETUP", &now)?;
         tx.commit()?;
         Ok(conn)
     })();
@@ -281,6 +289,10 @@ pub fn first_time_setup(
                 .then(|| now.clone())
                 .or(existing.as_ref().and_then(|a| a.trial_started.clone())),
             counter: existing.as_ref().map_or(1, |a| a.counter + 1),
+            highest_issued_at: entitlement::later(
+                existing.as_ref().and_then(|a| a.highest_issued_at.as_deref()),
+                Some(&info.payload.issued_at),
+            ),
         },
     )?;
     let ctx = CoreContext {
@@ -332,6 +344,16 @@ pub fn join_setup(
     let info = license::verify_license(pk, &input.license_key, &machine, date_part(&now))?;
     let existing = anchor::read_all(&anchor::stores(&paths.anchor_dir)).ok().and_then(|c| c.data);
     anchor::check_trial(existing.as_ref(), &info.payload.plan)?;
+    entitlement::check_fresh(existing.as_ref().and_then(|a| a.highest_issued_at.as_deref()), &info)?;
+    // One shop, one profile: a secondary whose licence is for a different mode, currency or tax mode is refused.
+    let shop_profile = entitlement::grant_profile(&grant.entitlement_profile);
+    if info.ent.profile() != shop_profile {
+        return Err(license::LicenseError::EntitlementMismatch(format!(
+            "this shop is {shop_profile} but this computer's licence is {}",
+            info.ent.profile()
+        ))
+        .into());
+    }
     if !info.allows_posting() {
         return Err(license::LicenseError::BadPlan.into());
     }
@@ -391,6 +413,7 @@ pub fn join_setup(
             &format!("{name} joined; machine {machine}"),
             &now,
         )?;
+        entitlement::record_apply(&tx, &env(), &info, "JOIN", &now)?;
         tx.commit()?;
         Ok(conn)
     })();
@@ -414,6 +437,10 @@ pub fn join_setup(
                 .then(|| now.clone())
                 .or(existing.as_ref().and_then(|a| a.trial_started.clone())),
             counter: existing.as_ref().map_or(1, |a| a.counter + 1),
+            highest_issued_at: entitlement::later(
+                existing.as_ref().and_then(|a| a.highest_issued_at.as_deref()),
+                Some(&info.payload.issued_at),
+            ),
         },
     )?;
     let ctx = CoreContext {
@@ -464,6 +491,14 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
         })?;
     let _ = expiry;
     let license = license::verify_license(pk, &key_b64, &machine, date_part(&now))?;
+    // R2-A: an installation that predates the entitlement state (or lost the row) gets it from the verified licence.
+    let ent_state = match entitlement::load_state(&conn)? {
+        Some(st) => st,
+        None => {
+            entitlement::record_apply(&conn, &env, &license, "BOOT", &now)?;
+            entitlement::load_state(&conn)?.ok_or_else(|| CoreError::Invalid("entitlement state was not written".into()))?
+        }
+    };
 
     // Effective anchor = the later of the DB and every external store (file + registry mirror, audit fix 3b).
     let stores = anchor::stores(&paths.anchor_dir);
@@ -520,6 +555,10 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
             &AnchorData {
                 highest_tx_timestamp: check.highest_tx.clone(),
                 trial_started: anchor_data.as_ref().and_then(|a| a.trial_started.clone()),
+                highest_issued_at: entitlement::later(
+                    anchor_data.as_ref().and_then(|a| a.highest_issued_at.as_deref()),
+                    Some(&ent_state.highest_issued_at),
+                ),
                 counter: anchor_data.map_or(1, |a| a.counter + 1),
             },
         )?;
@@ -557,6 +596,22 @@ pub fn conn_checkpoint_copy(db_path: &Path, key: &[u8; 32], now: &str) -> Result
     Ok(())
 }
 
+/// R2-A: raises the external anchor's `highest_issued_at` after a key was applied. Best effort and never lowers a
+/// store: a missing or tampered anchor is recreated or reported at the next boot, exactly like the clock anchor.
+fn note_issued(paths: &AppPaths, issued_at: &str) {
+    let stores = anchor::stores(&paths.anchor_dir);
+    let Ok(c) = anchor::read_all(&stores) else {
+        return;
+    };
+    if !c.tampered.is_empty() {
+        return;
+    }
+    if let Some(mut d) = c.data {
+        d.highest_issued_at = entitlement::later(d.highest_issued_at.as_deref(), Some(issued_at));
+        let _ = anchor::write_all(&stores, &d);
+    }
+}
+
 /// Moves an installation to a new computer: needs the Owner recovery code and a license issued for the NEW machine.
 pub fn rehost(
     paths: &AppPaths,
@@ -581,6 +636,11 @@ pub fn rehost(
         counter_id,
         counter_code: counter_code.clone(),
     };
+    let anchor_hi = anchor::read_all(&anchor::stores(&paths.anchor_dir))
+        .ok()
+        .and_then(|c| c.data)
+        .and_then(|a| a.highest_issued_at);
+    entitlement::check_apply(&conn, anchor_hi.as_deref(), &info)?;
     let tx = conn.transaction()?;
     tx.execute(
         "UPDATE counters SET machine_id = ?1 WHERE id = ?2",
@@ -591,7 +651,9 @@ pub fn rehost(
         params![machine.to_string(), new_license_key.trim(), info.payload.plan, info.payload.max_counters, info.payload.expiry_date],
     )?;
     audit::log(&tx, &env, "REHOST", None, &counter_code, &format!("moved to {machine}"), &now)?;
+    entitlement::record_apply(&tx, &env, &info, "REHOST", &now)?;
     tx.commit()?;
+    note_issued(paths, &info.payload.issued_at);
     keyring.rewrap_hw(&machine, &master)?;
     keyring.save(&paths.keyring_path())?;
     Ok(())
@@ -611,6 +673,19 @@ impl CoreContext {
         Ok(())
     }
 
+    /// R2-A: a posting entry point of `module` is refused when the signed licence does not include it. Reading,
+    /// exporting, backing up and restoring are never routed through this check, so data is never held hostage.
+    pub fn ensure_module(&self, module: Module) -> Result<()> {
+        if self.license.ent.allows(module) {
+            Ok(())
+        } else {
+            Err(CoreError::PostingBlocked(format!(
+                "{} is not included in this licence; your data stays readable and exportable. Contact your TREZQORA vendor to add it.",
+                module.label()
+            )))
+        }
+    }
+
     pub fn status(&self) -> AppStatus {
         AppStatus {
             initialized: true,
@@ -620,6 +695,7 @@ impl CoreContext {
             license_days_left: self.license.days_left,
             clock_state: self.clock_state.as_str().into(),
             posting_allowed: self.ensure_posting_allowed().is_ok(),
+            entitlements: self.license.ent.view(),
         }
     }
 
@@ -646,6 +722,7 @@ impl CoreContext {
             &AnchorData {
                 highest_tx_timestamp: highest,
                 trial_started: combined.data.as_ref().and_then(|a| a.trial_started.clone()),
+                highest_issued_at: combined.data.as_ref().and_then(|a| a.highest_issued_at.clone()),
                 counter: combined.data.map_or(1, |a| a.counter),
             },
         )
@@ -728,6 +805,30 @@ impl CoreContext {
     pub fn apply_renewal(&mut self, key: &str, pk: &VerifyingKey, clock: &dyn Clock) -> Result<()> {
         let now = clock.now_utc();
         let info = license::verify_license(pk, key, &self.machine, date_part(&now))?;
+        let anchor_hi = anchor::read_all(&anchor::stores(&self.paths.anchor_dir))
+            .ok()
+            .and_then(|c| c.data)
+            .and_then(|a| a.highest_issued_at);
+        if let Err(e) = entitlement::check_apply(&self.conn, anchor_hi.as_deref(), &info) {
+            let event = if matches!(e, CoreError::License(license::LicenseError::Replayed)) {
+                "LICENSE_REPLAY_REFUSED"
+            } else {
+                "LICENSE_PROFILE_REFUSED"
+            };
+            // The refusal itself is recorded (and kept); the stored licence stays exactly as it was.
+            let tx = self.conn.transaction()?;
+            audit::log(
+                &tx,
+                &self.env,
+                event,
+                None,
+                &info.payload.license_id,
+                &format!("issued {}", info.payload.issued_at),
+                &now,
+            )?;
+            tx.commit()?;
+            return Err(e);
+        }
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE license_state SET license_key_b64 = ?1, plan_tier = ?2, max_counters = ?3, expiry_date = ?4 WHERE id = 1",
@@ -742,7 +843,9 @@ impl CoreContext {
             &info.payload.expiry_date,
             &now,
         )?;
+        entitlement::record_apply(&tx, &self.env, &info, "RENEWAL", &now)?;
         tx.commit()?;
+        note_issued(&self.paths, &info.payload.issued_at);
         self.license = info;
         Ok(())
     }

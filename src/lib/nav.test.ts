@@ -3,7 +3,7 @@ import type { UserDto } from "./api";
 import { ledgerFromChain } from "./deck";
 import { parseOmni } from "./omnibar";
 import { favorites, history, remember, toggleFavorite } from "./prefs";
-import { ALL_TCODES, BRANCHES, canOpen, findTcode } from "./tcodes";
+import { ALL_TCODES, BRANCHES, canOpen, findTcode, setLicensedModules } from "./tcodes";
 
 const user = (role: string, permissions: Record<string, boolean> = {}, id = 1): UserDto => ({ id, username: "u", fullName: "U", role, permissions });
 const codes = (u: UserDto) => ALL_TCODES.filter((t) => canOpen(u, t)).map((t) => t.code);
@@ -95,5 +95,26 @@ describe("ledger health", () => {
     expect(ledgerFromChain(r(true, 0), "10:00")).toBeNull();
     expect(ledgerFromChain(r(true, 3, ["no database"]), "10:00")).toBeNull();
     expect(ledgerFromChain(r(false, 3, ["broken"]), "10:00")).toMatchObject({ ok: false, detail: "broken" });
+  });
+});
+
+describe("R2-A licensed modules (navigation only; Rust enforces)", () => {
+  afterEach(() => setLicensedModules(null));
+  it("shows everything when the licence profile is unknown or legacy", () => {
+    setLicensedModules(null);
+    expect(codes(user("OWNER"))).toHaveLength(ALL_TCODES.length);
+  });
+  it("hides the codes of an unlicensed module and keeps reads and other modules", () => {
+    setLicensedModules(["POS", "INVENTORY"]);
+    const c = codes(user("OWNER"));
+    for (const hidden of ["TP01", "TM01", "TF03", "TF06", "TV03"]) expect(c).not.toContain(hidden);
+    for (const shown of ["TS01", "TD01", "TI04", "TI01", "TS04", "TF04", "TV04", "TV05", "TF01"]) expect(c).toContain(shown);
+    expect(findTcode(user("OWNER"), "tp01")).toBeNull();
+    expect(findTcode(user("OWNER"), "TS01")?.code).toBe("TS01");
+  });
+  it("an empty module list hides every module-bound code but never backup or the verifier", () => {
+    setLicensedModules([]);
+    const c = codes(user("OWNER"));
+    expect(c).toContain("TV04"); expect(c).toContain("TV05"); expect(c).not.toContain("TS01");
   });
 });

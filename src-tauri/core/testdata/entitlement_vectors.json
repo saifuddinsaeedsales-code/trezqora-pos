@@ -1,0 +1,125 @@
+{
+  "_note": "DUMMY KEY ONLY. Seed = the 32 ASCII bytes TREZQORA-DUMMY-TEST-KEY-NOT-REAL. Never a real vendor key. Regenerate with R2A_WRITE_VECTORS=1.",
+  "dummy_public_key_hex": "88dab7359d7344cbf5607056149f727cdf346f2a8d9e081ebc4093b834c26ac9",
+  "machine_id": "TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73",
+  "machine_probe": {
+    "board": "BOARD-VEC-0001",
+    "cpu": "CPU-VEC-0002",
+    "disk": "DISK-VEC-0003"
+  },
+  "today": "2026-12-07",
+  "vectors": [
+    {
+      "description": "Key without an ent block (every key issued before R2-A).",
+      "expect": "OK",
+      "key": "eyJ2IjoxLCJsaWNlbnNlX2lkIjoiTElDLVZFQy1sZWdhY3ktbm8tZW50IiwiY3VzdG9tZXIiOiJEZW1vIFBoYXJtYWN5ICh0ZXN0KSIsIm1hY2hpbmVfaWQiOiJUWk0xLWU0MWFkY2M5MDYzNDZhNmEtNWJkM2I0MDM3YjUzMmVlNC03ZGUwNGU0NmQ1ZjA5YTczIiwicGxhbiI6IlNJTkdMRSIsIm1heF9jb3VudGVycyI6MSwiaXNzdWVkX2F0IjoiMjAyNi0xMi0wMSIsImV4cGlyeV9kYXRlIjoiMjAyNy0xMi0wNyJ9.gT8hHWaYPaoeONznZhxiJH3EosbIvROZzMjM8ZNEy1mDLWIxp5G5I19MsS6qrWQZfzyiVP3I3e-x_je_hpedCg",
+      "name": "legacy-no-ent",
+      "payload": "{\"v\":1,\"license_id\":\"LIC-VEC-legacy-no-ent\",\"customer\":\"Demo Pharmacy (test)\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"plan\":\"SINGLE\",\"max_counters\":1,\"issued_at\":\"2026-12-01\",\"expiry_date\":\"2027-12-07\"}"
+    },
+    {
+      "description": "All seven current modules, PK / PKR / INCLUSIVE, Asia/Karachi.",
+      "expect": "OK",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbIlBPUyIsIklOVkVOVE9SWSIsIlBVUkNIQVNJTkciLCJGSU5BTkNFIiwiTVVMVElfQ09VTlRFUiIsIkNPTlRST0xMRURfRFJVR1MiLCJGQlIiXSwidGF4X21vZGUiOiJJTkNMVVNJVkUiLCJ0aW1lem9uZSI6IkFzaWEvS2FyYWNoaSJ9LCJleHBpcnlfZGF0ZSI6IjIwMjctMTItMDciLCJpc3N1ZWRfYXQiOiIyMDI2LTEyLTAxIiwibGljZW5zZV9pZCI6IkxJQy1WRUMtZnVsbCIsIm1hY2hpbmVfaWQiOiJUWk0xLWU0MWFkY2M5MDYzNDZhNmEtNWJkM2I0MDM3YjUzMmVlNC03ZGUwNGU0NmQ1ZjA5YTczIiwibWF4X2NvdW50ZXJzIjoxLCJwbGFuIjoiU0lOR0xFIiwidiI6MX0.SEV_C-GNepk2_T_4XfG7pYLmgJVBRU39JiygR9O2YAg9JMmGv2IA5GoJff8zNioFwZSxpyeK64Fm6JqQHDdnDQ",
+      "name": "full",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"PKR\",\"ev\":1,\"features\":{},\"max_branches\":1,\"mode\":\"PK\",\"modules\":[\"POS\",\"INVENTORY\",\"PURCHASING\",\"FINANCE\",\"MULTI_COUNTER\",\"CONTROLLED_DRUGS\",\"FBR\"],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Asia/Karachi\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-full\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "Empty module list: data stays readable, no module can post.",
+      "expect": "OK",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbXSwidGF4X21vZGUiOiJJTkNMVVNJVkUiLCJ0aW1lem9uZSI6IkFzaWEvS2FyYWNoaSJ9LCJleHBpcnlfZGF0ZSI6IjIwMjctMTItMDciLCJpc3N1ZWRfYXQiOiIyMDI2LTEyLTAxIiwibGljZW5zZV9pZCI6IkxJQy1WRUMtdmlldy1vbmx5IiwibWFjaGluZV9pZCI6IlRaTTEtZTQxYWRjYzkwNjM0NmE2YS01YmQzYjQwMzdiNTMyZWU0LTdkZTA0ZTQ2ZDVmMDlhNzMiLCJtYXhfY291bnRlcnMiOjEsInBsYW4iOiJTSU5HTEUiLCJ2IjoxfQ.KfpVNQHTDTAAy3cohHounVflHHn-jYltD7RPmTFPZFYicuG7NSWRx2YOmGv_zl3s9vsJUJYi8Wno2mVNFaBMBQ",
+      "name": "view-only",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"PKR\",\"ev\":1,\"features\":{},\"max_branches\":1,\"mode\":\"PK\",\"modules\":[],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Asia/Karachi\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-view-only\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "Asia/Dubai (UTC+4, no daylight saving).",
+      "expect": "OK",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbIlBPUyIsIklOVkVOVE9SWSJdLCJ0YXhfbW9kZSI6IklOQ0xVU0lWRSIsInRpbWV6b25lIjoiQXNpYS9EdWJhaSJ9LCJleHBpcnlfZGF0ZSI6IjIwMjctMTItMDciLCJpc3N1ZWRfYXQiOiIyMDI2LTEyLTAxIiwibGljZW5zZV9pZCI6IkxJQy1WRUMtdWFlLXRpbWV6b25lIiwibWFjaGluZV9pZCI6IlRaTTEtZTQxYWRjYzkwNjM0NmE2YS01YmQzYjQwMzdiNTMyZWU0LTdkZTA0ZTQ2ZDVmMDlhNzMiLCJtYXhfY291bnRlcnMiOjEsInBsYW4iOiJTSU5HTEUiLCJ2IjoxfQ.yLBR36w21g51NxJJoY9DPgMwEcQuM1AR33cKiYzdmXeGKOUCNWm031sO1I1hMRpKyEi4b8Xlbvd0Qd-mOWe9Bw",
+      "name": "uae-timezone",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"PKR\",\"ev\":1,\"features\":{},\"max_branches\":1,\"mode\":\"PK\",\"modules\":[\"POS\",\"INVENTORY\"],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Asia/Dubai\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-uae-timezone\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "Asia/Riyadh (UTC+3, no daylight saving).",
+      "expect": "OK",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbIlBPUyIsIklOVkVOVE9SWSJdLCJ0YXhfbW9kZSI6IklOQ0xVU0lWRSIsInRpbWV6b25lIjoiQXNpYS9SaXlhZGgifSwiZXhwaXJ5X2RhdGUiOiIyMDI3LTEyLTA3IiwiaXNzdWVkX2F0IjoiMjAyNi0xMi0wMSIsImxpY2Vuc2VfaWQiOiJMSUMtVkVDLWtzYS10aW1lem9uZSIsIm1hY2hpbmVfaWQiOiJUWk0xLWU0MWFkY2M5MDYzNDZhNmEtNWJkM2I0MDM3YjUzMmVlNC03ZGUwNGU0NmQ1ZjA5YTczIiwibWF4X2NvdW50ZXJzIjoxLCJwbGFuIjoiU0lOR0xFIiwidiI6MX0.4qTNypv8qziBprJG-DbUp3lpZb35c4JaGDnLk6AaRTj6ydrJgTmzG39W6dWUTVpCeJo4xFlj2w2geG5K2FDvBw",
+      "name": "ksa-timezone",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"PKR\",\"ev\":1,\"features\":{},\"max_branches\":1,\"mode\":\"PK\",\"modules\":[\"POS\",\"INVENTORY\"],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Asia/Riyadh\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-ksa-timezone\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "A module name this build does not know is ignored (and logged), not fatal.",
+      "expect": "OK",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbIlBPUyIsIlRFTEVQT1JUIl0sInRheF9tb2RlIjoiSU5DTFVTSVZFIiwidGltZXpvbmUiOiJBc2lhL0thcmFjaGkifSwiZXhwaXJ5X2RhdGUiOiIyMDI3LTEyLTA3IiwiaXNzdWVkX2F0IjoiMjAyNi0xMi0wMSIsImxpY2Vuc2VfaWQiOiJMSUMtVkVDLXVua25vd24tbW9kdWxlLWlnbm9yZWQiLCJtYWNoaW5lX2lkIjoiVFpNMS1lNDFhZGNjOTA2MzQ2YTZhLTViZDNiNDAzN2I1MzJlZTQtN2RlMDRlNDZkNWYwOWE3MyIsIm1heF9jb3VudGVycyI6MSwicGxhbiI6IlNJTkdMRSIsInYiOjF9.0QdNjo9KAILpb7o9KoxqqaddOM7m_7D3l7ysVRsC9uKs6Xc0A7VMNatYOaDvTw73uVAEax0yEkaitjnKfPU4Bw",
+      "name": "unknown-module-ignored",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"PKR\",\"ev\":1,\"features\":{},\"max_branches\":1,\"mode\":\"PK\",\"modules\":[\"POS\",\"TELEPORT\"],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Asia/Karachi\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-unknown-module-ignored\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "An extra field inside ent is ignored.",
+      "expect": "OK",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwiZnV0dXJlX2ZsYWciOnRydWUsIm1heF9icmFuY2hlcyI6MSwibW9kZSI6IlBLIiwibW9kdWxlcyI6WyJQT1MiLCJJTlZFTlRPUlkiXSwidGF4X21vZGUiOiJJTkNMVVNJVkUiLCJ0aW1lem9uZSI6IkFzaWEvS2FyYWNoaSJ9LCJleHBpcnlfZGF0ZSI6IjIwMjctMTItMDciLCJpc3N1ZWRfYXQiOiIyMDI2LTEyLTAxIiwibGljZW5zZV9pZCI6IkxJQy1WRUMtdW5rbm93bi1maWVsZC1pZ25vcmVkIiwibWFjaGluZV9pZCI6IlRaTTEtZTQxYWRjYzkwNjM0NmE2YS01YmQzYjQwMzdiNTMyZWU0LTdkZTA0ZTQ2ZDVmMDlhNzMiLCJtYXhfY291bnRlcnMiOjEsInBsYW4iOiJTSU5HTEUiLCJ2IjoxfQ.awRtqKITySgNTHzHQYzXpYp2LZpdmgEqe4MoLk1imJvfCnDsiys4ZYTGZHTiXbMhMGSaLsrF86XBXIXGdSX3DA",
+      "name": "unknown-field-ignored",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"PKR\",\"ev\":1,\"features\":{},\"future_flag\":true,\"max_branches\":1,\"mode\":\"PK\",\"modules\":[\"POS\",\"INVENTORY\"],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Asia/Karachi\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-unknown-field-ignored\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "Unknown entitlement version: refused (fail closed).",
+      "expect": "EntitlementUnsupported",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjIsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbIlBPUyIsIklOVkVOVE9SWSJdLCJ0YXhfbW9kZSI6IklOQ0xVU0lWRSIsInRpbWV6b25lIjoiQXNpYS9LYXJhY2hpIn0sImV4cGlyeV9kYXRlIjoiMjAyNy0xMi0wNyIsImlzc3VlZF9hdCI6IjIwMjYtMTItMDEiLCJsaWNlbnNlX2lkIjoiTElDLVZFQy1ldi0yIiwibWFjaGluZV9pZCI6IlRaTTEtZTQxYWRjYzkwNjM0NmE2YS01YmQzYjQwMzdiNTMyZWU0LTdkZTA0ZTQ2ZDVmMDlhNzMiLCJtYXhfY291bnRlcnMiOjEsInBsYW4iOiJTSU5HTEUiLCJ2IjoxfQ.Hto2fLGYyerM5tPSI6XeIc_39CUc7MPcR2It_PsGUPVgSwGrRGs8RaC9CRJGMN1Mrp-_yma1_7vbo4RPjE9-AQ",
+      "name": "ev-2",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"PKR\",\"ev\":2,\"features\":{},\"max_branches\":1,\"mode\":\"PK\",\"modules\":[\"POS\",\"INVENTORY\"],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Asia/Karachi\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-ev-2\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "INTL is defined by the contract but not supported by this build.",
+      "expect": "EntitlementUnsupported",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiSU5UTCIsIm1vZHVsZXMiOlsiUE9TIiwiSU5WRU5UT1JZIl0sInRheF9tb2RlIjoiSU5DTFVTSVZFIiwidGltZXpvbmUiOiJBc2lhL0thcmFjaGkifSwiZXhwaXJ5X2RhdGUiOiIyMDI3LTEyLTA3IiwiaXNzdWVkX2F0IjoiMjAyNi0xMi0wMSIsImxpY2Vuc2VfaWQiOiJMSUMtVkVDLW1vZGUtaW50bCIsIm1hY2hpbmVfaWQiOiJUWk0xLWU0MWFkY2M5MDYzNDZhNmEtNWJkM2I0MDM3YjUzMmVlNC03ZGUwNGU0NmQ1ZjA5YTczIiwibWF4X2NvdW50ZXJzIjoxLCJwbGFuIjoiU0lOR0xFIiwidiI6MX0.9CLarb76C3K2t42fUDXC-Tgxc6YcZO8wj9fuM-s2KIEvT53B6-IquAfTxx3KqaIADvXH_eTKAH9iv2RtCRe_Dg",
+      "name": "mode-intl",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"PKR\",\"ev\":1,\"features\":{},\"max_branches\":1,\"mode\":\"INTL\",\"modules\":[\"POS\",\"INVENTORY\"],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Asia/Karachi\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-mode-intl\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "AED is defined but not supported by this build.",
+      "expect": "EntitlementUnsupported",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiQUVEIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbIlBPUyIsIklOVkVOVE9SWSJdLCJ0YXhfbW9kZSI6IklOQ0xVU0lWRSIsInRpbWV6b25lIjoiQXNpYS9LYXJhY2hpIn0sImV4cGlyeV9kYXRlIjoiMjAyNy0xMi0wNyIsImlzc3VlZF9hdCI6IjIwMjYtMTItMDEiLCJsaWNlbnNlX2lkIjoiTElDLVZFQy1jdXJyZW5jeS1hZWQiLCJtYWNoaW5lX2lkIjoiVFpNMS1lNDFhZGNjOTA2MzQ2YTZhLTViZDNiNDAzN2I1MzJlZTQtN2RlMDRlNDZkNWYwOWE3MyIsIm1heF9jb3VudGVycyI6MSwicGxhbiI6IlNJTkdMRSIsInYiOjF9.Vc_7wiLe_wbuSZdGrDBYOrp0H1j-599f51RwlpoqaZyJDkwYpTSKRmKH87h6sXdQO0-WEiJ8uRoxuNsM_WxLDw",
+      "name": "currency-aed",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"AED\",\"ev\":1,\"features\":{},\"max_branches\":1,\"mode\":\"PK\",\"modules\":[\"POS\",\"INVENTORY\"],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Asia/Karachi\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-currency-aed\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "EXCLUSIVE is defined but not supported by this build.",
+      "expect": "EntitlementUnsupported",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbIlBPUyIsIklOVkVOVE9SWSJdLCJ0YXhfbW9kZSI6IkVYQ0xVU0lWRSIsInRpbWV6b25lIjoiQXNpYS9LYXJhY2hpIn0sImV4cGlyeV9kYXRlIjoiMjAyNy0xMi0wNyIsImlzc3VlZF9hdCI6IjIwMjYtMTItMDEiLCJsaWNlbnNlX2lkIjoiTElDLVZFQy10YXgtZXhjbHVzaXZlIiwibWFjaGluZV9pZCI6IlRaTTEtZTQxYWRjYzkwNjM0NmE2YS01YmQzYjQwMzdiNTMyZWU0LTdkZTA0ZTQ2ZDVmMDlhNzMiLCJtYXhfY291bnRlcnMiOjEsInBsYW4iOiJTSU5HTEUiLCJ2IjoxfQ.cVm13c77AERoKXQhCLR_e8csMxtPijkgzKnwL1gAV-lOz3PIE0KV1ih0tkNAn9G7g33ScLoHgmjSstNO6zYLDw",
+      "name": "tax-exclusive",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"PKR\",\"ev\":1,\"features\":{},\"max_branches\":1,\"mode\":\"PK\",\"modules\":[\"POS\",\"INVENTORY\"],\"tax_mode\":\"EXCLUSIVE\",\"timezone\":\"Asia/Karachi\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-tax-exclusive\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "Not an ISO code the contract knows.",
+      "expect": "EntitlementInvalid",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiWFhYIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbIlBPUyIsIklOVkVOVE9SWSJdLCJ0YXhfbW9kZSI6IklOQ0xVU0lWRSIsInRpbWV6b25lIjoiQXNpYS9LYXJhY2hpIn0sImV4cGlyeV9kYXRlIjoiMjAyNy0xMi0wNyIsImlzc3VlZF9hdCI6IjIwMjYtMTItMDEiLCJsaWNlbnNlX2lkIjoiTElDLVZFQy1jdXJyZW5jeS11bmtub3duIiwibWFjaGluZV9pZCI6IlRaTTEtZTQxYWRjYzkwNjM0NmE2YS01YmQzYjQwMzdiNTMyZWU0LTdkZTA0ZTQ2ZDVmMDlhNzMiLCJtYXhfY291bnRlcnMiOjEsInBsYW4iOiJTSU5HTEUiLCJ2IjoxfQ.2zc1fXqYov0HqZM-QnIMXguj_JZ_P0G21_9CwbPwSDOrsQd69OIBqPw8Euwb98zXKWsX9pHbmUAqKOiGr6W3Dw",
+      "name": "currency-unknown",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"XXX\",\"ev\":1,\"features\":{},\"max_branches\":1,\"mode\":\"PK\",\"modules\":[\"POS\",\"INVENTORY\"],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Asia/Karachi\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-currency-unknown\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "Daylight-saving zone: not in the contract list.",
+      "expect": "EntitlementInvalid",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbIlBPUyIsIklOVkVOVE9SWSJdLCJ0YXhfbW9kZSI6IklOQ0xVU0lWRSIsInRpbWV6b25lIjoiRXVyb3BlL0xvbmRvbiJ9LCJleHBpcnlfZGF0ZSI6IjIwMjctMTItMDciLCJpc3N1ZWRfYXQiOiIyMDI2LTEyLTAxIiwibGljZW5zZV9pZCI6IkxJQy1WRUMtdGltZXpvbmUtbG9uZG9uIiwibWFjaGluZV9pZCI6IlRaTTEtZTQxYWRjYzkwNjM0NmE2YS01YmQzYjQwMzdiNTMyZWU0LTdkZTA0ZTQ2ZDVmMDlhNzMiLCJtYXhfY291bnRlcnMiOjEsInBsYW4iOiJTSU5HTEUiLCJ2IjoxfQ.m5DGci8MEd9ZTG6a1iQUny04nhYapS3J8wlyHVgHidiK-jtfseFsBtroQlOb0KgZhc0sw4TMXMPfn1L76Z2xDw",
+      "name": "timezone-london",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"currency\":\"PKR\",\"ev\":1,\"features\":{},\"max_branches\":1,\"mode\":\"PK\",\"modules\":[\"POS\",\"INVENTORY\"],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Europe/London\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-timezone-london\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "currency is required.",
+      "expect": "EntitlementInvalid",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImV2IjoxLCJmZWF0dXJlcyI6e30sIm1heF9icmFuY2hlcyI6MSwibW9kZSI6IlBLIiwibW9kdWxlcyI6WyJQT1MiLCJJTlZFTlRPUlkiXSwidGF4X21vZGUiOiJJTkNMVVNJVkUiLCJ0aW1lem9uZSI6IkFzaWEvS2FyYWNoaSJ9LCJleHBpcnlfZGF0ZSI6IjIwMjctMTItMDciLCJpc3N1ZWRfYXQiOiIyMDI2LTEyLTAxIiwibGljZW5zZV9pZCI6IkxJQy1WRUMtbWlzc2luZy1maWVsZCIsIm1hY2hpbmVfaWQiOiJUWk0xLWU0MWFkY2M5MDYzNDZhNmEtNWJkM2I0MDM3YjUzMmVlNC03ZGUwNGU0NmQ1ZjA5YTczIiwibWF4X2NvdW50ZXJzIjoxLCJwbGFuIjoiU0lOR0xFIiwidiI6MX0.4FOMxY6va-D_GRld6mpI_s2GPhyFgax51r3NXINL_Mrfl68pSGGN6c9tnOTGZoAD4zDQ4wxQ0EMtRp-np_uuDQ",
+      "name": "missing-field",
+      "payload": "{\"customer\":\"Demo Pharmacy (test)\",\"ent\":{\"ev\":1,\"features\":{},\"max_branches\":1,\"mode\":\"PK\",\"modules\":[\"POS\",\"INVENTORY\"],\"tax_mode\":\"INCLUSIVE\",\"timezone\":\"Asia/Karachi\"},\"expiry_date\":\"2027-12-07\",\"issued_at\":\"2026-12-01\",\"license_id\":\"LIC-VEC-missing-field\",\"machine_id\":\"TZM1-e41adcc906346a6a-5bd3b4037b532ee4-7de04e46d5f09a73\",\"max_counters\":1,\"plan\":\"SINGLE\",\"v\":1}"
+    },
+    {
+      "description": "One character of the payload changed after signing.",
+      "expect": "BadSignature",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbIlBPUyJdLCJ0YXhfbW9kZSI6IklOQ0xVU0lWRSIsInRpbWV6b25lIjoiQXNpYS9LYXJhY2hpIn0sImV4cGlyeV9kYXRlIjoiMjAyNy0xMi0wNyIsImlzc3VlZF9hdCI6IjIwMjYtMTItMDEiLCJsaWNlbnNlX2lkIjoiTElDLVZFQy10YW1wZXIiLCJtYWNoaW5lX2lkIjoiVFpNMS1lNDFhZGNjOTA2MzQ2YTZhLTViZDNiNDAzN2I1MzJlZTQtN2RlMDRlNDZkNWYwOWE3MyIsIm1heF9jb3VudGVycyI6MSwicGxhbiI6IlNJTkdMRSIsInYiOjA9.17cnu-a62-Ac5xVCeLAnT7jP8d5UFg18Ml_Vq6V5aka6oo7y3VoFJpuzqP9CabwDUpjhnCO2Uz_-ZDfuOz0ACA",
+      "name": "tampered-payload",
+      "payload": ""
+    },
+    {
+      "description": "Bound to a different computer.",
+      "expect": "WrongMachine",
+      "key": "eyJjdXN0b21lciI6IkRlbW8gUGhhcm1hY3kgKHRlc3QpIiwiZW50Ijp7ImN1cnJlbmN5IjoiUEtSIiwiZXYiOjEsImZlYXR1cmVzIjp7fSwibWF4X2JyYW5jaGVzIjoxLCJtb2RlIjoiUEsiLCJtb2R1bGVzIjpbIlBPUyJdLCJ0YXhfbW9kZSI6IklOQ0xVU0lWRSIsInRpbWV6b25lIjoiQXNpYS9LYXJhY2hpIn0sImV4cGlyeV9kYXRlIjoiMjAyNy0xMi0wNyIsImlzc3VlZF9hdCI6IjIwMjYtMTItMDEiLCJsaWNlbnNlX2lkIjoiTElDLVZFQy1tYWNoaW5lIiwibWFjaGluZV9pZCI6IlRaTTEtZGEwMzgzNTI2NmNmYjBlZS1mMDI5ZTNhODhjODVhMDViLWVhYzhlNTUyMmUyZjZmYzQiLCJtYXhfY291bnRlcnMiOjEsInBsYW4iOiJTSU5HTEUiLCJ2IjoxfQ.qPB048qPusUiYO7HEVPZUugL-mi2rVjI-oZmEg6SqncIfLULFLnSg0QCy3lRVl-b1mVOytqy6LNBWKQaLHUfCw",
+      "name": "wrong-machine",
+      "payload": ""
+    }
+  ]
+}

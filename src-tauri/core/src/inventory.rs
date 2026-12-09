@@ -324,7 +324,7 @@ pub struct CycleCount {
 /// Starts a blind count for the given medicines: one line per batch that holds stock, with the system quantity
 /// snapshotted (never shown to the counter).
 pub fn start_count(ctx: &CoreContext, u: &AuthUser, medicine_ids: &[i64], now: &str) -> Result<CycleCount> {
-    perms::write(ctx, u, perms::ti_view_stock, "ti_view_stock")?;
+    perms::write_in(ctx, u, crate::entitlement::Module::Inventory, perms::ti_view_stock, "ti_view_stock")?;
     if medicine_ids.is_empty() {
         return Err(CoreError::Invalid("choose at least one medicine to count".into()));
     }
@@ -486,7 +486,7 @@ fn require_in_progress(conn: &Connection, id: i64) -> Result<String> {
 
 /// Records physical quantities (blind). Refused once the count is locked.
 pub fn record_counts(ctx: &CoreContext, u: &AuthUser, id: i64, entries: &[CountEntry], now: &str) -> Result<CycleCount> {
-    perms::write(ctx, u, perms::ti_view_stock, "ti_view_stock")?;
+    perms::write_in(ctx, u, crate::entitlement::Module::Inventory, perms::ti_view_stock, "ti_view_stock")?;
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
@@ -534,7 +534,7 @@ pub struct ApproveResult {
 /// `COUNT_ADJUST` movement (controlled drugs also get a narcotics `ADJUSTMENT` row); the count is then locked.
 /// Refused when a counted batch moved after the snapshot (the count is stale; refresh those lines and recount).
 pub fn approve_count(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, id: i64, now: &str) -> Result<ApproveResult> {
-    perms::owner_write(ctx, u, "approving a cycle count")?;
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::Inventory, "approving a cycle count")?;
     let conn = &ctx.conn;
     let env = &ctx.env;
     let number = require_in_progress(conn, id)?;
@@ -631,7 +631,7 @@ pub fn approve_count(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, id: i64, 
 
 /// Owner: re-snapshots lines whose batch moved since the count started and clears their counted quantity.
 pub fn refresh_count(ctx: &CoreContext, u: &AuthUser, id: i64, now: &str) -> Result<CycleCount> {
-    perms::owner_write(ctx, u, "refreshing a cycle count")?;
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::Inventory, "refreshing a cycle count")?;
     let conn = &ctx.conn;
     crate::db::posting(
         conn,

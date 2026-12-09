@@ -88,7 +88,7 @@ fn name_taken(conn: &Connection, name: &str, except: i64) -> Result<bool> {
 }
 
 pub fn create(ctx: &CoreContext, u: &AuthUser, input: &SupplierInput, now: &str) -> Result<Supplier> {
-    perms::owner_write(ctx, u, "adding suppliers")?;
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::Purchasing, "adding suppliers")?;
     let (conn, env) = (&ctx.conn, &ctx.env);
     require_primary(conn, env)?;
     let s = clean(input)?;
@@ -113,7 +113,7 @@ pub fn create(ctx: &CoreContext, u: &AuthUser, input: &SupplierInput, now: &str)
 }
 
 pub fn update(ctx: &CoreContext, u: &AuthUser, id: i64, expected_version: i64, input: &SupplierInput, now: &str) -> Result<Supplier> {
-    perms::owner_write(ctx, u, "editing suppliers")?;
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::Purchasing, "editing suppliers")?;
     let (conn, env) = (&ctx.conn, &ctx.env);
     require_primary(conn, env)?;
     let s = clean(input)?;

@@ -1,0 +1,2 @@
+# Test vectors are compared byte for byte (after CRLF folding) and published to the keygen author: keep them LF on every OS.
+src-tauri/core/testdata/** text eol=lf

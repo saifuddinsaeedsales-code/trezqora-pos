@@ -27,6 +27,16 @@ pub fn issue_license(sk: &SigningKey, p: &LicensePayload) -> Result<String> {
     Ok(sign_blob(sk, &serde_json::to_vec(p)?))
 }
 
+/// R2-A: issues a licence whose signed payload also carries an `ent` block (any JSON value, so tests can craft
+/// invalid ones too). A dummy key only in tests; the real keygen is a separate, later approval.
+pub fn issue_license_with_ent(sk: &SigningKey, p: &LicensePayload, ent: &serde_json::Value) -> Result<String> {
+    let mut v = serde_json::to_value(p)?;
+    v.as_object_mut()
+        .ok_or_else(|| CoreError::Invalid("payload is not an object".into()))?
+        .insert("ent".into(), ent.clone());
+    Ok(sign_blob(sk, &serde_json::to_vec(&v)?))
+}
+
 pub fn issue_token(sk: &SigningKey, p: &TokenPayload) -> Result<String> {
     Ok(sign_blob(sk, &serde_json::to_vec(p)?))
 }

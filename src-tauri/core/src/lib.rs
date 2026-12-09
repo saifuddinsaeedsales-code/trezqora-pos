@@ -18,6 +18,7 @@ pub mod discount;
 pub mod dose;
 pub mod drafts;
 pub mod drug;
+pub mod entitlement;
 pub mod error;
 pub mod expiry;
 pub mod finance;
@@ -68,6 +69,8 @@ mod tests_drafts;
 mod tests_e2e;
 #[cfg(test)]
 mod tests_r0;
+#[cfg(test)]
+mod tests_r2a;
 #[cfg(test)]
 mod tests_seed;
 #[cfg(test)]

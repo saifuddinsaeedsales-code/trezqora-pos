@@ -18,6 +18,14 @@ pub enum LicenseError {
     BadPlan,
     VendorKeyNotConfigured,
     TrialAlreadyUsed,
+    /// R2-A: the signed `ent` block is malformed or breaks a contract rule.
+    EntitlementInvalid(String),
+    /// R2-A: the `ent` block is well formed but asks for something this build cannot honour yet.
+    EntitlementUnsupported(String),
+    /// R2-A: the licence profile (mode, currency, tax mode) differs from the one fixed for this installation or shop.
+    EntitlementMismatch(String),
+    /// R2-A: an older licence than the newest one already applied on this installation.
+    Replayed,
 }
 
 impl fmt::Display for LicenseError {
@@ -29,6 +37,10 @@ impl fmt::Display for LicenseError {
             LicenseError::BadPlan => "license plan or limits are invalid",
             LicenseError::VendorKeyNotConfigured => "vendor public key is not configured in this build",
             LicenseError::TrialAlreadyUsed => "the trial was already used on this computer",
+            LicenseError::EntitlementInvalid(m) => return write!(f, "license entitlements are invalid: {m}"),
+            LicenseError::EntitlementUnsupported(m) => return write!(f, "license asks for something this version cannot do: {m}"),
+            LicenseError::EntitlementMismatch(m) => return write!(f, "license does not fit this installation: {m}"),
+            LicenseError::Replayed => "this license key is older than the newest one already used on this installation",
         })
     }
 }
@@ -86,6 +98,8 @@ pub enum LicenseState {
 #[derive(Debug, Clone)]
 pub struct LicenseInfo {
     pub payload: LicensePayload,
+    /// R2-A: entitlements from the signed payload (legacy defaults when the key has no `ent` block).
+    pub ent: crate::entitlement::Entitlements,
     pub state: LicenseState,
     /// Days until expiry (negative after expiry).
     pub days_left: i64,
@@ -145,5 +159,11 @@ pub fn verify_license(pk: &VerifyingKey, key: &str, local: &MachineId, today: &s
         _ => return Err(LicenseError::BadPlan),
     }
     let (state, days_left) = state_for(&payload.expiry_date, today)?;
-    Ok(LicenseInfo { payload, state, days_left })
+    let ent = crate::entitlement::parse(&bytes)?;
+    Ok(LicenseInfo {
+        payload,
+        ent,
+        state,
+        days_left,
+    })
 }

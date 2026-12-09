@@ -71,7 +71,13 @@ pub fn post_supplier_return(
     lines: &[ReturnLineInput],
     now: &str,
 ) -> Result<ReturnResult> {
-    perms::write(ctx, u, perms::tm_supplier_return, "tm_supplier_return")?;
+    perms::write_in(
+        ctx,
+        u,
+        crate::entitlement::Module::Purchasing,
+        perms::tm_supplier_return,
+        "tm_supplier_return",
+    )?;
     let conn = &ctx.conn;
     let env = &ctx.env;
     crate::db::posting(
@@ -251,7 +257,7 @@ pub struct SettlementInput {
 /// Owner settles a pending RET-GP claim once: CREDIT_NOTE (0 < amount <= returned paid cost; supplier balance
 /// debited) or REPLACEMENT (optionally linked to the replacement GRN from the same supplier).
 pub fn settle_claim(ctx: &CoreContext, u: &AuthUser, input: &SettlementInput, now: &str) -> Result<i64> {
-    perms::owner_write(ctx, u, "settling supplier claims")?;
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::Purchasing, "settling supplier claims")?;
     let conn = &ctx.conn;
     let env = &ctx.env;
     crate::db::posting(
@@ -406,7 +412,7 @@ pub struct WriteOffResult {
 /// Damage/expiry write-off: Owner PIN + mandatory reason; `stock_writeoffs` + `WRITEOFF_OUT`; controlled drugs
 /// also write a narcotics `WRITEOFF` row. The PIN is checked in its own step (failed attempts persist).
 pub fn write_off(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, input: &WriteOffInput, now: &str) -> Result<WriteOffResult> {
-    perms::owner_write(ctx, u, "write-offs")?;
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::Inventory, "write-offs")?;
     let reason = input.reason.trim();
     if reason.is_empty() || reason.chars().count() > 300 {
         return Err(CoreError::Invalid("a write-off reason is required (up to 300 characters)".into()));
@@ -531,7 +537,7 @@ pub struct RecalledBatch {
 /// Records a DRAP recall: matching batches (medicine + batch number) become `RECALLED` (never selectable), the
 /// recall is kept so later GRNs of that batch arrive `RECALLED` too, and an audit row is written. Owner only.
 pub fn record_recall(ctx: &CoreContext, u: &AuthUser, input: &RecallInput, now: &str) -> Result<Vec<RecalledBatch>> {
-    perms::owner_write(ctx, u, "DRAP recalls")?;
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::Inventory, "DRAP recalls")?;
     let (rref, batch_no, reason) = (input.recall_ref.trim(), input.batch_number.trim(), input.reason.trim());
     if rref.is_empty() || rref.chars().count() > 60 || batch_no.is_empty() || batch_no.chars().count() > 40 {
         return Err(CoreError::Invalid(

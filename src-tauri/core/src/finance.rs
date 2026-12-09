@@ -69,6 +69,7 @@ fn clean_text(s: &str, max: usize, what: &str) -> Result<String> {
 /// A CASH voucher always needs the poster's open shift (cash moves through a drawer); any voucher is tied to the
 /// poster's open shift when there is one, so the blind closing nets it out.
 pub fn post_voucher(ctx: &CoreContext, u: &AuthUser, input: &VoucherInput, now: &str) -> Result<Voucher> {
+    ctx.ensure_module(crate::entitlement::Module::Finance)?;
     match input.kind.as_str() {
         "CRV" => perms::write(ctx, u, tf_khata_recovery, "tf_khata_recovery")?,
         "SPV" => perms::owner_write(ctx, u, "supplier payments")?,

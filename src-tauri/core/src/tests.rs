@@ -296,7 +296,7 @@ fn wrong_db_key_fails_to_open() {
 fn schema_loads_with_guards_fts_and_immutability() {
     let mut c = db::open_in_memory(&[1u8; 32]).unwrap();
     let applied = migrations::run(&mut c, &|| Ok(())).unwrap();
-    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5"]);
+    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6"]);
     assert!(migrations::run(&mut c, &|| Ok(())).unwrap().is_empty()); // idempotent
     c.execute(
         "INSERT INTO counters(id, counter_code, machine_id, counter_name, is_primary) VALUES (1,'C1','m','Main',1)",
@@ -340,7 +340,7 @@ fn migration_runner_takes_safety_backup_first() {
         .unwrap();
     assert_eq!(secrets, 0, "a failed safety backup must leave the database untouched");
     let done = migrations::run(&mut c, &|| Ok(())).unwrap();
-    assert_eq!(done, vec!["5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5"]);
+    assert_eq!(done, vec!["5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6"]);
 }
 
 // ---------------------------------------------------------------------- ids
@@ -428,7 +428,7 @@ fn chain_append_and_verify() {
     let (_d, ctx, _f) = chain_fixture();
     let r = audit_report(&ctx, &ctx.env.chain_key);
     assert!(r.ok(), "{:?}", r.issues);
-    assert_eq!(r.rows, 5); // SETUP_COMPLETE + 4
+    assert_eq!(r.rows, 6); // SETUP_COMPLETE + LICENSE_ENTITLEMENT_APPLIED (R2-A) + 4
     assert!(chain::is_healthy(&chain::verify_all(&ctx.conn, &ctx.env.chain_key).unwrap()));
 }
 

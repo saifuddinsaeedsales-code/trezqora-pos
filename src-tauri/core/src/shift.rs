@@ -52,6 +52,7 @@ pub fn open(ctx: &CoreContext, u: &AuthUser, opening_float_paisa: i64, now: &str
     if !(u.is_owner() || u.permissions.pos_sale || u.permissions.pos_return) {
         return Err(CoreError::Forbidden("needs the pos_sale permission".into()));
     }
+    ctx.ensure_module(crate::entitlement::Module::Pos)?;
     ctx.ensure_posting_allowed()?;
     if !(0..=money::MAX_PAISA).contains(&opening_float_paisa) {
         return Err(CoreError::Invalid("opening float must be 0 or more".into()));
