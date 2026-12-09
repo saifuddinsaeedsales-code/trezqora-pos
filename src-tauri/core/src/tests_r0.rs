@@ -744,7 +744,28 @@ fn ap_run(m: &std::sync::Mutex<crate::tests_stage2::Fx>, mids: [i64; 2], off_loc
     out
 }
 
-fn autopo_concurrency(meds: i64, moves: i64, invoices: i64) {
+/// How big the fixture may grow and how long the retries may take (declared before the first run, see the CI report).
+/// The guard "the control lock-hold is at least AP_MEANINGFUL x a normal billing call" depends on the machine: a slower
+/// machine needs a bigger fixture. When ONLY that guard fails, the whole attempt is repeated with a fixture twice as
+/// large (size x1, x2, x4, x8), at most AP_MAX_ATTEMPTS attempts, and no new attempt is started after
+/// AP_RETRY_BUDGET_SECS have passed. The guard is never relaxed and never skipped: if the cap is reached the test FAILS.
+/// Errors, consistency and every real criterion are checked on every attempt and never retried.
+const AP_MAX_ATTEMPTS: u32 = 4;
+const AP_RETRY_BUDGET_SECS: u64 = 90;
+const UNITS: i64 = 600_000;
+
+struct ApAttempt {
+    f: crate::tests_stage2::Fx,
+    m1: i64,
+    m2: i64,
+    sold_before: i64,
+    new: ApRun,
+    old: ApRun,
+    base_p50: u128,
+}
+
+/// Builds one fixture and runs the off-lock Auto-PO and the control beside two billing threads.
+fn ap_attempt(meds: i64, moves: i64, invoices: i64) -> ApAttempt {
     use crate::tests_stage4::{medicine, open, stock};
     let f = fx();
     // Two real billing medicines first (their own batches, chain and stock rows), then the large background data.
@@ -752,15 +773,10 @@ fn autopo_concurrency(meds: i64, moves: i64, invoices: i64) {
         medicine(&f, "BillOne", "TABLET", 0, false),
         medicine(&f, "BillTwo", "TABLET", 0, false),
     );
-    const UNITS: i64 = 600_000;
     stock(&f, m1, &[("B1", "12/30", UNITS, 0, 100, 150)]);
     stock(&f, m2, &[("B2", "12/30", UNITS, 0, 100, 150)]);
     open(&f, &f.owner);
-    std::env::set_var("R0_MEDS", meds.to_string());
-    std::env::set_var("R0_MOVES", moves.to_string());
-    std::env::set_var("R0_INVOICES", invoices.to_string());
-    std::env::set_var("R0_ID_BASE", "10000000");
-    build_fixture(&f);
+    build_fixture_sized(&f, meds, moves, invoices, 10_000_000);
     // Some fixture medicines are low on stock and have a supplier, so Auto-PO really writes drafts in `finish`.
     let sup: i64 = f
         .ctx
@@ -781,6 +797,20 @@ fn autopo_concurrency(meds: i64, moves: i64, invoices: i64) {
             [],
         )
         .unwrap();
+    // Independent baseline: a normal billing call with NO Auto-PO running, measured on this machine and this fixture.
+    // The "control is meaningful" guard compares against this, so it does not depend on the arm under test.
+    let mut base_us: Vec<u128> = Vec::new();
+    for i in 0..30 {
+        let t = Instant::now();
+        crate::tests_stage4::sell(
+            &f,
+            &f.owner,
+            crate::tests_stage4::sale(vec![crate::tests_stage4::line(if i % 2 == 0 { m1 } else { m2 }, 3)]),
+        )
+        .unwrap();
+        base_us.push(t.elapsed().as_micros());
+    }
+    let base_p50 = pct(&base_us, 0.5);
     let sold_before: i64 = f
         .ctx
         .conn
@@ -802,87 +832,20 @@ fn autopo_concurrency(meds: i64, moves: i64, invoices: i64) {
     }
     let old = ap_run(&m, [m1, m2], false);
     let f = m.into_inner().unwrap();
-
-    eprintln!(
-        "AUTO-PO CONCURRENCY ({meds} meds, {moves} movements, {invoices} invoices; debug build, SQLCipher)\n  \
-         NEW off-lock: read pass {} ms (no lock), lock held {} ms (prepare) + {} ms (finish), total {} ms, drafts {}, \
-         billing calls in window {:?}, billing p50 {} ms p95 {} ms max {} ms, errors {}\n  \
-         CONTROL under-lock: lock held {} ms, drafts {}, billing calls in window {:?}, billing p50 {} ms p95 {} ms max {} ms, errors {}",
-        new.exec_ms,
-        new.hold_prepare_ms,
-        new.hold_finish_ms,
-        new.total_ms,
-        new.drafts,
-        new.per_thread_sales,
-        pct(&new.lat_ms, 0.5),
-        pct(&new.lat_ms, 0.95),
-        new.lat_ms.iter().max().copied().unwrap_or(0),
-        new.errors,
-        old.exec_ms,
-        old.drafts,
-        old.per_thread_sales,
-        pct(&old.lat_ms, 0.5),
-        pct(&old.lat_ms, 0.95),
-        old.lat_ms.iter().max().copied().unwrap_or(0),
-        old.errors,
-    );
-
-    // Pass criteria (relative, see the constants above). Microseconds throughout; the printed ms are for reading only.
-    let (n_p95, o_p95) = (pct(&new.lat_us, 0.95), pct(&old.lat_us, 0.95));
-    let (n_p50, n_max) = (pct(&new.lat_us, 0.5), new.lat_us.iter().max().copied().unwrap_or(0));
-    let o_max = old.lat_us.iter().max().copied().unwrap_or(0);
-    let rate = |calls: usize, window_us: u128| calls as f64 / (window_us.max(1) as f64 / 1_000_000.0);
-    let (n_rate, o_rate) = (rate(new.lat_us.len(), new.window_us), rate(old.lat_us.len(), old.window_us));
-    eprintln!(
-        "  RATIOS: p95 control/off-lock = {:.1}x (need >= {AP_P95_FACTOR}); calls/s off-lock {:.1} vs control {:.1} = {:.1}x (need >= {AP_RATE_FACTOR}); \
-         lock hold control/off-lock = {:.1}x (need >= {AP_HOLD_FACTOR}); control hold / off-lock median = {:.1}x (need >= {AP_MEANINGFUL})",
-        o_p95 as f64 / n_p95.max(1) as f64,
-        n_rate,
-        o_rate,
-        n_rate / o_rate.max(1e-9),
-        old.hold_us as f64 / new.hold_us.max(1) as f64,
-        old.hold_us as f64 / n_p50.max(1) as f64
-    );
-    assert!(new.drafts > 0, "Auto-PO wrote real drafts in `finish`");
-    assert_eq!(new.errors, 0, "no billing call failed during Auto-PO");
-    assert_eq!(old.errors, 0, "no billing call failed in the control run");
-    // (b) the control must visibly block, and the comparison must be meaningful on this machine.
-    assert!(
-        o_max * 2 >= old.hold_us,
-        "control: billing waited {o_max} us while the old path held the lock {} us; the test must see blocking",
-        old.hold_us
-    );
-    assert!(
-        old.hold_us >= AP_MEANINGFUL * n_p50.max(1),
-        "fixture too small for this machine: the control lock-hold ({} us) is not {AP_MEANINGFUL}x a normal billing call ({n_p50} us)",
-        old.hold_us
-    );
-    // (c) p95 billing latency.
-    assert!(
-        o_p95 >= AP_P95_FACTOR * n_p95.max(1),
-        "billing p95: off-lock {n_p95} us vs control {o_p95} us (need control >= {AP_P95_FACTOR}x)"
-    );
-    // (d) throughput during the window, and no starvation.
-    assert!(
-        n_rate >= AP_RATE_FACTOR * o_rate,
-        "billing calls/s: off-lock {n_rate:.1} vs control {o_rate:.1} (need >= {AP_RATE_FACTOR}x)"
-    );
-    for (t, n) in new.per_thread_sales.iter().enumerate() {
-        assert!(*n >= 1, "billing thread {t} was starved during the off-lock Auto-PO");
+    ApAttempt {
+        f,
+        m1,
+        m2,
+        sold_before,
+        new,
+        old,
+        base_p50,
     }
-    // (e) how long Auto-PO holds the lock.
-    assert!(
-        old.hold_us >= AP_HOLD_FACTOR * new.hold_us.max(1),
-        "Auto-PO lock hold: off-lock {} us vs control {} us (need control >= {AP_HOLD_FACTOR}x)",
-        new.hold_us,
-        old.hold_us
-    );
-    // (f) never worse than the control.
-    assert!(
-        n_max <= o_max,
-        "off-lock max billing latency {n_max} us exceeds the control's {o_max} us"
-    );
+}
 
+/// Consistency under load: stock, ledger, totals and numbering for the billed medicines (every attempt).
+fn ap_consistency(a: &ApAttempt) {
+    let (f, m1, m2, sold_before) = (&a.f, a.m1, a.m2, a.sold_before);
     // Consistency under load: stock, totals and numbering for the billed medicines.
     let c = &f.ctx.conn;
     let q = |sql: &str, mid: i64| -> i64 { c.query_row(sql, params![mid], |r| r.get(0)).unwrap() };
@@ -939,16 +902,121 @@ fn autopo_concurrency(meds: i64, moves: i64, invoices: i64) {
     assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
 }
 
+fn autopo_concurrency(meds: i64, moves: i64, invoices: i64, max_attempts: u32) {
+    let started = Instant::now();
+    let mut attempt = 1u32;
+    let mut scale = 1i64;
+    loop {
+        let (m, mv, inv) = (meds * scale, moves * scale, invoices * scale);
+        let a = ap_attempt(m, mv, inv);
+        let (new, old) = (&a.new, &a.old);
+        eprintln!(
+            "AUTO-PO CONCURRENCY attempt {attempt}/{max_attempts}: fixture {m} meds, {mv} movements, {inv} invoices (debug build, SQLCipher)\n  \
+             NEW off-lock: read pass {} ms (no lock), lock held {} ms (prepare) + {} ms (finish), total {} ms, drafts {}, \
+             billing calls in window {:?}, billing p50 {} ms p95 {} ms max {} ms, errors {}\n  \
+             CONTROL under-lock: lock held {} ms, drafts {}, billing calls in window {:?}, billing p50 {} ms p95 {} ms max {} ms, errors {}",
+            new.exec_ms,
+            new.hold_prepare_ms,
+            new.hold_finish_ms,
+            new.total_ms,
+            new.drafts,
+            new.per_thread_sales,
+            pct(&new.lat_ms, 0.5),
+            pct(&new.lat_ms, 0.95),
+            new.lat_ms.iter().max().copied().unwrap_or(0),
+            new.errors,
+            old.exec_ms,
+            old.drafts,
+            old.per_thread_sales,
+            pct(&old.lat_ms, 0.5),
+            pct(&old.lat_ms, 0.95),
+            old.lat_ms.iter().max().copied().unwrap_or(0),
+            old.errors,
+        );
+        // Microseconds throughout; the printed ms are for reading only.
+        let (n_p95, o_p95) = (pct(&new.lat_us, 0.95), pct(&old.lat_us, 0.95));
+        let n_max = new.lat_us.iter().max().copied().unwrap_or(0);
+        let n_p50 = a.base_p50; // independent baseline, not the off-lock arm
+        let o_max = old.lat_us.iter().max().copied().unwrap_or(0);
+        let rate = |calls: usize, window_us: u128| calls as f64 / (window_us.max(1) as f64 / 1_000_000.0);
+        let (n_rate, o_rate) = (rate(new.lat_us.len(), new.window_us), rate(old.lat_us.len(), old.window_us));
+        eprintln!(
+            "  RATIOS: p95 control/off-lock = {:.1}x (need >= {AP_P95_FACTOR}); calls/s off-lock {:.1} vs control {:.1} = {:.1}x (need >= {AP_RATE_FACTOR}); \
+             lock hold control/off-lock = {:.1}x (need >= {AP_HOLD_FACTOR}); control hold / baseline billing call (no Auto-PO) = {:.1}x (need >= {AP_MEANINGFUL})",
+            o_p95 as f64 / n_p95.max(1) as f64,
+            n_rate,
+            o_rate,
+            n_rate / o_rate.max(1e-9),
+            old.hold_us as f64 / new.hold_us.max(1) as f64,
+            old.hold_us as f64 / n_p50.max(1) as f64
+        );
+        // Never retried: errors, real drafts, consistency.
+        assert!(new.drafts > 0, "Auto-PO wrote real drafts in `finish`");
+        assert_eq!(new.errors, 0, "no billing call failed during Auto-PO");
+        assert_eq!(old.errors, 0, "no billing call failed in the control run");
+        ap_consistency(&a);
+        // The only retryable condition: is the comparison meaningful on this machine at this fixture size?
+        if old.hold_us < AP_MEANINGFUL * n_p50.max(1) {
+            let elapsed = started.elapsed().as_secs();
+            assert!(
+                attempt < max_attempts && elapsed < AP_RETRY_BUDGET_SECS,
+                "fixture cap reached without a meaningful control (attempt {attempt}/{max_attempts}, {elapsed} s elapsed, fixture \
+                 {m} meds): control lock-hold {} us is not {AP_MEANINGFUL}x a normal billing call ({n_p50} us)",
+                old.hold_us
+            );
+            eprintln!(
+                "  guard: control lock-hold {} us < {AP_MEANINGFUL}x a billing call ({n_p50} us) -> fixture too small for this machine, retrying with a fixture twice as large",
+                old.hold_us
+            );
+            attempt += 1;
+            scale *= 2;
+            continue;
+        }
+        // Real criteria (relative, see the constants above): never retried.
+        assert!(
+            o_max * 2 >= old.hold_us,
+            "control: billing waited {o_max} us while the old path held the lock {} us; the test must see blocking",
+            old.hold_us
+        );
+        assert!(
+            o_p95 >= AP_P95_FACTOR * n_p95.max(1),
+            "billing p95: off-lock {n_p95} us vs control {o_p95} us (need control >= {AP_P95_FACTOR}x)"
+        );
+        assert!(
+            n_rate >= AP_RATE_FACTOR * o_rate,
+            "billing calls/s: off-lock {n_rate:.1} vs control {o_rate:.1} (need >= {AP_RATE_FACTOR}x)"
+        );
+        for (t, n) in new.per_thread_sales.iter().enumerate() {
+            assert!(*n >= 1, "billing thread {t} was starved during the off-lock Auto-PO");
+        }
+        assert!(
+            old.hold_us >= AP_HOLD_FACTOR * new.hold_us.max(1),
+            "Auto-PO lock hold: off-lock {} us vs control {} us (need control >= {AP_HOLD_FACTOR}x)",
+            new.hold_us,
+            old.hold_us
+        );
+        assert!(
+            n_max <= o_max,
+            "off-lock max billing latency {n_max} us exceeds the control's {o_max} us"
+        );
+        eprintln!(
+            "AUTO-PO CONCURRENCY PASSED on attempt {attempt}: final fixture {m} meds, {mv} movements, {inv} invoices; total {} s",
+            started.elapsed().as_secs()
+        );
+        return;
+    }
+}
+
 #[test]
 fn r0_auto_po_never_blocks_billing_and_stays_consistent() {
-    autopo_concurrency(8_000, 80_000, 24_000);
+    autopo_concurrency(8_000, 80_000, 24_000, AP_MAX_ATTEMPTS);
 }
 
 /// Large run for the evidence file: `cargo test -p trezqora-core --lib -- --ignored --nocapture perf_r0_auto_po_concurrency`.
 #[test]
 #[ignore]
 fn perf_r0_auto_po_concurrency_at_scale() {
-    autopo_concurrency(50_000, 1_000_000, 300_000);
+    autopo_concurrency(50_000, 1_000_000, 300_000, 1);
 }
 
 /// Stock moves between the read pass and the write: `finish` re-validates every line against live data.
@@ -1240,8 +1308,17 @@ fn env_n(name: &str, default: i64) -> i64 {
 }
 
 fn build_fixture(f: &crate::tests_stage2::Fx) -> i64 {
-    let (meds, moves, invoices) = (env_n("R0_MEDS", 50_000), env_n("R0_MOVES", 600_000), env_n("R0_INVOICES", 150_000));
-    let base = env_n("R0_ID_BASE", 0);
+    build_fixture_sized(
+        f,
+        env_n("R0_MEDS", 50_000),
+        env_n("R0_MOVES", 600_000),
+        env_n("R0_INVOICES", 150_000),
+        env_n("R0_ID_BASE", 0),
+    )
+}
+
+/// Same fixture with explicit sizes (no environment variables, so tests running in parallel cannot interfere).
+fn build_fixture_sized(f: &crate::tests_stage2::Fx, meds: i64, moves: i64, invoices: i64, base: i64) -> i64 {
     let c = &f.ctx.conn;
     c.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
     let t = Instant::now();
