@@ -130,6 +130,31 @@ pub fn validate_hardware(h: &HardwareSettings) -> Result<HardwareSettings> {
     })
 }
 
+/// True when `p` is `dir` or lies inside it. Windows paths are case-insensitive and accept `/` as well as `\`, so on
+/// Windows both sides are normalised first (`Path::starts_with` would treat `...\DATA\x` as outside `...\data`).
+fn is_inside(p: &Path, dir: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        windows_inside(&p.to_string_lossy(), &dir.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        p.starts_with(dir)
+    }
+}
+
+/// The Windows rule as a pure string function so it is tested on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn windows_inside(p: &str, dir: &str) -> bool {
+    fn norm(x: &str) -> String {
+        let x = x.replace('/', "\\");
+        let x = x.strip_prefix("\\\\?\\").unwrap_or(&x);
+        x.trim_end_matches('\\').to_lowercase()
+    }
+    let (p, d) = (norm(p), norm(dir));
+    !d.is_empty() && (p == d || p.starts_with(&format!("{d}\\")))
+}
+
 fn clean_dir(label: &str, v: &str, data_dir: &Path) -> Result<String> {
     let t = clean(label, v, 260)?;
     if t.is_empty() {
@@ -142,7 +167,7 @@ fn clean_dir(label: &str, v: &str, data_dir: &Path) -> Result<String> {
     if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return Err(bad(format!("{label}: the path must not contain '..'")));
     }
-    if p.starts_with(data_dir) {
+    if is_inside(p, data_dir) {
         return Err(bad(format!(
             "{label}: backups must not be stored inside the application data folder, they would be lost with it"
         )));
