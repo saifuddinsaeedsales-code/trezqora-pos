@@ -858,6 +858,30 @@ fn vectors_json() -> String {
     serde_json::to_string_pretty(&doc).unwrap() + "\n"
 }
 
+/// A Windows checkout with `core.autocrlf=true` turns the file's LF into CRLF. Line endings are not part of the contract
+/// (JSON whitespace; every key and payload string is on one line), so only CRLF -> LF is folded; any other byte still counts.
+fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+#[test]
+fn r2a_vector_file_check_ignores_a_crlf_checkout_but_still_catches_real_drift() {
+    let now = vectors_json();
+    assert!(!now.contains('\r'), "generated vectors must be LF-only");
+    let crlf = now.replace('\n', "\r\n");
+    assert_ne!(crlf, now);
+    assert_eq!(lf(&crlf), now, "a CRLF checkout of an up-to-date file must pass");
+    assert_eq!(lf(&now), now, "an LF checkout must pass");
+    let drift = crlf.replacen("PURCHASING", "PURCHASINX", 1);
+    assert_ne!(lf(&drift), now, "a real content change must still be caught");
+    let lone_cr = now.replacen('\n', "\r", 1);
+    assert_ne!(
+        lf(&lone_cr),
+        now,
+        "a stray carriage return is not a line ending and must still be caught"
+    );
+}
+
 #[test]
 fn r2a_test_vectors_for_the_keygen_contract_are_current_and_verify_with_the_dummy_key() {
     assert_eq!(DUMMY_SEED.len(), 32);
@@ -868,7 +892,11 @@ fn r2a_test_vectors_for_the_keygen_contract_are_current_and_verify_with_the_dumm
         std::fs::write(&path, &now).unwrap();
     }
     let on_disk = std::fs::read_to_string(&path).expect("testdata/entitlement_vectors.json is missing; run once with R2A_WRITE_VECTORS=1");
-    assert_eq!(on_disk, now, "the vector file is out of date; regenerate with R2A_WRITE_VECTORS=1");
+    assert_eq!(
+        lf(&on_disk),
+        now,
+        "the vector file is out of date; regenerate with R2A_WRITE_VECTORS=1"
+    );
     // The file alone is enough to check a keygen: verify every vector with the published dummy public key.
     let doc: Value = serde_json::from_str(&on_disk).unwrap();
     let pk = license::parse_public_key(doc["dummy_public_key_hex"].as_str().unwrap()).unwrap();
