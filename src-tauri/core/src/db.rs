@@ -54,6 +54,37 @@ pub fn open_readonly_check(path: &Path, key: &[u8; 32]) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Everything needed to open a second, read-only connection to the same encrypted database file (R0, F-05).
+/// Heavy read-only work (backup snapshot, verifier) opens its own connection from this handle and runs without the
+/// application lock; in WAL mode a reader never blocks the writer and the writer never blocks a reader.
+/// The key copy is cleared from memory on drop.
+pub struct ReadHandle {
+    path: std::path::PathBuf,
+    key: DbKey,
+}
+
+impl ReadHandle {
+    pub fn new(path: &Path, key: &[u8; 32]) -> Self {
+        ReadHandle {
+            path: path.to_path_buf(),
+            key: Zeroizing::new(*key),
+        }
+    }
+
+    pub fn key(&self) -> &[u8; 32] {
+        &self.key
+    }
+
+    /// A read-only connection (the engine refuses every write on it). `busy_timeout` covers the rare moment a
+    /// checkpoint needs the WAL index.
+    pub fn open(&self) -> Result<Connection> {
+        let conn = Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        apply_key(&conn, &self.key)?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;")?;
+        Ok(conn)
+    }
+}
+
 /// Runs `f` inside a SAVEPOINT (works whether or not an outer transaction exists). The work is kept when `f`
 /// succeeds or when `keep_on_err` says the error still has effects that must persist (e.g. a failed-PIN counter);
 /// otherwise it is rolled back. Keeps multi-statement writes atomic without needing `&mut Connection`.

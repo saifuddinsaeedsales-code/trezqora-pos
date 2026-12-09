@@ -10,11 +10,12 @@ import { useUnsaved } from "../lib/guard";
 import { clockText } from "../lib/deck";
 import { Confirm, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 import { COPY_MAX, loadCopy, resetCopy, saveCopy, type HomeCopy } from "../lib/copy";
+import SettingsTab from "./Settings";
 import { profileApi, PROFILE_FIELDS, profileProblems, type PharmacyProfile } from "../lib/profile";
 
-const TABS = ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile", "Screen text"] as const;
+const TABS = ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile", "Screen text", "Settings"] as const;
 
-/** TV01 — Compliance, Granular Rights, Verifier, Backup Vault + Disaster Recovery, LAN Sync Center, Pharmacy Profile (Owner only). */
+/** TV01 — Compliance, Granular Rights, Verifier, Backup Vault + Disaster Recovery, LAN Sync Center, Pharmacy Profile, Settings (Owner only). */
 export default function Tv01({ initialTab }: EntryProps = {}) {
   const isOwner = useApp((s) => s.status?.user?.role === "OWNER");
   const tab = pickTab(TABS, initialTab, "Rights");
@@ -34,6 +35,7 @@ export default function Tv01({ initialTab }: EntryProps = {}) {
       {tab === "LAN sync" && <Lan {...props} />}
       {tab === "Pharmacy profile" && <ProfileForm {...props} />}
       {tab === "Screen text" && <ScreenText />}
+      {tab === "Settings" && <SettingsTab {...props} />}
     </div>
   );
 }

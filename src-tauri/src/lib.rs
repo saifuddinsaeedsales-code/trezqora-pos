@@ -1,8 +1,10 @@
 //! TREZQORA desktop shell. Thin by design: every rule lives in `trezqora-core` (unit-tested without a UI).
 //! Every command re-checks the session on the Rust side; the UI is never trusted.
+mod backup_worker;
 mod commands;
 mod lan_net;
 mod os;
+mod settings_cmd;
 mod state;
 mod tv_cmd;
 
@@ -16,6 +18,7 @@ pub fn run() {
             app.manage(AppState::new(paths));
             app.manage(lan_net::Gate::new());
             lan_net::spawn_workers(app.handle().clone());
+            backup_worker::spawn_worker(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -28,6 +31,14 @@ pub fn run() {
             commands::tx01_summary,
             commands::chain_health,
             commands::run_backup_now,
+            commands::backup_status,
+            settings_cmd::settings_get,
+            settings_cmd::settings_set_hardware,
+            settings_cmd::settings_set_backup,
+            settings_cmd::settings_set_fbr_pos_id,
+            settings_cmd::settings_set_timezone,
+            settings_cmd::settings_test_backup,
+            settings_cmd::settings_test_print,
             commands::recovery_challenge,
             commands::reset_owner_pin,
             commands::unlock_clock,

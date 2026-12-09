@@ -9,6 +9,7 @@ import ModuleBoundary from "./ErrorBoundary";
 import OmniBar, { OMNI_ID } from "./OmniBar";
 import Tx01 from "./Tx01";
 import Owner from "./Owner";
+import BackupBanner from "./BackupBanner";
 import Td01 from "./Td01";
 import Tp01 from "./Tp01";
 import Tm01 from "./Tm01";
@@ -84,6 +85,7 @@ export default function Shell() {
         {screen === "TS01" && <CounterPills />}
       </header>
       {banner && <div role="alert" className="bg-warn px-4 py-1.5 text-sm font-bold text-warn-ink">Warning: {banner}</div>}
+      {isOwner && <BackupBanner />}
       <main className={`min-h-0 flex-1 overflow-auto ${entry?.screen === "TS01" ? "flex flex-col px-3 py-2" : screen === HOME ? "p-3" : "p-4"}`}>
         {screen === HOME ? <ModuleBoundary key="home" name="Front page"><Tx01 /></ModuleBoundary>
           : screen === OWNER_PANEL && isOwner ? <ModuleBoundary key="owner" name="Owner panel"><Owner /></ModuleBoundary>

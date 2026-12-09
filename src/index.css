@@ -109,6 +109,8 @@ select.tz-input { padding-right: 2rem; }
 .tz-alert-danger { background: var(--color-danger); color: #fff; }
 .tz-alert-cold { background: var(--color-cold); color: #fff; }
 .tz-alert-warn { background: var(--color-warn); color: var(--color-warn-ink); }
+.tz-alert-notice { background: var(--color-nav); color: var(--color-on-nav); border: 2px solid var(--color-primary); }
+.tz-alert-notice b { color: var(--color-primary); }
 .tz-alert-info { background: var(--color-raised); color: var(--color-ink); }
 .tz-alert-ok { background: var(--color-primary-soft); color: var(--color-tz-mint-ink); }
 .tz-error { border-radius: 1rem; background: var(--color-danger-soft); color: var(--color-danger); padding: 0.55rem 1rem; font-size: 0.85rem; font-weight: 600; }

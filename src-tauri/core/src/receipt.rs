@@ -291,6 +291,31 @@ fn qr_bytes(out: &mut Vec<u8>, data: &str) {
     out.extend_from_slice(&[GS, b'(', b'k', 3, 0, 49, 81, 48]); // print
 }
 
+/// Printer test page (R1): paper-width ruler, connection and time. Pharmacy name only, no vendor name, no QR, no number.
+pub fn test_page(pharmacy: &str, cols: usize, connection: &str, now: &str) -> Vec<u8> {
+    let mut out = vec![ESC, b'@', ESC, b't', 0];
+    let mut line = |center: bool, bold: bool, text: &str| {
+        out.extend_from_slice(&[ESC, b'a', u8::from(center), ESC, b'E', u8::from(bold)]);
+        let t: String = ascii(text).chars().take(cols).collect();
+        out.extend_from_slice(t.as_bytes());
+        out.push(b'\n');
+    };
+    line(true, true, pharmacy);
+    line(true, false, "PRINTER TEST");
+    line(false, false, &"=".repeat(cols));
+    let ruler: String = (1..=cols).map(|i| char::from_digit((i % 10) as u32, 10).unwrap_or('0')).collect();
+    line(false, false, &ruler);
+    line(false, false, &format!("{cols} characters per line"));
+    line(false, false, connection);
+    line(false, false, now);
+    line(false, false, &"=".repeat(cols));
+    line(true, false, "If you can read this page,");
+    line(true, false, "the printer is working.");
+    out.extend_from_slice(b"\n\n\n\n");
+    out.extend_from_slice(&[ESC, b'E', 0, ESC, b'a', 0, GS, b'V', 66, 0]);
+    out
+}
+
 /// ESC/POS byte stream for a receipt (no driver; sent RAW through the spooler or a network port).
 pub fn escpos(r: &Receipt) -> Vec<u8> {
     let mut out = vec![ESC, b'@', ESC, b't', 0]; // init, code page PC437 (Latin text only)

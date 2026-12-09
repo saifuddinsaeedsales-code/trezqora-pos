@@ -46,14 +46,46 @@ pub fn parse_expiry(raw: &str) -> Result<String> {
     Err(bad(raw))
 }
 
-/// Fixed UTC offset in seconds for the supported `app_settings.timezone` values.
-/// Pakistan has observed no daylight saving since 2009, so `Asia/Karachi` is a fixed +05:00.
+/// IANA zones the app accepts, each with its fixed UTC offset in seconds. Days, FEFO and expiry are computed with a
+/// fixed offset (no tz database is bundled and none may be added without approval), so only zones that currently
+/// observe NO daylight saving are listed; Pakistan has had none since 2009. Zones with DST (Europe/*, America/*) are
+/// refused with an explicit message rather than silently computed wrong. Exact names, no aliases or wildcards.
+pub const FIXED_ZONES: &[(&str, i64)] = &[
+    ("Asia/Karachi", 5 * 3600),
+    ("UTC", 0),
+    ("Etc/UTC", 0),
+    ("Asia/Dubai", 4 * 3600),
+    ("Asia/Muscat", 4 * 3600),
+    ("Asia/Riyadh", 3 * 3600),
+    ("Asia/Kuwait", 3 * 3600),
+    ("Asia/Qatar", 3 * 3600),
+    ("Asia/Bahrain", 3 * 3600),
+    ("Asia/Baghdad", 3 * 3600),
+    ("Asia/Kabul", 4 * 3600 + 1800),
+    ("Asia/Tashkent", 5 * 3600),
+    ("Asia/Kolkata", 5 * 3600 + 1800),
+    ("Asia/Colombo", 5 * 3600 + 1800),
+    ("Asia/Kathmandu", 5 * 3600 + 2700),
+    ("Asia/Dhaka", 6 * 3600),
+    ("Asia/Bangkok", 7 * 3600),
+    ("Asia/Jakarta", 7 * 3600),
+    ("Asia/Singapore", 8 * 3600),
+    ("Asia/Kuala_Lumpur", 8 * 3600),
+    ("Asia/Manila", 8 * 3600),
+    ("Asia/Hong_Kong", 8 * 3600),
+    ("Asia/Shanghai", 8 * 3600),
+    ("Africa/Nairobi", 3 * 3600),
+    ("Africa/Lagos", 3600),
+    ("Africa/Johannesburg", 2 * 3600),
+];
+
+/// Fixed UTC offset in seconds for a supported `app_settings.timezone` value.
 pub fn tz_offset_secs(tz: &str) -> Result<i64> {
-    match tz {
-        "Asia/Karachi" => Ok(5 * 3600),
-        "UTC" | "Etc/UTC" => Ok(0),
-        _ => Err(CoreError::Invalid(format!("unsupported timezone: {tz}"))),
-    }
+    FIXED_ZONES
+        .iter()
+        .find(|(n, _)| *n == tz)
+        .map(|(_, o)| *o)
+        .ok_or_else(|| CoreError::Invalid(format!("unsupported timezone: {tz}")))
 }
 
 /// Local calendar date (`YYYY-MM-DD`) for a UTC timestamp.

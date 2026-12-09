@@ -83,8 +83,9 @@ fn default_conn() -> String {
 fn default_paper() -> i64 {
     80
 }
+/// LD-4 (R1): new installs print English-only receipts. The stored setting is unchanged for existing installs.
 fn default_lang() -> String {
-    "EN_ROMAN_UR".into()
+    "EN".into()
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -686,6 +687,41 @@ impl CoreContext {
             &self.paths.tmp_dir(),
             &clock.now_utc(),
         )
+    }
+
+    /// Step 1 of an off-lock backup (R0, F-05): anchors and file name, under the application lock. Run the returned job's
+    /// `execute()` WITHOUT the lock, then `finish_backup` under the lock again.
+    pub fn prepare_backup(&self, trigger: &'static str, clock: &dyn Clock) -> Result<backup::BackupJob> {
+        backup::prepare_job(
+            trigger,
+            &self.conn,
+            &self.env,
+            &self.paths.db_path(),
+            &self.db_key,
+            &self.keyring,
+            self.backup_dirs()?,
+            &self.paths.tmp_dir(),
+            &clock.now_utc(),
+        )
+    }
+
+    /// Step 3: log rows, failure audit row and safe retention, under the application lock.
+    pub fn finish_backup(
+        &self,
+        job: &backup::BackupJob,
+        outcomes: &[backup::BackupOutcome],
+        clock: &dyn Clock,
+    ) -> Result<backup::JobSummary> {
+        job.finish(&self.conn, &self.env, outcomes, &clock.now_utc())
+    }
+
+    /// Is a scheduled backup due now (restart-, missed-slot- and failure-safe; see `backup_sched`)?
+    pub fn backup_due(&self, clock: &dyn Clock) -> Result<crate::backup_sched::Due> {
+        crate::backup_sched::decide(&self.conn, &clock.now_utc())
+    }
+
+    pub fn backup_status(&self, clock: &dyn Clock) -> Result<crate::backup_sched::BackupStatus> {
+        crate::backup_sched::status(&self.conn, &self.backup_dirs()?, &self.paths.data_dir, &clock.now_utc())
     }
 
     /// Renewal key entry after the grace period (or early renewal).

@@ -10,6 +10,7 @@ const SCREEN_CALLS: [string, Record<string, unknown>][] = [
   ["shift_list", {}], ["fin_vouchers", {}], ["fin_statement", { partyType: "CUSTOMER", partyId: 1 }],
   ["tv_users", {}], ["tv_compliance", {}], ["tv_fbr_queue", {}], ["tv_narcotics_report", {}], ["tv_recall_report", {}], ["tv_verify", {}],
   ["tv_backups", {}], ["lan_status", {}], ["lan_quarantine", {}],
+  ["backup_status", {}], ["settings_get", {}], ["settings_test_backup", {}],
 ];
 
 describe("DEMO DATA mock", () => {

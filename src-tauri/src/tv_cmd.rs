@@ -164,11 +164,23 @@ pub async fn tv_reveal_report(state: State<'_, AppState>, path: String) -> Cmd<(
     crate::os::reveal_file(&path)
 }
 
+/// "Verify now" (R0, F-05): the Owner check and the audit row take the lock briefly; the full chain scan runs on a
+/// worker thread over its own read-only connection, so the POS is not blocked while the verifier reads every chain.
 #[tauri::command]
 pub async fn tv_verify(state: State<'_, AppState>) -> Cmd<VerifierReport> {
+    let (job, u) = {
+        let g = lock(&state)?;
+        let (ctx, u) = td_ctx(&g)?;
+        (verifier::prepare(ctx, &u).map_err(err)?, u)
+    };
+    let report = tauri::async_runtime::spawn_blocking(move || job.execute())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)?;
     let g = lock(&state)?;
-    let (ctx, u) = td_ctx(&g)?;
-    verifier::run(ctx, &u, &now_of(&g)).map_err(err)
+    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+    verifier::record(ctx, &u, &report, &now_of(&g)).map_err(err)?;
+    Ok(report)
 }
 
 // ------------------------------------------------------------------ Backup Vault + Disaster Recovery

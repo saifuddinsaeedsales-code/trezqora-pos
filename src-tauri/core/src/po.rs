@@ -14,7 +14,7 @@ use crate::util::add_secs;
 use crate::{CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 pub const OPEN_STATUSES: &[&str] = &["DRAFT", "AUTO_DRAFT", "APPROVED_SENT", "PARTIAL"];
@@ -675,13 +675,58 @@ pub struct AutoPoResult {
     pub skipped_no_supplier: Vec<String>,
 }
 
-fn sold_since(conn: &Connection, medicine_id: i64, since: &str) -> Result<i64> {
-    Ok(conn.query_row(
-        "SELECT COALESCE(SUM(si.sold_ea - si.returned_ea), 0) FROM sales_items si JOIN sales_invoices inv ON inv.id = si.invoice_id
-         WHERE si.medicine_id = ?1 AND inv.created_at >= ?2",
-        params![medicine_id, since],
-        |r| r.get(0),
-    )?)
+/// Active medicines with no open PO line (the Auto-PO candidates). The NOT EXISTS probe uses `idx_po_items_medicine`.
+pub(crate) const AUTO_PO_CANDIDATES_SQL: &str =
+    "SELECT m.id, m.product_code, m.min_stock_ea, m.ea_per_box, m.default_supplier_id FROM medicines m
+             WHERE m.is_active = 1 AND NOT EXISTS (
+                SELECT 1 FROM po_items i JOIN purchase_orders p ON p.id = i.po_id
+                WHERE i.medicine_id = m.id AND p.status IN ('DRAFT', 'AUTO_DRAFT', 'APPROVED_SENT', 'PARTIAL'))
+             ORDER BY m.id";
+
+/// Latest paid-batch cost of one medicine (`idx_batches_medicine`).
+pub(crate) const LAST_COST_SQL: &str =
+    "SELECT cost_per_ea_paisa FROM stock_batches WHERE medicine_id = ?1 AND is_foc = 0 ORDER BY id DESC LIMIT 1";
+
+/// Units sold (net of returns) per medicine over the last 7, 15 and 30 days, in ONE grouped pass (R0, F-02).
+/// CROSS JOIN fixes the loop order: invoices by date first (range on `idx_invoices_created`), then their lines. Replaces
+/// three per-medicine scans of `sales_items`: the cost now follows the last 30 days of invoices (`idx_invoices_created`)
+/// instead of the whole sales history. The window rule is unchanged: an invoice counts when `created_at >= now - N days`.
+pub(crate) const VELOCITY_SQL: &str = "SELECT si.medicine_id,
+                COALESCE(SUM(CASE WHEN inv.created_at >= ?1 THEN si.sold_ea - si.returned_ea ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN inv.created_at >= ?2 THEN si.sold_ea - si.returned_ea ELSE 0 END), 0),
+                COALESCE(SUM(si.sold_ea - si.returned_ea), 0)
+         FROM sales_invoices inv CROSS JOIN sales_items si ON si.invoice_id = inv.id
+         WHERE inv.created_at >= ?3
+         GROUP BY si.medicine_id";
+
+pub(crate) fn velocity_map(conn: &Connection, now: &str) -> Result<HashMap<i64, Velocity>> {
+    let (s7, s15, s30) = (
+        add_secs(now, -7 * 86_400)?,
+        add_secs(now, -15 * 86_400)?,
+        add_secs(now, -30 * 86_400)?,
+    );
+    let mut st = conn.prepare(VELOCITY_SQL)?;
+    let rows = st.query_map(params![s7, s15, s30], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            Velocity {
+                sold_7: r.get(1)?,
+                sold_15: r.get(2)?,
+                sold_30: r.get(3)?,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<std::result::Result<HashMap<_, _>, _>>()?)
+}
+
+/// Sellable stock per medicine in one pass: ACTIVE batches not yet expired on the local date (same rule as `sellable_stock`).
+pub(crate) fn sellable_map(conn: &Connection, today_local: &str) -> Result<HashMap<i64, i64>> {
+    let mut st = conn.prepare(
+        "SELECT medicine_id, COALESCE(SUM(remaining_ea), 0) FROM stock_batches
+         WHERE batch_status = 'ACTIVE' AND expiry_date >= ?1 GROUP BY medicine_id",
+    )?;
+    let rows = st.query_map(params![today_local], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    Ok(rows.collect::<std::result::Result<HashMap<_, _>, _>>()?)
 }
 
 /// Sellable stock: ACTIVE batches not yet expired on the local date (paid and FOC).
@@ -693,62 +738,131 @@ pub fn sellable_stock(conn: &Connection, medicine_id: i64, today_local: &str) ->
     )?)
 }
 
-/// Builds supplier-grouped `AUTO_DRAFT` POs for items that need ordering and have no open PO.
-pub fn generate_auto_pos(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<AutoPoResult> {
+/// One Auto-PO line as seen in the read snapshot. Nothing here is trusted at write time: `finish` recomputes it.
+#[derive(Clone, Debug)]
+struct PlanLine {
+    medicine_id: i64,
+    velocity: Velocity,
+}
+
+/// What the off-lock read pass found (R0, F-05): the medicines that looked like they need ordering.
+#[derive(Debug)]
+pub struct AutoPoPlan {
+    lines: Vec<PlanLine>,
+    /// Items that need ordering but have no active default supplier (as of the snapshot).
+    skipped: Vec<String>,
+}
+
+impl AutoPoPlan {
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+}
+
+/// Auto-PO in three steps so the heavy reads never hold the application lock (R0, F-05):
+/// `prepare` (under the lock: role check) -> `execute` (worker thread, read-only connection, ONE read transaction =
+/// one consistent snapshot) -> `finish` (under the lock: re-validates every line against current data, then writes).
+pub struct AutoPoJob {
+    read: crate::db::ReadHandle,
+    now: String,
+    today: String,
+}
+
+pub fn prepare_auto_pos(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<AutoPoJob> {
+    perms::write(ctx, u, perms::tp_create_po, "tp_create_po")?;
+    Ok(AutoPoJob {
+        read: crate::db::ReadHandle::new(&ctx.paths.db_path(), &ctx.db_key),
+        now: now.to_string(),
+        today: local_today(&ctx.conn, now)?,
+    })
+}
+
+impl AutoPoJob {
+    /// Pure reads, one snapshot (a single deferred read transaction on a read-only connection: later POS commits are
+    /// invisible to it, so the candidates, velocity and stock all describe the same moment).
+    pub fn execute(&self) -> Result<AutoPoPlan> {
+        let conn = self.read.open()?;
+        conn.execute_batch("BEGIN")?;
+        let r = (|| -> Result<AutoPoPlan> {
+            let meds: Vec<(i64, String, i64, i64, Option<i64>)> = {
+                let mut st = conn.prepare(AUTO_PO_CANDIDATES_SQL)?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            let velocity = velocity_map(&conn, &self.now)?;
+            crate::test_seams::auto_po_read_pause(); // empty in a normal build; lets a test freeze the read here
+            let sellable = sellable_map(&conn, &self.today)?;
+            let mut lines = Vec::new();
+            let mut skipped = Vec::new();
+            for (id, code, min_stock, per_box, supplier) in meds {
+                let v = velocity.get(&id).cloned().unwrap_or(Velocity {
+                    sold_7: 0,
+                    sold_15: 0,
+                    sold_30: 0,
+                });
+                let stock = sellable.get(&id).copied().unwrap_or(0);
+                if recommend(stock, min_stock, &v, per_box)?.is_some() {
+                    let ok = match supplier {
+                        Some(s) => suppliers::require_active(&conn, s).is_ok(),
+                        None => false,
+                    };
+                    if ok {
+                        lines.push(PlanLine {
+                            medicine_id: id,
+                            velocity: v,
+                        });
+                    } else {
+                        skipped.push(code);
+                    }
+                }
+            }
+            Ok(AutoPoPlan { lines, skipped })
+        })();
+        let _ = conn.execute_batch("ROLLBACK");
+        r
+    }
+}
+
+/// Under the application lock. The snapshot is only a shortlist: each line is re-read from the live data inside the
+/// posting savepoint (still a candidate, i.e. active and no open PO; current stock, minimum, box size, supplier and
+/// last cost), and the order quantity is recomputed from that. A line that no longer needs ordering is dropped, so a
+/// sale, GRN or another PO that landed while the read pass ran can never produce a stale or duplicate order.
+pub fn finish_auto_pos(ctx: &CoreContext, u: &AuthUser, plan: AutoPoPlan, now: &str) -> Result<AutoPoResult> {
     perms::write(ctx, u, perms::tp_create_po, "tp_create_po")?;
     let conn = &ctx.conn;
     let today = local_today(conn, now)?;
-    let meds: Vec<(i64, String, i64, i64, Option<i64>)> = {
-        let mut st = conn.prepare(
-            "SELECT m.id, m.product_code, m.min_stock_ea, m.ea_per_box, m.default_supplier_id FROM medicines m
-             WHERE m.is_active = 1 AND NOT EXISTS (
-                SELECT 1 FROM po_items i JOIN purchase_orders p ON p.id = i.po_id
-                WHERE i.medicine_id = m.id AND p.status IN ('DRAFT', 'AUTO_DRAFT', 'APPROVED_SENT', 'PARTIAL'))
-             ORDER BY m.id",
-        )?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    let mut by_supplier: BTreeMap<i64, Vec<PoLineInput>> = BTreeMap::new();
-    let mut skipped = Vec::new();
-    for (id, code, min_stock, per_box, supplier) in meds {
-        let v = Velocity {
-            sold_7: sold_since(conn, id, &add_secs(now, -7 * 86_400)?)?,
-            sold_15: sold_since(conn, id, &add_secs(now, -15 * 86_400)?)?,
-            sold_30: sold_since(conn, id, &add_secs(now, -30 * 86_400)?)?,
-        };
-        let stock = sellable_stock(conn, id, &today)?;
-        if let Some((qty, _)) = recommend(stock, min_stock, &v, per_box)? {
-            let active_supplier = match supplier {
-                Some(s) => suppliers::require_active(conn, s).is_ok().then_some(s),
-                None => None,
-            };
-            match active_supplier {
-                Some(s) => {
-                    let cost: i64 = conn
-                        .query_row(
-                            "SELECT cost_per_ea_paisa FROM stock_batches WHERE medicine_id = ?1 AND is_foc = 0 ORDER BY id DESC LIMIT 1",
-                            params![id],
-                            |r| r.get(0),
-                        )
-                        .optional()?
-                        .unwrap_or(0);
-                    by_supplier.entry(s).or_default().push(PoLineInput {
-                        medicine_id: id,
-                        ordered_ea: qty,
-                        expected_foc_ea: 0,
-                        expected_cost_per_ea_paisa: cost,
-                    });
-                }
-                None => skipped.push(code),
-            }
-        }
-    }
+    let live_sql = AUTO_PO_CANDIDATES_SQL.replace("ORDER BY m.id", "AND m.id = ?1");
     let created = crate::db::posting(
         conn,
         now,
         |_| false,
         || {
+            let mut by_supplier: BTreeMap<i64, Vec<PoLineInput>> = BTreeMap::new();
+            for line in &plan.lines {
+                let live: Option<(i64, i64, Option<i64>)> = conn
+                    .query_row(&live_sql, params![line.medicine_id], |r| Ok((r.get(2)?, r.get(3)?, r.get(4)?)))
+                    .optional()?;
+                let Some((min_stock, per_box, Some(supplier))) = live else {
+                    continue;
+                };
+                if suppliers::require_active(conn, supplier).is_err() {
+                    continue;
+                }
+                let stock = sellable_stock(conn, line.medicine_id, &today)?;
+                let Some((qty, _)) = recommend(stock, min_stock, &line.velocity, per_box)? else {
+                    continue;
+                };
+                let cost: i64 = conn
+                    .query_row(LAST_COST_SQL, params![line.medicine_id], |r| r.get(0))
+                    .optional()?
+                    .unwrap_or(0);
+                by_supplier.entry(supplier).or_default().push(PoLineInput {
+                    medicine_id: line.medicine_id,
+                    ordered_ea: qty,
+                    expected_foc_ea: 0,
+                    expected_cost_per_ea_paisa: cost,
+                });
+            }
             let mut ids = Vec::new();
             for (supplier, lines) in &by_supplier {
                 let (id, number) = insert_po(
@@ -780,6 +894,23 @@ pub fn generate_auto_pos(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<A
     )?;
     Ok(AutoPoResult {
         created,
-        skipped_no_supplier: skipped,
+        skipped_no_supplier: plan.skipped,
     })
+}
+
+/// One-call form for callers that already hold the lock (tests); the app shell uses prepare / execute / finish.
+pub fn generate_auto_pos(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<AutoPoResult> {
+    let plan = prepare_auto_pos(ctx, u, now)?.execute()?;
+    finish_auto_pos(ctx, u, plan, now)
+}
+
+/// The previous per-medicine rule, kept only as the oracle that proves `velocity_map` returns identical numbers.
+#[cfg(test)]
+pub(crate) fn sold_since(conn: &Connection, medicine_id: i64, since: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(si.sold_ea - si.returned_ea), 0) FROM sales_items si JOIN sales_invoices inv ON inv.id = si.invoice_id
+         WHERE si.medicine_id = ?1 AND inv.created_at >= ?2",
+        params![medicine_id, since],
+        |r| r.get(0),
+    )?)
 }
