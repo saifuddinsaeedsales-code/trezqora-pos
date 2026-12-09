@@ -437,10 +437,23 @@ const settingsView = () => ({
   counterCode: "C1", timezone: demoSettings.timezone, supportedTimezones: demoZones, defaultBackupDir: "C:\\DEMO\\Backups", dataDir: "C:\\DEMO\\Data",
 });
 
+const LEGACY_MODULES = ["POS", "INVENTORY", "PURCHASING", "FINANCE", "MULTI_COUNTER", "CONTROLLED_DRUGS", "FBR"];
+/** Preview licence profile. Default = a legacy licence (everything on). To try a limited licence in the browser preview, run
+ *  localStorage.setItem("tz_preview_modules", "POS,INVENTORY") and reload (remove the key to go back). */
+function previewEntitlements() {
+  let mods = LEGACY_MODULES, explicit = false;
+  try {
+    const raw = globalThis.localStorage?.getItem("tz_preview_modules");
+    if (raw) { mods = raw.split(",").map((m) => m.trim().toUpperCase()).filter(Boolean); explicit = true; }
+  } catch { /* storage unavailable: legacy profile */ }
+  return { explicit, mode: "PK", currency: "PKR", taxMode: "INCLUSIVE", timezone: "Asia/Karachi", maxBranches: 1, modules: mods, unknownModules: [] as string[] };
+}
+
 const handlers: Record<string, (a: Args) => unknown> = {
   app_status: () => ({
     boot: "READY", error: null, machineId: "DEMO-MACHINE-0000", vendorKeyConfigured: false, plan: "DEMO", licenseState: "DEMO",
     licenseDaysLeft: 99, clockState: "OK", postingAllowed: true, user: current ? pub(current) : null, locked: current ? locked : false, counterCode: "C1",
+    entitlements: previewEntitlements(),
   }),
   login: (a) => {
     const u = USERS.find((x) => x.username === String(a.username ?? "").trim().toLowerCase());

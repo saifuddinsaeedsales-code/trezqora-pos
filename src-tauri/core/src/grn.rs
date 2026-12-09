@@ -416,7 +416,7 @@ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> R
 
 /// Posts a GRN against an approved PO, atomically. Needs `tm_grn`.
 pub fn post(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> Result<GrnResult> {
-    perms::write(ctx, u, perms::tm_grn, "tm_grn")?;
+    perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tm_grn, "tm_grn")?;
     crate::db::posting(&ctx.conn, now, |_| false, || post_inner(ctx, u, input, now))
 }
 
@@ -447,7 +447,7 @@ pub struct UrgentInput {
 /// Urgent local purchase: creates an `URGENT_AUTO` PO approved by the receiving user (audit-logged) for exactly
 /// what arrived, then receives it in the same transaction (the PO ends `COMPLETED_LOCKED`). Needs `tm_grn`.
 pub fn post_urgent(ctx: &CoreContext, u: &AuthUser, input: &UrgentInput, now: &str) -> Result<GrnResult> {
-    perms::write(ctx, u, perms::tm_grn, "tm_grn")?;
+    perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tm_grn, "tm_grn")?;
     let conn = &ctx.conn;
     crate::db::posting(
         conn,

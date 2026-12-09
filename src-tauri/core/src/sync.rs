@@ -215,7 +215,7 @@ pub fn lan_local(conn: &Connection) -> Result<LanLocal> {
 /// Owner switch (Owner PIN, audit-logged): let paired counters reach this primary's sync server over the network.
 /// Off (default) keeps the server on 127.0.0.1. The app restarts the listener after this call.
 pub fn set_listen_lan(ctx: &CoreContext, u: &crate::auth::AuthUser, owner_pin: &str, on: bool, port: i64, now: &str) -> Result<()> {
-    crate::perms::owner_write(ctx, u, "LAN settings")?;
+    crate::perms::owner_write_in(ctx, u, crate::entitlement::Module::MultiCounter, "LAN settings")?;
     if !(1024..=65535).contains(&port) {
         return Err(CoreError::Invalid("port must be 1024 to 65535".into()));
     }

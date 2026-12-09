@@ -85,6 +85,7 @@ pub fn search(ctx: &CoreContext, u: &AuthUser, text: &str) -> Result<Vec<Custome
 
 pub fn create(ctx: &CoreContext, u: &AuthUser, input: &CustomerInput, now: &str) -> Result<Customer> {
     can_use(u)?;
+    ctx.ensure_module(crate::entitlement::Module::Finance)?;
     ctx.ensure_posting_allowed()?;
     let name = input.name.trim();
     if name.is_empty() || name.chars().count() > 100 {
@@ -135,7 +136,7 @@ pub fn create(ctx: &CoreContext, u: &AuthUser, input: &CustomerInput, now: &str)
 
 /// Owner changes a credit limit (audit-logged).
 pub fn set_credit_limit(ctx: &CoreContext, u: &AuthUser, id: i64, limit_paisa: i64, now: &str) -> Result<Customer> {
-    crate::perms::owner_write(ctx, u, "credit limits")?;
+    crate::perms::owner_write_in(ctx, u, crate::entitlement::Module::Finance, "credit limits")?;
     if !(0..=money::MAX_PAISA).contains(&limit_paisa) {
         return Err(CoreError::Invalid("credit limit must be 0 or more".into()));
     }

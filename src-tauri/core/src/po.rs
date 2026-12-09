@@ -159,7 +159,7 @@ pub(crate) fn insert_po(
 
 /// Manual PO in `DRAFT`. Needs `tp_create_po` (Owner always has it).
 pub fn create_draft(ctx: &CoreContext, u: &AuthUser, input: &PoInput, now: &str) -> Result<Po> {
-    perms::write(ctx, u, perms::tp_create_po, "tp_create_po")?;
+    perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tp_create_po, "tp_create_po")?;
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
@@ -197,7 +197,7 @@ pub fn create_draft(ctx: &CoreContext, u: &AuthUser, input: &PoInput, now: &str)
 
 /// Replaces supplier and lines of a `DRAFT` / `AUTO_DRAFT` PO (Owner review of Auto-PO quantities).
 pub fn update_draft(ctx: &CoreContext, u: &AuthUser, id: i64, input: &PoInput, now: &str) -> Result<Po> {
-    perms::write(ctx, u, perms::tp_create_po, "tp_create_po")?;
+    perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tp_create_po, "tp_create_po")?;
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
@@ -237,7 +237,7 @@ pub fn update_draft(ctx: &CoreContext, u: &AuthUser, id: i64, input: &PoInput, n
 /// The PIN is checked in its own step (failed attempts persist). A PDF failure does not undo the approval;
 /// the PDF can be regenerated from the share action.
 pub fn approve(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, id: i64, now: &str) -> Result<Po> {
-    perms::owner_write(ctx, u, "approving purchase orders")?;
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::Purchasing, "approving purchase orders")?;
     let conn = &ctx.conn;
     let po = get(conn, id)?;
     if !["DRAFT", "AUTO_DRAFT"].contains(&po.status.as_str()) {
@@ -280,7 +280,7 @@ pub fn approve(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, id: i64, now: &
 
 /// Cancels with a mandatory reason. Drafts: `tp_create_po`. Approved POs: Owner only, and only before any receipt.
 pub fn cancel(ctx: &CoreContext, u: &AuthUser, id: i64, reason: &str, now: &str) -> Result<Po> {
-    perms::write(ctx, u, perms::tp_create_po, "tp_create_po")?;
+    perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tp_create_po, "tp_create_po")?;
     let reason = reason.trim();
     if reason.is_empty() || reason.chars().count() > 300 {
         return Err(CoreError::Invalid("a cancel reason is required (up to 300 characters)".into()));
@@ -769,7 +769,7 @@ pub struct AutoPoJob {
 }
 
 pub fn prepare_auto_pos(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<AutoPoJob> {
-    perms::write(ctx, u, perms::tp_create_po, "tp_create_po")?;
+    perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tp_create_po, "tp_create_po")?;
     Ok(AutoPoJob {
         read: crate::db::ReadHandle::new(&ctx.paths.db_path(), &ctx.db_key),
         now: now.to_string(),
@@ -828,7 +828,7 @@ impl AutoPoJob {
 /// last cost), and the order quantity is recomputed from that. A line that no longer needs ordering is dropped, so a
 /// sale, GRN or another PO that landed while the read pass ran can never produce a stale or duplicate order.
 pub fn finish_auto_pos(ctx: &CoreContext, u: &AuthUser, plan: AutoPoPlan, now: &str) -> Result<AutoPoResult> {
-    perms::write(ctx, u, perms::tp_create_po, "tp_create_po")?;
+    perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tp_create_po, "tp_create_po")?;
     let conn = &ctx.conn;
     let today = local_today(conn, now)?;
     let live_sql = AUTO_PO_CANDIDATES_SQL.replace("ORDER BY m.id", "AND m.id = ?1");

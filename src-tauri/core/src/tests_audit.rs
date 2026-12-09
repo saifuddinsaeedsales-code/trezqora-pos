@@ -816,7 +816,7 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
     // Fresh install: every migration, no backup needed.
     let mut fresh = crate::db::open_in_memory(&mkey()).unwrap();
     let applied = crate::migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
-    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5"]);
+    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6"]);
     assert!(has_table(&fresh, "lan_sync_quarantine") && has_table(&fresh, "chain_heads"));
 
     // Upgrade: verified safety copy first, data kept, heads back-filled from the existing chains.
@@ -830,8 +830,8 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
     })
     .unwrap();
     assert!(called.get());
-    assert_eq!(applied, vec!["5.2.3", "5.2.4", "5.2.5"]);
-    assert_eq!(versions(&old), vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5"]);
+    assert_eq!(applied, vec!["5.2.3", "5.2.4", "5.2.5", "5.2.6"]);
+    assert_eq!(versions(&old), vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6"]);
     let head = |c: &rusqlite::Connection, counter: i64| -> (i64, String) {
         c.query_row(
             "SELECT chain_seq, row_hash FROM chain_heads WHERE counter_id = ?1 AND table_name = 'audit_log'",
@@ -972,6 +972,7 @@ fn m3b_effective_anchor_is_the_latest_of_file_and_registry_and_tamper_locks() {
         highest_tx_timestamp: t.into(),
         trial_started: None,
         counter: c,
+        highest_issued_at: None,
     };
     // Nothing yet: both missing.
     let c = anchor::read_all(&stores).unwrap();
@@ -1019,6 +1020,7 @@ fn m3b_windows_registry_round_trip() {
         highest_tx_timestamp: "2026-12-07 10:00:00".into(),
         trial_started: None,
         counter: 4,
+        highest_issued_at: None,
     };
     r.write(&d).unwrap();
     assert_eq!(r.read().unwrap(), Some(d));

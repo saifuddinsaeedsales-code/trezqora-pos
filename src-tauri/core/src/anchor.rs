@@ -20,6 +20,10 @@ pub struct AnchorData {
     pub highest_tx_timestamp: String,
     pub trial_started: Option<String>,
     pub counter: i64,
+    /// R2-A: highest licence `issued_at` ever applied on this PC. Absent (and not serialised) for older anchors, so
+    /// their integrity marker stays valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highest_issued_at: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -237,6 +241,7 @@ pub fn read_all(stores: &[Box<dyn AnchorStore>]) -> Result<Combined> {
                         highest_tx_timestamp: reconcile_highest(&cur.highest_tx_timestamp, Some(&d))?,
                         trial_started: cur.trial_started.or(d.trial_started),
                         counter: cur.counter.max(d.counter),
+                        highest_issued_at: crate::entitlement::later(cur.highest_issued_at.as_deref(), d.highest_issued_at.as_deref()),
                     },
                 });
             }

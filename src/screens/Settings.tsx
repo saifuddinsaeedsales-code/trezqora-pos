@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, message } from "../lib/api";
+import { useApp } from "../store/app";
 import {
   backupSummary, fbrPosIdProblem, folderProblem, hardwareProblem, settingsApi, timezoneChangeWarning,
   type BackupSettings, type BackupStatus, type HardwareSettings, type Probe, type SettingsView,
@@ -23,6 +24,7 @@ export default function SettingsTab({ onError, onOk }: P) {
   const [pin, setPin] = useState("");
   const [probes, setProbes] = useState<Probe[]>([]);
   const [busy, setBusy] = useState("");
+  const ent = useApp((x) => x.status?.entitlements ?? null);
 
   const load = useCallback(() => {
     settingsApi.get().then((v) => { setView(v); setHw(v.hardware); setBk(v.backup); setFbr(v.fbrPosId); setTzv(v.timezone); }).catch((e) => onError(message(e)));
@@ -47,6 +49,22 @@ export default function SettingsTab({ onError, onOk }: P) {
 
   return (
     <div className="space-y-4 text-sm">
+      {ent && (
+        <div className="tz-section" data-testid="licence-profile">
+          <h3 className="text-sm font-bold text-tz-navy">Licence profile (read-only)</h3>
+          <p className="mt-1 text-xs text-muted">Set by your TREZQORA vendor inside the signed licence; it cannot be edited here.
+            {ent.explicit ? "" : " This licence predates licence profiles, so the original defaults apply."}</p>
+          <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-3">
+            <div><dt className="text-muted">Mode</dt><dd className="font-semibold">{ent.mode}</dd></div>
+            <div><dt className="text-muted">Currency</dt><dd className="font-semibold">{ent.currency}</dd></div>
+            <div><dt className="text-muted">Tax mode</dt><dd className="font-semibold">{ent.taxMode}</dd></div>
+            <div><dt className="text-muted">Time zone</dt><dd className="font-semibold">{ent.timezone}</dd></div>
+            <div><dt className="text-muted">Branches</dt><dd className="font-semibold">{ent.maxBranches}</dd></div>
+            <div className="col-span-2 sm:col-span-3"><dt className="text-muted">Licensed modules</dt><dd className="font-semibold">{ent.modules.length ? ent.modules.join(", ") : "None"}</dd></div>
+          </dl>
+          <p className="mt-2 text-xs text-muted">A module that is not licensed hides its screens and refuses new entries; your data stays readable, exportable and backed up.</p>
+        </div>
+      )}
       <div className="tz-section">
         <AlertBar tone={summary.tone === "ok" ? "ok" : summary.tone === "warn" ? "notice" : "danger"} label="Backup">{summary.text}</AlertBar>
         <div className="mt-2 flex flex-wrap items-center gap-2">

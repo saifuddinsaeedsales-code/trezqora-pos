@@ -27,6 +27,7 @@ fn owner_only(u: &AuthUser, what: &str) -> Result<()> {
 
 fn owner_write(ctx: &CoreContext, u: &AuthUser, what: &str) -> Result<()> {
     owner_only(u, what)?;
+    ctx.ensure_module(crate::entitlement::Module::Inventory)?;
     ctx.ensure_posting_allowed()
 }
 

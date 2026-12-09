@@ -26,6 +26,26 @@ pub fn write(ctx: &CoreContext, u: &AuthUser, flag: fn(&Permissions) -> bool, na
     ctx.ensure_posting_allowed()
 }
 
+/// Permission check, then the licensed module (R2-A), then the posting lock. The module check comes before any
+/// input validation, so a missing module is always reported as such.
+pub fn write_in(
+    ctx: &CoreContext,
+    u: &AuthUser,
+    module: crate::entitlement::Module,
+    flag: fn(&Permissions) -> bool,
+    name: &str,
+) -> Result<()> {
+    has(u, flag, name)?;
+    ctx.ensure_module(module)?;
+    ctx.ensure_posting_allowed()
+}
+
+pub fn owner_write_in(ctx: &CoreContext, u: &AuthUser, module: crate::entitlement::Module, what: &str) -> Result<()> {
+    owner(u, what)?;
+    ctx.ensure_module(module)?;
+    ctx.ensure_posting_allowed()
+}
+
 pub fn owner_write(ctx: &CoreContext, u: &AuthUser, what: &str) -> Result<()> {
     owner(u, what)?;
     ctx.ensure_posting_allowed()

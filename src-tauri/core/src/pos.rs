@@ -620,6 +620,7 @@ pub fn check_payments(payments: &[PaymentInput], grand_total: i64) -> Result<(St
 /// `Ctrl+S`: validates everything, then posts the sale atomically. Any failure rolls back every row.
 pub fn post_sale(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> Result<SaleResult> {
     require_pos(u)?;
+    ctx.ensure_module(crate::entitlement::Module::Pos)?;
     ctx.ensure_posting_allowed()?;
     crate::db::posting(&ctx.conn, now, |_| false, || post_inner(ctx, u, input, now))
 }
