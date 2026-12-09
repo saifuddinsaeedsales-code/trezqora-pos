@@ -790,6 +790,7 @@ impl AutoPoJob {
                 rows.collect::<std::result::Result<Vec<_>, _>>()?
             };
             let velocity = velocity_map(&conn, &self.now)?;
+            crate::test_seams::auto_po_read_pause(); // empty in a normal build; lets a test freeze the read here
             let sellable = sellable_map(&conn, &self.today)?;
             let mut lines = Vec::new();
             let mut skipped = Vec::new();

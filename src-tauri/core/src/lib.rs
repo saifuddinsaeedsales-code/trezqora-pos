@@ -53,6 +53,7 @@ pub mod stock;
 pub mod suppliers;
 pub mod sync;
 pub mod td;
+pub(crate) mod test_seams;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
