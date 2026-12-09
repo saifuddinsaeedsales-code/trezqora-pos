@@ -226,6 +226,15 @@ pub struct DeadStockRow {
     pub cost_value_paisa: Option<i64>,
 }
 
+/// Dead-stock query. The "last sale" lookups are answered from `idx_movements_med_type_time` (migration 5.2.5, R0).
+pub(crate) const DEAD_STOCK_SQL: &str = "SELECT m.id, m.brand_name || CASE WHEN m.strength = '' THEN '' ELSE ' ' || m.strength END,
+                SUM(b.remaining_ea), SUM(b.remaining_ea * b.cost_per_ea_paisa),
+                (SELECT MAX(s.created_at) FROM stock_movements s WHERE s.medicine_id = m.id AND s.movement_type = 'SALE_OUT')
+         FROM medicines m JOIN stock_batches b ON b.medicine_id = m.id AND b.remaining_ea > 0
+         GROUP BY m.id
+         HAVING NOT EXISTS (SELECT 1 FROM stock_movements s WHERE s.medicine_id = m.id AND s.movement_type = 'SALE_OUT' AND s.created_at >= ?1)
+         ORDER BY SUM(b.remaining_ea * b.cost_per_ea_paisa) DESC, m.id LIMIT ?2";
+
 /// Dead stock: medicines holding stock with no sale in the last `days` days (30..=365).
 pub fn dead_stock(ctx: &CoreContext, u: &AuthUser, days: i64, now: &str) -> Result<Vec<DeadStockRow>> {
     view(u)?;
@@ -234,15 +243,7 @@ pub fn dead_stock(ctx: &CoreContext, u: &AuthUser, days: i64, now: &str) -> Resu
     }
     let since = add_secs(now, -days * 86_400)?;
     let owner = u.is_owner();
-    let mut st = ctx.conn.prepare(
-        "SELECT m.id, m.brand_name || CASE WHEN m.strength = '' THEN '' ELSE ' ' || m.strength END,
-                SUM(b.remaining_ea), SUM(b.remaining_ea * b.cost_per_ea_paisa),
-                (SELECT MAX(s.created_at) FROM stock_movements s WHERE s.medicine_id = m.id AND s.movement_type = 'SALE_OUT')
-         FROM medicines m JOIN stock_batches b ON b.medicine_id = m.id AND b.remaining_ea > 0
-         GROUP BY m.id
-         HAVING NOT EXISTS (SELECT 1 FROM stock_movements s WHERE s.medicine_id = m.id AND s.movement_type = 'SALE_OUT' AND s.created_at >= ?1)
-         ORDER BY SUM(b.remaining_ea * b.cost_per_ea_paisa) DESC, m.id LIMIT ?2",
-    )?;
+    let mut st = ctx.conn.prepare(DEAD_STOCK_SQL)?;
     let rows = st.query_map(params![since, MAX_ROWS], |r| {
         Ok(DeadStockRow {
             medicine_id: r.get(0)?,

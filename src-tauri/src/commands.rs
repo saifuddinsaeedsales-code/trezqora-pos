@@ -298,12 +298,27 @@ pub struct BackupOutcomeDto {
     error: String,
 }
 
+/// Manual backup (R0, F-05): the lock is held only to prepare and to record; the snapshot, the file writes and the
+/// read-back verification run on a worker thread, so the counter keeps selling while a backup is written.
 #[tauri::command]
 pub async fn run_backup_now(state: State<'_, AppState>) -> Cmd<Vec<BackupOutcomeDto>> {
-    let g = lock(&state)?;
-    g.session.require_owner().map_err(err)?;
-    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
-    let out = ctx.run_backup(&g.clock).map_err(err)?;
+    let job = {
+        let g = lock(&state)?;
+        g.session.require_owner().map_err(err)?;
+        let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+        ctx.prepare_backup("MANUAL", &g.clock).map_err(err)?
+    };
+    let (job, out) = tauri::async_runtime::spawn_blocking(move || {
+        let out = job.execute();
+        (job, out)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    {
+        let g = lock(&state)?;
+        let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+        ctx.finish_backup(&job, &out, &g.clock).map_err(err)?;
+    }
     Ok(out
         .into_iter()
         .map(|o| BackupOutcomeDto {
@@ -313,6 +328,15 @@ pub async fn run_backup_now(state: State<'_, AppState>) -> Cmd<Vec<BackupOutcome
             error: o.error,
         })
         .collect())
+}
+
+/// Backup health for the status strip and Settings: last good backup, last failure, single-disk warning.
+#[tauri::command]
+pub async fn backup_status(state: State<'_, AppState>) -> Cmd<trezqora_core::backup_sched::BackupStatus> {
+    let g = lock(&state)?;
+    g.session.require_owner().map_err(err)?;
+    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+    ctx.backup_status(&g.clock).map_err(err)
 }
 
 #[derive(Serialize)]
@@ -608,9 +632,23 @@ pub async fn po_cancel(state: State<'_, AppState>, id: i64, reason: String) -> C
 
 #[tauri::command]
 pub async fn po_auto_generate(state: State<'_, AppState>) -> Cmd<AutoPoResult> {
+    // R0 (F-05): the heavy reads run on a worker thread over a read-only snapshot; the lock is held only to check the
+    // role, then to re-validate and write the drafts, so billing is never queued behind the stock/velocity scan.
+    let (job, u) = {
+        let g = lock(&state)?;
+        let (ctx, u) = td_ctx(&g)?;
+        (po::prepare_auto_pos(ctx, &u, &now_of(&g)).map_err(err)?, u)
+    };
+    let plan = tauri::async_runtime::spawn_blocking(move || job.execute())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)?;
     let g = lock(&state)?;
-    let (ctx, u) = td_ctx(&g)?;
-    po::generate_auto_pos(ctx, &u, &now_of(&g)).map_err(err)
+    let (ctx, u2) = td_ctx(&g)?;
+    if u2.id != u.id {
+        return Err("the signed-in user changed while the order list was being prepared; please run it again".into());
+    }
+    po::finish_auto_pos(ctx, &u2, plan, &now_of(&g)).map_err(err)
 }
 
 /// Opens the pre-addressed WhatsApp chat and reveals the PDF for the Owner to attach. If the link cannot be
@@ -880,31 +918,49 @@ pub async fn cret_post(state: State<'_, AppState>, input: CustomerReturnInput) -
 /// backup. Neither the slip nor the backup can undo the close; their failures are reported as events.
 #[tauri::command]
 pub async fn shift_close(app: AppHandle, state: State<'_, AppState>, input: CloseInput) -> Cmd<CloseResult> {
-    let g = lock(&state)?;
-    let (ctx, u) = td_ctx(&g)?;
-    let r = shift::close(ctx, &u, &input, &now_of(&g)).map_err(err)?;
-    match shift::closing_slip(&ctx.conn, &r).and_then(|slip| Ok((slip, print::setup(&ctx.conn)?))) {
-        Ok((slip, setup)) => print_in_background(app.clone(), setup, slip.invoice_number.clone(), receipt::escpos(&slip)),
-        Err(e) => {
-            let _ = app.emit(
-                "print_failed",
-                serde_json::json!({ "invoiceNumber": format!("SHIFT-{}", r.shift_id), "error": e.to_string() }),
-            );
+    let (r, job) = {
+        let g = lock(&state)?;
+        let (ctx, u) = td_ctx(&g)?;
+        let r = shift::close(ctx, &u, &input, &now_of(&g)).map_err(err)?;
+        match shift::closing_slip(&ctx.conn, &r).and_then(|slip| Ok((slip, print::setup(&ctx.conn)?))) {
+            Ok((slip, setup)) => print_in_background(app.clone(), setup, slip.invoice_number.clone(), receipt::escpos(&slip)),
+            Err(e) => {
+                let _ = app.emit(
+                    "print_failed",
+                    serde_json::json!({ "invoiceNumber": format!("SHIFT-{}", r.shift_id), "error": e.to_string() }),
+                );
+            }
         }
-    }
-    match ctx.run_backup(&g.clock) {
-        Ok(out) if out.iter().all(|o| o.ok) => {}
-        Ok(out) => {
-            let errors: Vec<String> = out
-                .into_iter()
-                .filter(|o| !o.ok)
-                .map(|o| format!("{}: {}", o.layer, o.error))
-                .collect();
-            let _ = app.emit("backup_failed", serde_json::json!({ "error": errors.join("; ") }));
-        }
-        Err(e) => {
-            let _ = app.emit("backup_failed", serde_json::json!({ "error": e.to_string() }));
-        }
+        let job = ctx.prepare_backup("SHIFT_CLOSE", &g.clock);
+        (r, job)
+    };
+    // The shift is already closed and chained; the backup (off the lock, R0 F-05) can only report, never undo.
+    let failure: Option<String> = match job {
+        Err(e) => Some(e.to_string()),
+        Ok(job) => match tauri::async_runtime::spawn_blocking(move || {
+            let out = job.execute();
+            (job, out)
+        })
+        .await
+        {
+            Err(e) => Some(e.to_string()),
+            Ok((job, out)) => match lock(&state) {
+                Err(e) => Some(e),
+                Ok(g) => match g.ctx.as_ref() {
+                    None => Some("the system is not ready".to_string()),
+                    Some(ctx) => match ctx.finish_backup(&job, &out, &g.clock) {
+                        Err(e) => Some(e.to_string()),
+                        Ok(_) => {
+                            let errors: Vec<String> = out.iter().filter(|o| !o.ok).map(|o| format!("{}: {}", o.layer, o.error)).collect();
+                            (!errors.is_empty()).then(|| errors.join("; "))
+                        }
+                    },
+                },
+            },
+        },
+    };
+    if let Some(error) = failure {
+        let _ = app.emit("backup_failed", serde_json::json!({ "error": error }));
     }
     Ok(r)
 }

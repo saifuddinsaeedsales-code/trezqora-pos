@@ -15,6 +15,7 @@ const M0002: &str = include_str!("../migrations/0002_secrets.sql");
 const M0003: &str = include_str!("../migrations/0003_lan_sync.sql");
 const M0004: &str = include_str!("../migrations/0004_sync_quarantine.sql");
 const M0005: &str = include_str!("../migrations/0005_pos_drafts.sql");
+const M0006: &str = include_str!("../migrations/0006_perf_indexes.sql");
 
 pub fn all() -> Vec<Migration> {
     let baseline: String = BASELINE
@@ -47,6 +48,11 @@ pub fn all() -> Vec<Migration> {
             version: "5.2.4",
             description: "CP-30: crash-safe open bill drafts",
             sql: M0005.to_string(),
+        },
+        Migration {
+            version: "5.2.5",
+            description: "R0: additive performance indexes (dead stock, velocity Auto-PO)",
+            sql: M0006.to_string(),
         },
     ]
 }

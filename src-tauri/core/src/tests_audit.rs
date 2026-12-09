@@ -204,9 +204,36 @@ fn b1_no_posting_path_bypasses_the_guard() {
         ("sync.rs", "serve_authed"),
         ("sync.rs", "finish_pull"),
         ("tv.rs", "fbr_process_due"),
-        ("verifier.rs", "run"),
+        // R0: the write moved out of `run` (same audit-only row, not a posting) into `record`; backup `finish`
+        // writes only backup_logs + a chained audit row, never a posting, and must keep working under a clock rollback.
+        ("verifier.rs", "record"),
+        ("backup.rs", "finish"),
     ];
     const ALLOWED_TX: &[&str] = &["app.rs", "migrations.rs", "restore.rs"];
+    // R0 follow-up: financial posting and protected workflows may NEVER be on the allowlist, whatever a future change
+    // argues. Exact names, no wildcards. Adding any of these to ALLOWED_ATOMIC makes this test fail.
+    const NEVER_ALLOWLISTED: &[(&str, &str)] = &[
+        ("pos.rs", "post_sale"),
+        ("custret.rs", "post"),
+        ("grn.rs", "post"),
+        ("grn.rs", "post_urgent"),
+        ("returns.rs", "post_supplier_return"),
+        ("returns.rs", "write_off"),
+        ("returns.rs", "settle_claim"),
+        ("finance.rs", "post_voucher"),
+        ("shift.rs", "open"),
+        ("shift.rs", "close"),
+        ("po.rs", "approve"),
+        ("po.rs", "finish_auto_pos"),
+        ("inventory.rs", "approve_count"),
+        ("importer.rs", "commit"),
+    ];
+    for e in NEVER_ALLOWLISTED {
+        assert!(
+            !ALLOWED_ATOMIC.contains(e),
+            "{e:?} is a financial posting / protected workflow and must stay behind db::posting"
+        );
+    }
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut bad = Vec::new();
     for e in std::fs::read_dir(&dir).unwrap() {
@@ -789,7 +816,7 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
     // Fresh install: every migration, no backup needed.
     let mut fresh = crate::db::open_in_memory(&mkey()).unwrap();
     let applied = crate::migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
-    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4"]);
+    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5"]);
     assert!(has_table(&fresh, "lan_sync_quarantine") && has_table(&fresh, "chain_heads"));
 
     // Upgrade: verified safety copy first, data kept, heads back-filled from the existing chains.
@@ -803,8 +830,8 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
     })
     .unwrap();
     assert!(called.get());
-    assert_eq!(applied, vec!["5.2.3", "5.2.4"]);
-    assert_eq!(versions(&old), vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4"]);
+    assert_eq!(applied, vec!["5.2.3", "5.2.4", "5.2.5"]);
+    assert_eq!(versions(&old), vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5"]);
     let head = |c: &rusqlite::Connection, counter: i64| -> (i64, String) {
         c.query_row(
             "SELECT chain_seq, row_hash FROM chain_heads WHERE counter_id = ?1 AND table_name = 'audit_log'",

@@ -48,8 +48,8 @@ export function ErrorBar({ text }: { text: string }) {
   return <p role="alert" className="tz-error mb-2">{text}</p>;
 }
 
-export type Tone = "danger" | "cold" | "warn" | "info" | "ok";
-/** Full-width capsule alert. The label word comes first (COLD CHAIN, CONTROLLED, Warning). */
+export type Tone = "danger" | "cold" | "warn" | "info" | "ok" | "notice";
+/** Full-width capsule alert. The label word comes first (COLD CHAIN, CONTROLLED, Warning). "notice" = Deep Navy + Mint outline (Capsule palette, no amber). */
 export function AlertBar({ tone, label, children, role }: { tone: Tone; label?: string; children: ReactNode; role?: "alert" | "status" }) {
   return (
     <div role={role ?? (tone === "danger" ? "alert" : "status")} className={`tz-alert tz-alert-${tone}`}>

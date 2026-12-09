@@ -425,6 +425,18 @@ const compliance = { drap2dEnabled: false, fbrPosEnabled: false, srbTaxEnabled: 
 
 const shopProfile = { name: "DEMO PHARMACY", tagline: "DEMO branch", address: "DEMO address line", phone: "00000000000", drugLicenseNo: "DEMO-LIC-0000", ntnStrn: "DEMO-NTN-0000", footer: "DEMO footer" };
 
+const demoSettings = {
+  hardware: { printerName: "", printerConnection: "USB", printerAddress: "", paperWidthMm: 80 },
+  backup: { localDir: "", usbDrive: "", syncFolder: "" },
+  fbrPosId: "",
+  timezone: "Asia/Karachi",
+};
+const demoZones = ["Asia/Karachi", "UTC", "Etc/UTC", "Asia/Dubai", "Asia/Riyadh", "Asia/Kolkata", "Asia/Dhaka"];
+const settingsView = () => ({
+  hardware: { ...demoSettings.hardware }, backup: { ...demoSettings.backup }, fbrPosId: demoSettings.fbrPosId, fbrPosEnabled: false, fbrConnected: false,
+  counterCode: "C1", timezone: demoSettings.timezone, supportedTimezones: demoZones, defaultBackupDir: "C:\\DEMO\\Backups", dataDir: "C:\\DEMO\\Data",
+});
+
 const handlers: Record<string, (a: Args) => unknown> = {
   app_status: () => ({
     boot: "READY", error: null, machineId: "DEMO-MACHINE-0000", vendorKeyConfigured: false, plan: "DEMO", licenseState: "DEMO",
@@ -691,6 +703,17 @@ const handlers: Record<string, (a: Args) => unknown> = {
   }),
   lan_discover: () => [],
   lan_quarantine: () => [],
+
+  // R0/R1 (DEMO DATA only): Settings, backup status, test print / test backup
+  run_backup_now: () => [{ layer: "L2_LOCAL", ok: true, path: "C:\\DEMO\\trezqora_20990101_000000_demo.trezbackup", error: "" }],
+  backup_status: () => ({ lastSuccessAt: nowText(), ageMinutes: 5, lastFailureAt: null, lastFailureError: "", failing: false, onlyOnDataDisk: true, nextSlotAt: null }),
+  settings_get: () => { ownerOnly(); return settingsView(); },
+  settings_set_hardware: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.hardware = { ...(a.input as typeof demoSettings.hardware) }; return settingsView(); },
+  settings_set_backup: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.backup = { ...(a.input as typeof demoSettings.backup) }; return settingsView(); },
+  settings_set_timezone: (a) => { ownerOnly(); checkPin(a.ownerPin); if (!demoZones.includes(String(a.timezone))) throw new Error("timezone must be one of the supported IANA names"); demoSettings.timezone = String(a.timezone); return settingsView(); },
+  settings_set_fbr_pos_id: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.fbrPosId = String(a.id ?? ""); return settingsView(); },
+  settings_test_backup: () => { ownerOnly(); return [{ layer: "L2_LOCAL", dir: "C:\\DEMO\\Backups", ok: true, error: "" }]; },
+  settings_test_print: () => { ownerOnly(); return "DEMO DATA preview: no printer is contacted"; },
 };
 
 

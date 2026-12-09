@@ -965,7 +965,7 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
     // Fresh.
     let mut fresh = db::open_in_memory(&key()).unwrap();
     let applied = migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
-    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4"]);
+    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5"]);
     assert_eq!(
         fresh
             .query_row("SELECT lan_enabled + applying + listen_lan FROM lan_local", [], |r| r
@@ -985,8 +985,8 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
     })
     .unwrap();
     assert!(called.get());
-    assert_eq!(applied, vec!["5.2.2", "5.2.3", "5.2.4"]);
-    assert_eq!(versions(&old), vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4"]);
+    assert_eq!(applied, vec!["5.2.2", "5.2.3", "5.2.4", "5.2.5"]);
+    assert_eq!(versions(&old), vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5"]);
     assert_eq!(
         old.query_row("SELECT username FROM users WHERE id = 1", [], |r| r.get::<_, String>(0))
             .unwrap(),

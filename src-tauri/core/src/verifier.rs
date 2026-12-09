@@ -142,10 +142,31 @@ pub fn verify(conn: &Connection, key: &ChainKey) -> Result<VerifierReport> {
     })
 }
 
-/// TV01 "Verify now" (Owner). A failure writes a `TAMPER_ALERT` audit row (the Red Tamper Alert).
-pub fn run(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<VerifierReport> {
+/// Everything the verifier needs to run without the application lock (R0, F-05): a read-only database handle and the
+/// chain key. Built under the lock after the Owner check; `execute` runs off the lock; `record` writes the audit row.
+pub struct VerifyJob {
+    read: crate::db::ReadHandle,
+    chain_secret: zeroize::Zeroizing<[u8; 32]>,
+}
+
+pub fn prepare(ctx: &CoreContext, u: &AuthUser) -> Result<VerifyJob> {
     perms::owner(u, "the verifier")?;
-    let report = verify(&ctx.conn, &ctx.env.chain_key)?;
+    Ok(VerifyJob {
+        read: crate::db::ReadHandle::new(&ctx.paths.db_path(), &ctx.db_key),
+        chain_secret: ctx.chain_master_secret()?,
+    })
+}
+
+impl VerifyJob {
+    /// Pure read on its own connection: the POS keeps posting while this scans the chains.
+    pub fn execute(&self) -> Result<VerifierReport> {
+        let conn = self.read.open()?;
+        verify(&conn, &crate::chain::ChainKey::derive(&self.chain_secret))
+    }
+}
+
+/// Writes the VERIFIER_OK / TAMPER_ALERT audit row (the Red Tamper Alert), under the application lock.
+pub fn record(ctx: &CoreContext, u: &AuthUser, report: &VerifierReport, now: &str) -> Result<()> {
     let summary = if report.ok {
         format!("ok: {} chains, {} rows", report.chains_checked, report.rows_checked)
     } else {
@@ -159,5 +180,14 @@ pub fn run(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<VerifierReport>
         |_| false,
         || audit::log(&ctx.conn, &ctx.env, event, Some(u.id), "", &detail, now),
     )?;
+    Ok(())
+}
+
+/// TV01 "Verify now" (Owner). A failure writes a `TAMPER_ALERT` audit row (the Red Tamper Alert).
+/// One-call form for callers that already hold the lock (tests); the app shell uses prepare / execute / record.
+pub fn run(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<VerifierReport> {
+    perms::owner(u, "the verifier")?;
+    let report = verify(&ctx.conn, &ctx.env.chain_key)?;
+    record(ctx, u, &report, now)?;
     Ok(report)
 }

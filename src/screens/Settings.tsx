@@ -1,0 +1,150 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, message } from "../lib/api";
+import {
+  backupSummary, fbrPosIdProblem, folderProblem, hardwareProblem, settingsApi, timezoneChangeWarning,
+  type BackupSettings, type BackupStatus, type HardwareSettings, type Probe, type SettingsView,
+} from "../lib/settings";
+import { useUnsaved } from "../lib/guard";
+import { AlertBar, PinBox, btn, btnLight, input } from "./ui";
+
+type P = { onError: (m: string) => void; onOk: (m: string) => void };
+
+const lbl = "block text-xs font-semibold text-muted";
+
+/** TV09 — Printer, paper, backup folders, FBR POS ID, test print and test backup (Owner + Owner PIN, audit-logged). */
+export default function SettingsTab({ onError, onOk }: P) {
+  const [view, setView] = useState<SettingsView | null>(null);
+  const [status, setStatus] = useState<BackupStatus | null>(null);
+  const [hw, setHw] = useState<HardwareSettings | null>(null);
+  const [bk, setBk] = useState<BackupSettings | null>(null);
+  const [fbr, setFbr] = useState("");
+  const [tzv, setTzv] = useState("");
+  const [tzAck, setTzAck] = useState(false);
+  const [pin, setPin] = useState("");
+  const [probes, setProbes] = useState<Probe[]>([]);
+  const [busy, setBusy] = useState("");
+
+  const load = useCallback(() => {
+    settingsApi.get().then((v) => { setView(v); setHw(v.hardware); setBk(v.backup); setFbr(v.fbrPosId); setTzv(v.timezone); }).catch((e) => onError(message(e)));
+    settingsApi.backupStatus().then(setStatus).catch(() => setStatus(null));
+  }, [onError]);
+  useEffect(load, [load]);
+
+  const dirty = !!view && !!hw && !!bk && (JSON.stringify(hw) !== JSON.stringify(view.hardware) || JSON.stringify(bk) !== JSON.stringify(view.backup) || fbr !== view.fbrPosId || tzv !== view.timezone);
+  useUnsaved("settings", dirty);
+  if (!view || !hw || !bk) return null;
+
+  const saved = (v: SettingsView, what: string) => { setView(v); setHw(v.hardware); setBk(v.backup); setFbr(v.fbrPosId); setTzv(v.timezone); setTzAck(false); setPin(""); onOk(`${what} saved and audit-logged`); };
+  const act = async (name: string, f: () => Promise<void>) => {
+    setBusy(name);
+    try { await f(); } catch (e) { onError(message(e)); } finally { setBusy(""); }
+  };
+  const summary = backupSummary(status);
+  const hwProblem = hardwareProblem(hw);
+  const bkProblem = folderProblem("Local folder", bk.localDir) || folderProblem("USB folder", bk.usbDrive) || folderProblem("Synced folder", bk.syncFolder);
+  const fbrProblem = fbrPosIdProblem(fbr);
+  const needPin = pin.trim() === "";
+
+  return (
+    <div className="space-y-4 text-sm">
+      <div className="tz-section">
+        <AlertBar tone={summary.tone === "ok" ? "ok" : summary.tone === "warn" ? "notice" : "danger"} label="Backup">{summary.text}</AlertBar>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button className={btn} disabled={busy !== ""} onClick={() => void act("backup", async () => {
+            const r = await api.backupNow();
+            const bad = r.filter((o) => !o.ok);
+            if (bad.length) onError(bad.map((o) => `${o.layer}: ${o.error}`).join("; ")); else onOk(`Backup saved to ${r.length} place(s)`);
+            load();
+          })}>{busy === "backup" ? "Backing up…" : "Back up now"}</button>
+          <button className={btnLight} disabled={busy !== ""} onClick={() => void act("probe", async () => { setProbes(await settingsApi.testBackup()); })}>Test backup folders</button>
+          <span className="text-xs text-muted">The counter keeps working while a backup is written. Automatic backups run about every 2 hours when something was posted, and at each shift close.</span>
+        </div>
+        {probes.length > 0 && (
+          <ul className="mt-2 text-xs">
+            {probes.map((p) => <li key={p.layer} className="border-t p-1"><b>{p.layer}</b> · {p.dir} · {p.ok ? "writable" : `NOT writable: ${p.error}`}</li>)}
+          </ul>
+        )}
+      </div>
+
+      <div className="tz-section">
+        <div className="flex items-center gap-2"><span>Owner PIN for every change on this page:</span><PinBox pin={pin} setPin={setPin} /></div>
+        <p className="mt-1 text-xs text-muted">These settings belong to this counter ({view.counterCode}); they are not copied to other counters.</p>
+      </div>
+
+      <div className="space-y-2 tz-section">
+        <b>Receipt printer</b>
+        <div className="grid max-w-2xl grid-cols-2 gap-2">
+          <label className="col-span-2"><span className={lbl}>Printer name (empty = the Windows default printer)</span>
+            <input className={`${input} w-full`} value={hw.printerName} onChange={(e) => setHw({ ...hw, printerName: e.target.value })} /></label>
+          <label><span className={lbl}>Connection</span>
+            <select className={`${input} w-full`} value={hw.printerConnection} onChange={(e) => setHw({ ...hw, printerConnection: e.target.value as HardwareSettings["printerConnection"] })}>
+              <option value="USB">USB (Windows printer)</option><option value="COM">COM / serial port</option><option value="NETWORK">Network (IP address)</option>
+            </select></label>
+          <label><span className={lbl}>Paper width</span>
+            <select className={`${input} w-full`} value={hw.paperWidthMm} onChange={(e) => setHw({ ...hw, paperWidthMm: Number(e.target.value) as 58 | 80 })}>
+              <option value={80}>80 mm</option><option value={58}>58 mm</option>
+            </select></label>
+          {hw.printerConnection !== "USB" && (
+            <label className="col-span-2"><span className={lbl}>{hw.printerConnection === "NETWORK" ? "Printer address, e.g. 192.168.1.50 or 192.168.1.50:9100" : "Port, e.g. COM3"}</span>
+              <input className={`${input} w-full`} value={hw.printerAddress} onChange={(e) => setHw({ ...hw, printerAddress: e.target.value })} /></label>
+          )}
+        </div>
+        {hwProblem && <p role="alert" className="text-xs text-danger">{hwProblem}</p>}
+        <div className="flex gap-2">
+          <button className={btn} disabled={busy !== "" || !!hwProblem || needPin} onClick={() => void act("hw", async () => saved(await settingsApi.setHardware(pin, hw), "Printer settings"))}>Save printer</button>
+          <button className={btnLight} disabled={busy !== ""} title="Sends a short test page to the SAVED printer" onClick={() => void act("print", async () => onOk(await settingsApi.testPrint()))}>Test print</button>
+        </div>
+        <p className="text-xs text-muted">Test print uses the saved settings: save first, then test.</p>
+      </div>
+
+      <div className="space-y-2 tz-section">
+        <b>Backup folders</b>
+        <div className="grid max-w-2xl gap-2">
+          <label><span className={lbl}>Local folder (empty = {view.defaultBackupDir}, on this PC's data drive)</span>
+            <input className={`${input} w-full`} value={bk.localDir} onChange={(e) => setBk({ ...bk, localDir: e.target.value })} /></label>
+          <label><span className={lbl}>USB drive folder (used when the drive is plugged in), e.g. E:\TrezqoraBackups</span>
+            <input className={`${input} w-full`} value={bk.usbDrive} onChange={(e) => setBk({ ...bk, usbDrive: e.target.value })} /></label>
+          <label><span className={lbl}>Synced folder (OneDrive, Google Drive or a network share)</span>
+            <input className={`${input} w-full`} value={bk.syncFolder} onChange={(e) => setBk({ ...bk, syncFolder: e.target.value })} /></label>
+        </div>
+        {bkProblem && <p role="alert" className="text-xs text-danger">{bkProblem}</p>}
+        <div className="flex gap-2">
+          <button className={btn} disabled={busy !== "" || !!bkProblem || needPin} onClick={() => void act("bk", async () => saved(await settingsApi.setBackup(pin, bk), "Backup folders"))}>Save backup folders</button>
+        </div>
+        <p className="text-xs text-muted">A copy on the same drive as the data does not survive a failed drive. Keep at least one copy on a USB drive or a synced folder.</p>
+      </div>
+
+      <div className="space-y-2 tz-section">
+        <b>Shop timezone</b>
+        <label className="block max-w-xs"><span className={lbl}>Timezone (applies to every counter; Owner PIN required)</span>
+          <select className={`${input} w-full`} value={tzv} onChange={(e) => { setTzv(e.target.value); setTzAck(false); }}>
+            {(view?.supportedTimezones ?? []).map((z) => <option key={z} value={z}>{z}</option>)}
+          </select></label>
+        {view && tzv !== view.timezone ? (
+          <div className="space-y-2">
+            <AlertBar tone="notice" label="Before you change the timezone" role="alert">{timezoneChangeWarning(view.timezone, tzv)}</AlertBar>
+            <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={tzAck} onChange={(e) => setTzAck(e.target.checked)} /> I understand and want to change the timezone to {tzv}</label>
+          </div>
+        ) : <p className="text-xs text-muted">Saved invoices and records keep their original times. Only the way days are cut changes. Close every open shift before changing it.</p>}
+        <button className={btn} disabled={busy !== "" || needPin || !view || tzv === view.timezone || !tzAck} onClick={() => void act("tz", async () => saved(await settingsApi.setTimezone(pin, tzv), "Timezone"))}>Save timezone</button>
+      </div>
+
+      <div className="space-y-2 tz-section">
+        <b>FBR</b>
+        <AlertBar tone="notice" label="FBR not connected">
+          This version stores the invoices FBR needs but does not send them. Receipts for a shop with FBR switched on say "FBR PENDING" until a connection is built.
+        </AlertBar>
+        <label className="block max-w-xs"><span className={lbl}>FBR POS ID (stored for later; nothing is sent)</span>
+          <input className={`${input} w-full`} value={fbr} onChange={(e) => setFbr(e.target.value)} /></label>
+        {fbrProblem && <p role="alert" className="text-xs text-danger">{fbrProblem}</p>}
+        <button className={btn} disabled={busy !== "" || !!fbrProblem || needPin} onClick={() => void act("fbr", async () => saved(await settingsApi.setFbrPosId(pin, fbr), "FBR POS ID"))}>Save FBR POS ID</button>
+      </div>
+
+      <div className="tz-section text-xs">
+        <b className="text-sm">How your data is protected</b>
+        <p className="mt-1">The database is encrypted (AES-256). Its key is kept on this PC, locked to this PC's hardware identity, so the files do not open on another computer and a copied backup is useless without your recovery code.</p>
+        <p className="mt-1">This protects against theft of files and backups, not against someone who can use this PC while you are signed in or who has administrator access to it. The hardware identity is an identifier, not a secret password. Keep the recovery code in a safe place, lock the counter (Ctrl+L) when you step away, and keep an off-site backup.</p>
+      </div>
+    </div>
+  );
+}

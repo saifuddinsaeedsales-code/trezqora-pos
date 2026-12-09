@@ -7,6 +7,7 @@ pub mod app;
 pub mod audit;
 pub mod auth;
 pub mod backup;
+pub mod backup_sched;
 pub mod chain;
 pub mod clock;
 pub mod crypto;
@@ -45,6 +46,7 @@ pub mod reports;
 pub mod restore;
 pub mod returns;
 pub mod session;
+pub mod settings;
 pub mod shift;
 pub mod signed;
 pub mod stock;
@@ -63,6 +65,8 @@ mod tests_dbverify;
 mod tests_drafts;
 #[cfg(test)]
 mod tests_e2e;
+#[cfg(test)]
+mod tests_r0;
 #[cfg(test)]
 mod tests_seed;
 #[cfg(test)]

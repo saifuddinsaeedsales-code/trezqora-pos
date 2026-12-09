@@ -67,6 +67,7 @@ export const BRANCHES: Branch[] = [
     { code: "TV06", label: "Narcotics & Recall Reports", screen: "TV01", tab: "Reports", need: [] },
     { code: "TV07", label: "Pharmacy Profile", screen: "TV01", tab: "Pharmacy profile", need: [] },
     { code: "TV08", label: "Front & Dashboard Text", screen: "TV01", tab: "Screen text", need: [] },
+    { code: "TV09", label: "Printer, Backup & Settings", screen: "TV01", tab: "Settings", need: [] },
   ] },
 ];
 

@@ -21,7 +21,7 @@ describe("T-Code directory", () => {
     expect(BRANCHES.map((b) => b.no)).toEqual(["01", "02", "03", "04", "05", "06"]);
     const all = ALL_TCODES.map((t) => t.code);
     expect(new Set(all).size).toBe(all.length);
-    expect(all).toHaveLength(42);
+    expect(all).toHaveLength(43);
     expect(all).not.toContain("TX01");
     for (const c of ["TS04", "TF04"]) expect(all).toContain(c);
   });
@@ -45,7 +45,7 @@ describe("T-Code directory", () => {
       TM01: ["Receive (GRN)", "Urgent receive", "Return to supplier", "Claims", "Write-off", "Recall"],
       TI01: ["Stock", "Expiry radar", "Blocked / recalled", "Dead stock", "Discrepancies", "Cycle count"],
       TF01: ["Blind closing", "Customer Credit recovery", "Expense", "Supplier payment", "Statements", "Shift reports"],
-      TV01: ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile", "Screen text"],
+      TV01: ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile", "Screen text", "Settings"],
       RPT: ["Invoices", "Sales report"],
     };
     for (const [screen, list] of Object.entries(tabs)) for (const tab of list) expect(views).toContain(`${screen}:${tab}`);
