@@ -729,7 +729,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   tv_recall_report: () => ({ pdfPath: "", rows: [{ recallRef: "RCL-DEMO-1", localDate: "2099-01-03", medicine: "DEMO Fakeamol 500mg", batchNumber: "DEMO-B1", reason: "DEMO recall", stockLeftEa: 30, soldEa: 20, invoices: 2 }] }),
   tv_verify: () => ({ ok: true, chainsChecked: 0, rowsChecked: 0, issues: [] }),
   tv_backups: () => [{ path: "C:\\DEMO\\trezqora_20990101_000000_demo.trezbackup", name: "trezqora_20990101_000000_demo.trezbackup", sizeBytes: 1024, recordedSha: null }],
-  tv_restore_check: () => ({ ok: false, restored: false, previousDb: "", checks: [{ name: "read", ok: false, detail: "DEMO DATA preview: no files are read" }] }),
+  tv_restore_check: () => ({ ok: false, restored: false, previousDb: "", rollbackNeeded: false, dropped: [], checks: [{ name: "read", ok: false, detail: "DEMO DATA preview: no files are read" }] }),
   lan_status: () => ({
     local: { selfCounterId: 1, lanEnabled: false, listenLan: false, lanPort: 47815, isPrimary: true },
     counters: [{ id: 1, counterCode: "C1", counterName: "DEMO Main Counter", isPrimary: true, isActive: true, pairedAt: null, lastSeenAt: nowText() }],
