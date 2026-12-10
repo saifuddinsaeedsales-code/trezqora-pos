@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { message, type Permissions } from "../lib/api";
 import {
-  PERMISSION_KEYS, issueSummary, secondsLeft, tv, validAddress,
+  PERMISSION_KEYS, issueSummary, pdfNote, secondsLeft, tv, validAddress,
   type BackupFile, type ComplianceView, type FbrJob, type LanStatus, type CounterRow, type NarcoticsRow, type QuarantineRow, type RecallRow, type Report,
   type RestoreReport, type UserRow, type VerifierReport,
 } from "../lib/tv";
@@ -11,7 +11,7 @@ import { clockText } from "../lib/deck";
 import { Confirm, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 import { COPY_MAX, loadCopy, resetCopy, saveCopy, type HomeCopy } from "../lib/copy";
 import SettingsTab from "./Settings";
-import { MONTH_HINT } from "../lib/shopday";
+import { MONTH_HINT, fmtShop } from "../lib/shopday";
 import { profileApi, PROFILE_FIELDS, profileProblems, type PharmacyProfile } from "../lib/profile";
 
 const TABS = ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile", "Screen text", "Settings"] as const;
@@ -129,8 +129,8 @@ function ComplianceTab({ onError, onOk }: P) {
           <button className={btnLight} onClick={() => void tv.fbrRetry().then((r) => { onOk(`Tried ${r.attempted}; still pending ${r.stillPending}`); load(); }).catch((e) => onError(message(e)))}>Retry now</button>
         </div>
         <table className="tz-table text-xs">
-          <thead><tr className="text-left"><th>Invoice</th><th>Status</th><th>Attempts</th><th>Next try (UTC)</th><th>Last error</th></tr></thead>
-          <tbody>{jobs.map((j) => <tr key={j.id} className="border-t"><td className={mono}>{j.invoiceNumber}</td><td>{j.status}</td><td>{j.attempts}</td><td>{j.nextAttemptAt}</td><td>{j.lastError}</td></tr>)}</tbody>
+          <thead><tr className="text-left"><th>Invoice</th><th>Status</th><th>Attempts</th><th>Next try</th><th>Last error</th></tr></thead>
+          <tbody>{jobs.map((j) => <tr key={j.id} className="border-t"><td className={mono}>{j.invoiceNumber}</td><td>{j.status}</td><td>{j.attempts}</td><td>{fmtShop(j.nextAttemptAt)}</td><td>{j.lastError}</td></tr>)}</tbody>
         </table>
       </div>
     </div>
@@ -155,7 +155,7 @@ function Reports({ onError }: P) {
           <button className={btn} onClick={() => void tv.narcotics(from, to).then(setNarc).catch((e) => onError(message(e)))}>Build PDF</button>
           {narc?.pdfPath && <button className={btnLight} onClick={() => void reveal(narc.pdfPath)}>Show PDF</button>}
         </div>
-        <p className="mb-2 text-xs text-muted">{MONTH_HINT}</p>
+        <p className="mb-2 text-xs text-muted">{MONTH_HINT}{pdfNote(narc) && ` ${pdfNote(narc)}`}</p>
         {narc && (
           <table className="tz-table text-xs">
             <thead><tr className="text-left"><th>Date</th><th>Medicine</th><th>Batch</th><th>Type</th><th>Ref</th><th className="text-right">In</th><th className="text-right">Out</th><th className="text-right">Balance</th><th>Patient / Doctor / Rx</th></tr></thead>
@@ -173,6 +173,7 @@ function Reports({ onError }: P) {
           <button className={btn} onClick={() => void tv.recalls().then(setRec).catch((e) => onError(message(e)))}>Build PDF</button>
           {rec?.pdfPath && <button className={btnLight} onClick={() => void reveal(rec.pdfPath)}>Show PDF</button>}
         </div>
+        {pdfNote(rec) && <p className="mb-2 text-xs text-muted">{pdfNote(rec)}</p>}
         {rec && (
           <table className="tz-table text-xs">
             <thead><tr className="text-left"><th>Date</th><th>Recall</th><th>Medicine</th><th>Batch</th><th>Reason</th><th className="text-right">Stock left</th><th className="text-right">Sold</th><th className="text-right">Invoices</th></tr></thead>
@@ -293,7 +294,7 @@ function Lan({ onError, onOk }: P) {
         <p>This counter: <b>C{st.local.selfCounterId}</b> ({primary ? "main counter" : "secondary"}) · Sync {st.local.lanEnabled ? "on" : "off"}
           {primary && <> · Server {st.serverAddress ?? "starting…"}</>}
           {!primary && <> · Waiting to send: {st.pendingPush}</>}</p>
-        {st.lastSync && <p className={st.lastSync.ok ? "text-accent-text" : "text-danger"}>Last sync {st.lastSync.at} UTC: {st.lastSync.ok ? `sent ${st.lastSync.pushed}, received ${st.lastSync.pulled}` : st.lastSync.error}</p>}
+        {st.lastSync && <p className={st.lastSync.ok ? "text-accent-text" : "text-danger"}>Last sync {fmtShop(st.lastSync.at)}: {st.lastSync.ok ? `sent ${st.lastSync.pushed}, received ${st.lastSync.pulled}` : st.lastSync.error}</p>}
         <div className="mt-2 flex items-center gap-2"><span>Owner PIN:</span><PinBox pin={pin} setPin={setPin} /></div>
       </div>
       {primary ? (
@@ -330,9 +331,9 @@ function Lan({ onError, onOk }: P) {
         </div>
       )}
       <table className="tz-table tz-card overflow-hidden">
-        <thead><tr className="text-left"><th>Counter</th><th>Name</th><th>Role</th><th>Paired</th><th>Last seen (UTC)</th><th>Active</th><th /></tr></thead>
+        <thead><tr className="text-left"><th>Counter</th><th>Name</th><th>Role</th><th>Paired</th><th>Last seen</th><th>Active</th><th /></tr></thead>
         <tbody>{st.counters.map((c) => (
-          <tr key={c.id} className="border-t"><td className={mono}>{c.counterCode}</td><td>{c.counterName}</td><td>{c.isPrimary ? "Main" : "Secondary"}</td><td>{c.pairedAt ?? ""}</td><td>{c.lastSeenAt}</td><td>{c.isActive ? "Yes" : "No"}</td>
+          <tr key={c.id} className="border-t"><td className={mono}>{c.counterCode}</td><td>{c.counterName}</td><td>{c.isPrimary ? "Main" : "Secondary"}</td><td>{fmtShop(c.pairedAt)}</td><td>{fmtShop(c.lastSeenAt)}</td><td>{c.isActive ? "Yes" : "No"}</td>
             <td>{primary && !c.isPrimary && c.isActive && <button className={btnLight} onClick={() => setRetire(c)}>Retire</button>}</td></tr>
         ))}</tbody>
       </table>
@@ -355,9 +356,9 @@ function Quarantine({ onError }: { onError: (m: string) => void }) {
         <>
           <p className="text-xs text-muted">{rows.length} row(s) from other counters are held because they conflict with data here. They are kept exactly as received; nothing was discarded or merged.</p>
           <table className="tz-table text-xs">
-            <thead><tr className="text-left"><th>From</th><th>Record</th><th>Change</th><th>Reason</th><th>Waits on</th><th>Held at (UTC)</th></tr></thead>
+            <thead><tr className="text-left"><th>From</th><th>Record</th><th>Change</th><th>Reason</th><th>Waits on</th><th>Held at</th></tr></thead>
             <tbody>{rows.map((r) => (
-              <tr key={r.id} className="border-t"><td className={mono}>{r.originCounter}</td><td className={mono}>{r.entityTable} {r.entityId}</td><td>{r.operation}</td><td>{r.reason}</td><td className={mono}>{r.dependsOn}</td><td>{r.heldAt}</td></tr>
+              <tr key={r.id} className="border-t"><td className={mono}>{r.originCounter}</td><td className={mono}>{r.entityTable} {r.entityId}</td><td>{r.operation}</td><td>{r.reason}</td><td className={mono}>{r.dependsOn}</td><td>{fmtShop(r.heldAt)}</td></tr>
             ))}</tbody>
           </table>
         </>

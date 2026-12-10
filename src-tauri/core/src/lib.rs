@@ -70,6 +70,8 @@ mod tests_drafts;
 #[cfg(test)]
 mod tests_e2e;
 #[cfg(test)]
+mod tests_localtime;
+#[cfg(test)]
 mod tests_r0;
 #[cfg(test)]
 mod tests_r2a;

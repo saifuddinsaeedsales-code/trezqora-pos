@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { message } from "../lib/api";
 import { reportCsv, reports, type InvoiceRow, type SalesReport } from "../lib/reports";
-import { BLANK_DAYS_HINT } from "../lib/shopday";
+import { BLANK_DAYS_HINT, fmtShopTime } from "../lib/shopday";
 import { formatPaisa, saveTextFile } from "../lib/td";
 import { ts, type Receipt } from "../lib/ts";
 import { hasRight } from "../lib/tcodes";
@@ -60,11 +60,11 @@ function Invoices({ onError }: { onError: (m: string) => void }) {
         <ListState rows={rows} empty="No bills match.">
           {(list) => (
             <table className="tz-table">
-              <thead><tr><th>Invoice</th><th>Date</th><th>Time (UTC)</th><th>Cashier</th><th>Customer</th><th>Paid by</th><th className="text-right">EA</th><th className="text-right">Total PKR</th><th>Status</th><th /></tr></thead>
+              <thead><tr><th>Invoice</th><th>Date</th><th>Time</th><th>Cashier</th><th>Customer</th><th>Paid by</th><th className="text-right">EA</th><th className="text-right">Total PKR</th><th>Status</th><th /></tr></thead>
               <tbody>
                 {list.map((r) => (
                   <tr key={r.invoiceNumber}>
-                    <td className={mono}>{r.invoiceNumber}</td><td className={mono}>{r.localDate}</td><td className={mono}>{r.createdAt.slice(11, 16)}</td>
+                    <td className={mono}>{r.invoiceNumber}</td><td className={mono}>{r.localDate}</td><td className={mono}>{fmtShopTime(r.createdAt)}</td>
                     <td>{r.cashierName}</td><td>{r.customerName || "Walk-in"}</td><td>{r.paymentMode}</td>
                     <td className="num">{r.itemsEa}</td><td className="num font-bold">{formatPaisa(r.grandTotalPaisa)}</td>
                     <td className="text-xs">{r.returnedEa > 0 ? (r.returnedEa >= r.itemsEa ? "Fully returned" : `Returned ${r.returnedEa} EA`) : "Sold"}{r.reprints > 0 && ` · reprinted ${r.reprints}x`}</td>

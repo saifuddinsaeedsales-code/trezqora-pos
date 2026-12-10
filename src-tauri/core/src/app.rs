@@ -105,6 +105,8 @@ pub struct AppStatus {
     pub clock_state: String,
     pub posting_allowed: bool,
     pub entitlements: entitlement::EntitlementView,
+    /// The shop timezone (Settings, Owner-PIN controlled): every time shown to the user is cut in it.
+    pub shop_timezone: String,
 }
 
 /// Everything the running app needs. Holds secrets in memory only as long as the process runs.
@@ -696,6 +698,7 @@ impl CoreContext {
             clock_state: self.clock_state.as_str().into(),
             posting_allowed: self.ensure_posting_allowed().is_ok(),
             entitlements: self.license.ent.view(),
+            shop_timezone: String::new(),
         }
     }
 
@@ -735,6 +738,10 @@ impl CoreContext {
             s.license_days_left = days;
         }
         s.posting_allowed = s.posting_allowed && crate::guard::check(&self.conn, now).is_ok();
+        s.shop_timezone = self
+            .conn
+            .query_row("SELECT timezone FROM app_settings WHERE id = 1", [], |r| r.get(0))
+            .unwrap_or_else(|_| "Asia/Karachi".to_string());
         s
     }
 

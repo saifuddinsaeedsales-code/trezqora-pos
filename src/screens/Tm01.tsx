@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { fmtShop } from "../lib/shopday";
 import { message } from "../lib/api";
 import { formatPaisa, td } from "../lib/td";
 import {
@@ -255,7 +256,7 @@ function ReturnOut({ onError }: ErrProps) {
       </div>
       {grn && (
         <>
-          <p className="mt-2"><b className={mono}>{grn.grnNumber}</b> · {grn.supplierName} · {grn.poNumber} · {grn.createdAt.slice(0, 10)}</p>
+          <p className="mt-2"><b className={mono}>{grn.grnNumber}</b> · {grn.supplierName} · {grn.poNumber} · {fmtShop(grn.createdAt).slice(0, 10)}</p>
           <table className="tz-table mt-2">
             <thead><tr><th>Item</th><th>Batch</th><th>Expiry</th><th>Type</th><th>Remaining</th><th>Return EA</th></tr></thead>
             <tbody>
