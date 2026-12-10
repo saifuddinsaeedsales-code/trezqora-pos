@@ -718,13 +718,37 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
+    /// Answers one request. The whole request (head and Content-Length body) is read first: closing a socket with
+    /// request bytes still unread makes the OS send a reset (RST) instead of a normal close, and the client can then
+    /// lose the answer (os error 10054 on Windows, 104 on Linux).
     fn serve_once(answer: &'static [u8]) -> String {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
+            let mut req = Vec::new();
             let mut buf = [0u8; 4096];
-            let _ = s.read(&mut buf).unwrap();
+            let head_end = loop {
+                let n = s.read(&mut buf).unwrap();
+                assert!(n > 0, "the client closed before the request head ended");
+                req.extend_from_slice(&buf[..n]);
+                if let Some(p) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break p + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&req[..head_end]).to_string();
+            let len: usize = head
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse().ok())
+                        .flatten()
+                })
+                .expect("the request has a Content-Length");
+            let mut rest = vec![0u8; len.saturating_sub(req.len() - head_end)];
+            s.read_exact(&mut rest).unwrap();
             s.write_all(answer).unwrap();
         });
         addr
