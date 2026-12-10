@@ -335,3 +335,74 @@ fn m3_normal_restore_is_unchanged_and_the_verifier_passes() {
     let v = verifier::verify(&r.fx().ctx.conn, &r.fx().ctx.env.chain_key).unwrap();
     assert!(v.ok, "{:?}", v.issues);
 }
+
+/// One backup job with two destinations: the local fallback copy succeeds, the sync "folder" (really a file) fails.
+/// `finish` writes the chained BACKUP_FAILED audit row after the snapshot was taken. Returns the good copy.
+fn backup_with_one_failed_destination(r: &Rig) -> PathBuf {
+    let f = r.fx();
+    f.clock.advance(60);
+    let now = f.now();
+    let blocked = f._dir.path().join("not_a_folder");
+    std::fs::write(&blocked, b"x").unwrap();
+    let mut dirs = f.ctx.backup_dirs().unwrap();
+    dirs.sync_dir = Some(blocked);
+    let job = crate::backup::prepare_job(
+        "MANUAL",
+        &f.ctx.conn,
+        &f.ctx.env,
+        &f.ctx.paths.db_path(),
+        &f.ctx.db_key,
+        &f.ctx.keyring,
+        dirs,
+        &f.ctx.paths.tmp_dir(),
+        &now,
+    )
+    .unwrap();
+    let out = job.execute();
+    job.finish(&f.ctx.conn, &f.ctx.env, &out, &now).unwrap();
+    assert!(out.iter().any(|o| o.ok) && out.iter().any(|o| !o.ok), "{out:?}");
+    assert_eq!(r.count("SELECT count(*) FROM audit_log WHERE event_type = 'BACKUP_FAILED'"), 1);
+    PathBuf::from(&out.iter().find(|o| o.ok).unwrap().path)
+}
+
+#[test]
+fn m3_newest_backup_with_one_failed_destination_restores_without_the_flag() {
+    let mut r = Rig::new();
+    let path = backup_with_one_failed_destination(&r);
+    let dry = r.check(&path);
+    assert!(dry.ok && !dry.rollback_needed, "{:?}", dry.checks);
+    let rep = r.restore(&path, None).unwrap();
+    assert!(rep.ok && rep.restored && !rep.rollback_needed, "{:?}", rep.checks);
+    r.reopen();
+    assert_eq!(r.count("SELECT count(*) FROM audit_log WHERE event_type = 'RESTORE_ROLLBACK'"), 0);
+}
+
+#[test]
+fn m3_backup_failed_is_ignored_but_other_audit_rows_and_documents_still_count() {
+    // Another audit row after the BACKUP_FAILED row is still a loss.
+    let mut r = Rig::new();
+    let path = backup_with_one_failed_destination(&r);
+    {
+        let f = r.fx();
+        auth::approve_with_owner_pin(&f.ctx.conn, &f.ctx.env, f.owner.id, OWNER_PIN, "DISCOUNT_MATRIX_EDIT", "", &f.now()).unwrap();
+    }
+    let rep = r.restore(&path, None).unwrap();
+    assert!(!rep.ok && !rep.restored && rep.rollback_needed, "{:?}", rep.checks);
+    assert!(
+        rep.dropped.iter().any(|d| d.table == "audit_log" && d.rows == 1),
+        "{:?}",
+        rep.dropped
+    );
+
+    // A bill posted after it is still a loss.
+    let mut r = Rig::new();
+    let path = backup_with_one_failed_destination(&r);
+    r.sell_one();
+    let rep = r.restore(&path, None).unwrap();
+    assert!(!rep.ok && !rep.restored && rep.rollback_needed, "{:?}", rep.checks);
+    assert!(
+        rep.dropped.iter().any(|d| d.table == "sales_invoices" && d.rows == 1),
+        "{:?}",
+        rep.dropped
+    );
+}

@@ -426,8 +426,11 @@ enum Mode {
 }
 
 /// Audit rows that a normal restore itself creates on the live database after the backup was taken: sign-in and
-/// PIN-attempt events, and the Owner approval of the restore request. Missing from the backup, they are not a loss.
+/// PIN-attempt events, and the Owner approval of the restore request. Also `BACKUP_FAILED`: `backup::finish` writes
+/// it after the snapshot when any destination failed, so even the newest backup lacks it. Missing from the backup,
+/// these are not a loss; they record no posted document.
 pub const IGNORED_AUDIT_EVENTS: &[&str] = &[
+    "BACKUP_FAILED",
     "LOGIN_OK",
     "LOGIN_FAILED",
     "LOGIN_USER_LOCKED",
