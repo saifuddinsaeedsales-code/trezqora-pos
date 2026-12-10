@@ -13,6 +13,14 @@ use crate::inventory::{self, CountEntry, StockFilter};
 use crate::po::{self, PoInput, PoLineInput};
 use crate::pos::{self, PatientInput, PaymentInput, SaleInput, SaleLineInput};
 use crate::reports::{self, InvoiceFilter};
+
+/// "Every bill": blank dates now mean the shop's today, so tests that count the whole two-week seed ask for the full range.
+fn all_days() -> InvoiceFilter {
+    InvoiceFilter {
+        from: "2000-01-01".into(),
+        ..Default::default()
+    }
+}
 use crate::restore;
 use crate::returns::{self, ReturnLineInput, SettlementInput, WriteOffInput};
 use crate::session::Session;
@@ -438,7 +446,7 @@ pub(crate) fn agree(sd: &Seed) {
         (t.total.sales_paisa, t.total.bills, t.total.returns_paisa)
     );
     // TS04 lists every invoice once.
-    let list = reports::invoice_list(&f.ctx, &f.owner, &InvoiceFilter::default(), &f.now()).unwrap();
+    let list = reports::invoice_list(&f.ctx, &f.owner, &all_days(), &f.now()).unwrap();
     assert_eq!(list.len() as i64, q(f, "SELECT min(count(*), 500) FROM sales_invoices"));
     // Statements = cached balances.
     for c in &sd.customers {
@@ -837,7 +845,7 @@ fn wf_l_m_n_recovery_payment_expense_and_blind_close_with_variance() {
 fn wf_o_invoice_search_reprint_and_tf04_on_two_weeks() {
     let sd = seed();
     let f = &sd.s.f;
-    let all = reports::invoice_list(&f.ctx, &f.owner, &InvoiceFilter::default(), &f.now()).unwrap();
+    let all = reports::invoice_list(&f.ctx, &f.owner, &all_days(), &f.now()).unwrap();
     assert_eq!(all.len(), DAYS * 12);
     let pick = &all[10];
     let one = reports::invoice_list(
@@ -1162,7 +1170,7 @@ fn perf_reports_on_the_two_week_seed() {
         reports::dashboard(&f.ctx, &f.owner, &f.now()).unwrap();
     });
     let c = time("TS04 list all", &|| {
-        reports::invoice_list(&f.ctx, &f.owner, &InvoiceFilter::default(), &f.now()).unwrap();
+        reports::invoice_list(&f.ctx, &f.owner, &all_days(), &f.now()).unwrap();
     });
     assert!(a < 500_000 && b < 200_000 && c < 200_000);
 }

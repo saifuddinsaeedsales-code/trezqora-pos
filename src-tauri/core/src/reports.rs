@@ -8,7 +8,7 @@ use crate::auth::AuthUser;
 use crate::expiry;
 use crate::util::{fmt_ts, parse_ts};
 use crate::{CoreError, Result};
-use chrono::{Duration, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -52,6 +52,27 @@ fn utc_window(from: NaiveDate, to: NaiveDate, offset_secs: i64) -> Result<(Strin
 
 fn local_day(created_at: &str, offset_secs: i64) -> Result<String> {
     Ok(fmt_ts(parse_ts(created_at)? + Duration::seconds(offset_secs))[..10].to_string())
+}
+
+/// Resolves a From/To pair the UI may leave blank, in the shop timezone (the single source of truth for "today").
+/// Blank To = the shop's today. Blank From = the first day of To's month when `month_start`, else To itself.
+/// Explicit values are kept as given (and must be `YYYY-MM-DD`).
+pub fn resolve_days(conn: &Connection, from: &str, to: &str, now: &str, month_start: bool) -> Result<(String, String)> {
+    let to_d = if to.trim().is_empty() {
+        day(&expiry::local_today(conn, now)?)?
+    } else {
+        day(to)?
+    };
+    let from_d = if from.trim().is_empty() {
+        if month_start {
+            to_d.with_day(1).unwrap_or(to_d)
+        } else {
+            to_d
+        }
+    } else {
+        day(from)?
+    };
+    Ok((from_d.to_string(), to_d.to_string()))
 }
 
 fn range(from: &str, to: &str) -> Result<(NaiveDate, NaiveDate)> {
@@ -104,7 +125,12 @@ pub fn invoice_list(ctx: &CoreContext, u: &AuthUser, filter: &InvoiceFilter, now
     let conn = &ctx.conn;
     let (_, off) = tz(conn)?;
     let today = day(&expiry::local_today(conn, now)?)?;
-    let from = if filter.from.trim().is_empty() {
+    // Nothing typed (no dates, no search): the shop's today. A search text still looks through every date, and a cashier
+    // without the view-sales right keeps the whole open shift (a shift can span midnight).
+    let nothing_typed = filter.from.trim().is_empty() && filter.to.trim().is_empty() && filter.text.trim().is_empty();
+    let from = if filter.from.trim().is_empty() && nothing_typed && can_view_sales(u) {
+        today
+    } else if filter.from.trim().is_empty() {
         NaiveDate::from_ymd_opt(2000, 1, 1).unwrap_or(today)
     } else {
         day(&filter.from)?
@@ -234,9 +260,11 @@ pub struct SalesReport {
 }
 
 /// TF04 for local days `from..=to` (at most a year). Needs the Owner or `tx_view_sales`; cost and margin Owner only.
-pub fn sales_report(ctx: &CoreContext, u: &AuthUser, from: &str, to: &str, _now: &str) -> Result<SalesReport> {
+pub fn sales_report(ctx: &CoreContext, u: &AuthUser, from: &str, to: &str, now: &str) -> Result<SalesReport> {
     need_sales_view(u)?;
-    let (f, t) = range(from, to)?;
+    // Blank dates mean the shop's today (shop timezone), decided here and not by the PC's clock.
+    let (from, to) = resolve_days(&ctx.conn, from, to, now, false)?;
+    let (f, t) = range(&from, &to)?;
     let owner = u.is_owner();
     let days = day_rows(&ctx.conn, f, t, owner)?;
     let mut total = DayRow {

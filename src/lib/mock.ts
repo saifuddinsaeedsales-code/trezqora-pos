@@ -7,6 +7,7 @@
  * compiles that branch out, so this module is not in its bundle.
  * Names, codes and numbers are invented: no real patient, licence, phone or CNIC data.
  */
+import { DEMO_ZONES, addDaysTo, resolveDays, shopDate } from "./shopday";
 
 /** Marker checked by tests: must never appear in the Tauri production bundle. */
 export const MOCK_MARKER = "TREZQORA_DEMO_MOCK_V1";
@@ -18,6 +19,9 @@ const NOT_SAVED = "DEMO DATA preview: nothing is saved here. Run the desktop app
 type Args = Record<string, unknown>;
 const fail = (msg: string): never => { throw msg; };
 const nowText = () => new Date().toISOString().slice(0, 19).replace("T", " ");
+/** The shop-local calendar day of a stored UTC stamp, and the shop's today (the Settings timezone, like Rust). */
+const shopDay = (utc: string) => shopDate(utc, demoSettings.timezone);
+const shopNow = () => shopDay(nowText());
 const today = () => new Date().toISOString().slice(0, 10);
 const pad = (n: number) => String(n).padStart(6, "0");
 const halfUp = (num: number, den: number) => Math.floor((2 * num + den) / (2 * den));
@@ -431,7 +435,7 @@ const demoSettings = {
   fbrPosId: "",
   timezone: "Asia/Karachi",
 };
-const demoZones = ["Asia/Karachi", "UTC", "Etc/UTC", "Asia/Dubai", "Asia/Riyadh", "Asia/Kolkata", "Asia/Dhaka"];
+const demoZones = DEMO_ZONES;
 const settingsView = () => ({
   hardware: { ...demoSettings.hardware }, backup: { ...demoSettings.backup }, fbrPosId: demoSettings.fbrPosId, fbrPosEnabled: false, fbrConnected: false,
   counterCode: "C1", timezone: demoSettings.timezone, supportedTimezones: demoZones, defaultBackupDir: "C:\\DEMO\\Backups", dataDir: "C:\\DEMO\\Data",
@@ -448,6 +452,11 @@ function previewEntitlements() {
   } catch { /* storage unavailable: legacy profile */ }
   return { explicit, mode: "PK", currency: "PKR", taxMode: "INCLUSIVE", timezone: "Asia/Karachi", maxBranches: 1, modules: mods, unknownModules: [] as string[] };
 }
+
+const NARCOTICS_DEMO_ROWS = [
+  { localDate: "2099-01-01", medicine: "DEMO Controlex 50mg", batchNumber: "DEMO-B3", entryType: "RECEIPT", refNumber: "GRN-DEMO-000001", qtyInEa: 100, qtyOutEa: 0, runningBalanceEa: 100, patientName: "", doctorName: "", prescriptionRef: "" },
+  { localDate: "2099-01-02", medicine: "DEMO Controlex 50mg", batchNumber: "DEMO-B3", entryType: "SALE", refNumber: "INV-DEMO-000001", qtyInEa: 0, qtyOutEa: 10, runningBalanceEa: 90, patientName: "DEMO Patient A", doctorName: "DEMO Doctor", prescriptionRef: "RX-DEMO-1" },
+];
 
 const handlers: Record<string, (a: Args) => unknown> = {
   app_status: () => ({
@@ -701,10 +710,12 @@ const handlers: Record<string, (a: Args) => unknown> = {
   tv_compliance_set: (a) => { Object.assign(compliance, a.switches as object); return handlers.tv_compliance(a); },
   tv_fbr_queue: () => (compliance.fbrPosEnabled ? [{ id: 1, invoiceNumber: "INV-DEMO-000001", status: "PENDING", attempts: 0, nextAttemptAt: nowText(), lastError: "" }] : []),
   tv_fbr_retry: () => ({ attempted: 0, submitted: 0, stillPending: compliance.fbrPosEnabled ? 1 : 0 }),
-  tv_narcotics_report: () => ({ pdfPath: "", rows: [
-    { localDate: "2099-01-01", medicine: "DEMO Controlex 50mg", batchNumber: "DEMO-B3", entryType: "RECEIPT", refNumber: "GRN-DEMO-000001", qtyInEa: 100, qtyOutEa: 0, runningBalanceEa: 100, patientName: "", doctorName: "", prescriptionRef: "" },
-    { localDate: "2099-01-02", medicine: "DEMO Controlex 50mg", batchNumber: "DEMO-B3", entryType: "SALE", refNumber: "INV-DEMO-000001", qtyInEa: 0, qtyOutEa: 10, runningBalanceEa: 90, patientName: "DEMO Patient A", doctorName: "DEMO Doctor", prescriptionRef: "RX-DEMO-1" },
-  ] }),
+  tv_narcotics_report: (a) => {
+    // Like Rust: blank To = the shop's today, blank From = the first of that month. The demo rows are fixed.
+    const { from, to } = resolveDays(String(a.from ?? ""), String(a.to ?? ""), nowText(), demoSettings.timezone, true);
+    if (from > to) fail("the start date is after the end date");
+    return { pdfPath: "", rows: NARCOTICS_DEMO_ROWS };
+  },
   tv_recall_report: () => ({ pdfPath: "", rows: [{ recallRef: "RCL-DEMO-1", localDate: "2099-01-03", medicine: "DEMO Fakeamol 500mg", batchNumber: "DEMO-B1", reason: "DEMO recall", stockLeftEa: 30, soldEa: 20, invoices: 2 }] }),
   tv_verify: () => ({ ok: true, chainsChecked: 0, rowsChecked: 0, issues: [] }),
   tv_backups: () => [{ path: "C:\\DEMO\\trezqora_20990101_000000_demo.trezbackup", name: "trezqora_20990101_000000_demo.trezbackup", sizeBytes: 1024, recordedSha: null }],
@@ -735,8 +746,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
 const REPRINTS: Record<string, number> = {};
 const viewSales = () => isOwner() || !!me().permissions.tx_view_sales;
 function demoDay(date: string) {
-  const inv = INVOICES.filter((i) => i.createdAt.slice(0, 10) === date);
-  const ret = RETURNS.filter((r) => (r.createdAt ?? "").slice(0, 10) === date);
+  const inv = INVOICES.filter((i) => shopDay(i.createdAt) === date);
+  const ret = RETURNS.filter((r) => r.createdAt && shopDay(r.createdAt) === date);
   const leg = (c: string) => inv.reduce((a, i) => a + i.payments.filter((p) => p.channel === c).reduce((x, p) => x + p.amountPaisa, 0), 0);
   const sales = inv.reduce((a, i) => a + i.grandTotalPaisa, 0);
   const refunds = ret.reduce((a, r) => a + r.amount, 0);
@@ -752,20 +763,24 @@ Object.assign(handlers, {
     need("pos_sale");
     const f = (a.filter ?? {}) as { text?: string; from?: string; to?: string };
     const t = String(f.text ?? "").trim().toLowerCase();
+    // Same rules as Rust: nothing typed = the shop's today (viewers only); a search text still looks through every date.
+    const nothing = !f.from && !f.to && !t;
+    const from = nothing && viewSales() ? shopNow() : f.from || "0000-01-01";
+    const to = f.to || shopNow();
     return INVOICES.filter((i) => viewSales() || (i.cashier === me().fullName && openShift() !== null && i.shiftId === openShift()?.id))
       .filter((i) => !t || i.invoiceNumber.toLowerCase().includes(t) || i.customerName.toLowerCase().includes(t))
-      .filter((i) => (!f.from || i.createdAt.slice(0, 10) >= f.from) && (!f.to || i.createdAt.slice(0, 10) <= f.to))
+      .filter((i) => { const d = shopDay(i.createdAt); return d >= from && d <= to; })
       .slice().reverse().map((i) => ({
-        invoiceNumber: i.invoiceNumber, createdAt: i.createdAt, localDate: i.createdAt.slice(0, 10), cashierName: i.cashier, customerName: i.customerName,
+        invoiceNumber: i.invoiceNumber, createdAt: i.createdAt, localDate: shopDay(i.createdAt), cashierName: i.cashier, customerName: i.customerName,
         paymentMode: i.paymentMode, grandTotalPaisa: i.grandTotalPaisa, itemsEa: i.items.reduce((x, it) => x + it.soldEa, 0),
         returnedEa: i.items.reduce((x, it) => x + it.returnedEa, 0), reprints: REPRINTS[i.invoiceNumber] ?? 0,
       }));
   },
   rpt_sales: (a: Args) => {
     if (!viewSales()) fail("not allowed: needs the view-sales permission (tx_view_sales)");
-    const from = String(a.from ?? ""), to = String(a.to ?? "");
+    const { from, to } = resolveDays(String(a.from ?? ""), String(a.to ?? ""), nowText(), demoSettings.timezone, false);
     if (from > to) fail("the start date is after the end date");
-    const dates = [...new Set([...INVOICES.map((i) => i.createdAt.slice(0, 10)), ...RETURNS.map((r) => (r.createdAt ?? "").slice(0, 10))])].filter((d) => d >= from && d <= to).sort();
+    const dates = [...new Set([...INVOICES.map((i) => shopDay(i.createdAt)), ...RETURNS.map((r) => (r.createdAt ? shopDay(r.createdAt) : ""))])].filter((d) => d && d >= from && d <= to).sort();
     const days = dates.map(demoDay);
     const total = days.reduce((t, d) => {
       const out: Record<string, unknown> = { ...t };
@@ -776,12 +791,13 @@ Object.assign(handlers, {
   },
   rpt_dashboard: () => {
     if (!viewSales()) fail("not allowed: needs the view-sales permission (tx_view_sales)");
-    const d = demoDay(today());
+    const day0 = shopNow();
+    const d = demoDay(day0);
     const week = Array.from({ length: 7 }, (_, i) => {
-      const date = addDays(i - 6);
-      return { date, salesPaisa: demoDay(date).salesPaisa, expensesPaisa: VOUCHERS.filter((v) => v.voucherType === "EXPENSE" && v.createdAt.slice(0, 10) === date).reduce((x, v) => x + v.amountPaisa, 0) };
+      const date = addDaysTo(day0, i - 6);
+      return { date, salesPaisa: demoDay(date).salesPaisa, expensesPaisa: VOUCHERS.filter((v) => v.voucherType === "EXPENSE" && shopDay(v.createdAt) === date).reduce((x, v) => x + v.amountPaisa, 0) };
     });
-    return { today: today(), billsToday: d.bills, salesTodayPaisa: d.salesPaisa, paidTodayPaisa: d.cashPaisa + d.cardPaisa + d.bankOnlinePaisa, creditTodayPaisa: d.creditPaisa, returnsTodayPaisa: d.returnsPaisa, week };
+    return { today: day0, billsToday: d.bills, salesTodayPaisa: d.salesPaisa, paidTodayPaisa: d.cashPaisa + d.cardPaisa + d.bankOnlinePaisa, creditTodayPaisa: d.creditPaisa, returnsTodayPaisa: d.returnsPaisa, week };
   },
   apply_renewal: () => { ownerOnly(); fail("DEMO DATA preview: no vendor key, so no licence can be renewed here."); },
   recovery_challenge: () => ({ machineId: "DEMO-MACHINE-0000", nonce: "DEMO-NONCE-0000" }),
