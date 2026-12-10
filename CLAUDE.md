@@ -28,7 +28,9 @@ After the stages (details and dates in `DECISIONS.md`):
 - Done: UI Rounds 1-4, Capsule Round, Audit Fix Round (accepted 8 Dec 2026), CP-30 (draft bill resume), R0 (indexes, off-lock backup/verifier/Auto-PO, scheduled backup, retention), R1 (TV09 Settings, LD-4 English receipts for new installs, shop timezone), R2-A (signed entitlements; LD-3 approved for R2-A only), day-cut fix, shop-local time display.
 - Done from `docs/PRINCIPLES_GAP_REPORT.md` section (c): M1 (cash expense: Owner PIN for non-Owner, drawer cap), M2 (in-session clock rollback: one WARNING + `CLOCK_WARNING`, no bill before shift open), M3 (restore refuses a backup that would drop posted records).
 - Not started: M4 (before/after values in master-data change logs).
-- On hold / awaiting the Owner: R2-B and R2-C (LD-3 not approved for them), LD-4 migration of existing installs' receipt language (plan named in `DECISIONS.md`; that file is not in this repo), AED/SAR 0.05 rounding (proposed only), keygen tool (not built; separate approval), CI actions pinned to commit SHAs before first release (open item).
+- R2-B and R2-C: the Owner approved the order (R2-B, then R2-C) on 10 Dec 2026; each starts only after the Owner accepts its plan.
+- Keygen: the Owner says a keygen exists outside this repo; its compatibility with `docs/ENTITLEMENT_CONTRACT.md` is not yet checked.
+- On hold / awaiting the Owner: LD-4 migration of existing installs' receipt language (plan named in `DECISIONS.md`; that file is not in this repo), AED/SAR 0.05 rounding (proposed only), CI actions pinned to commit SHAs before first release (open item).
 
 ## Working rules until launch
 Role: expert lead developer (product, UI/UX, code, database,
@@ -51,8 +53,7 @@ Report: numbered list in simple Roman Urdu, one sentence each, ending
 with what needs the Owner and one next action.
 
 Constraints: No merge, spending, new dependency or change to a locked
-decision without the Owner's approval. No code changes in this task
-and no unrelated refactoring. Do not skip or weaken tests.
+decision without the Owner's approval. No unrelated refactoring. Do not skip or weaken tests.
 pkr_golden.txt must not change. Never create or request a vendor
 private key. Never claim an unexecuted check passed. If anything
 conflicts with the code or these rules, stop and ask.
