@@ -23,3 +23,36 @@ Ctrl+S post and print, Enter next field, F2 hold, F3 recall, F8 cancel line, Ctr
 
 ## Status
 Stage 1 (foundation, licensing, security core), Stage 2 (TD01 Drug Master, kits, salt pairs, discount matrix, importer, GRN-OPENING), Stage 3 (TP01 purchasing, TM01 GRN/returns/claims/write-off/recall), Stage 4 (TS01 POS, dose calculator, printing, RET-INV), Stage 5 (TI01 inventory radar + blind cycle count, TF01 blind closing, CRV/SPV/expenses, party statements) and Stage 6 (TV01 rights/compliance/reports, verifier, restore, FBR queue, LAN pairing + sync) built. All Blueprint 6 stages are built; release steps need the Owner's approval.
+
+After the stages (details and dates in `DECISIONS.md`):
+- Done: UI Rounds 1-4, Capsule Round, Audit Fix Round (accepted 8 Dec 2026), CP-30 (draft bill resume), R0 (indexes, off-lock backup/verifier/Auto-PO, scheduled backup, retention), R1 (TV09 Settings, LD-4 English receipts for new installs, shop timezone), R2-A (signed entitlements; LD-3 approved for R2-A only), day-cut fix, shop-local time display.
+- Done from `docs/PRINCIPLES_GAP_REPORT.md` section (c): M1 (cash expense: Owner PIN for non-Owner, drawer cap), M2 (in-session clock rollback: one WARNING + `CLOCK_WARNING`, no bill before shift open), M3 (restore refuses a backup that would drop posted records).
+- Not started: M4 (before/after values in master-data change logs).
+- On hold / awaiting the Owner: R2-B and R2-C (LD-3 not approved for them), LD-4 migration of existing installs' receipt language (plan named in `DECISIONS.md`; that file is not in this repo), AED/SAR 0.05 rounding (proposed only), keygen tool (not built; separate approval), CI actions pinned to commit SHAs before first release (open item).
+
+## Working rules until launch
+Role: expert lead developer (product, UI/UX, code, database,
+security, testing). The Owner is not a programmer.
+
+Roadmap, one item at a time:
+1. Flaky lan_net test: DONE (PR #25). M1, M2, M3: DONE.
+2. M4 (docs/PRINCIPLES_GAP_REPORT.md)
+3. R2-B, then R2-C, then R3 (plan first, wait for approval)
+4. CI installer smoke check
+5. Cashier and Owner manuals, Windows test checklist
+6. Final full audit
+7. Windows PC test, fixes, launch
+
+For every task: read the code first and cite file:line; write a
+failing test first, then the smallest fix; review your own change as
+a hostile auditor; run all gates; new branch and draft PR.
+
+Report: numbered list in simple Roman Urdu, one sentence each, ending
+with what needs the Owner and one next action.
+
+Constraints: No merge, spending, new dependency or change to a locked
+decision without the Owner's approval. No code changes in this task
+and no unrelated refactoring. Do not skip or weaken tests.
+pkr_golden.txt must not change. Never create or request a vendor
+private key. Never claim an unexecuted check passed. If anything
+conflicts with the code or these rules, stop and ask.
