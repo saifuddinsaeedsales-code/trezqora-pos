@@ -36,7 +36,7 @@ export default function SettingsTab({ onError, onOk }: P) {
   useUnsaved("settings", dirty);
   if (!view || !hw || !bk) return null;
 
-  const saved = (v: SettingsView, what: string) => { setView(v); setHw(v.hardware); setBk(v.backup); setFbr(v.fbrPosId); setTzv(v.timezone); setTzAck(false); setPin(""); onOk(`${what} saved and audit-logged`); };
+  const saved = (v: SettingsView, what: string) => { void useApp.getState().refresh(); setView(v); setHw(v.hardware); setBk(v.backup); setFbr(v.fbrPosId); setTzv(v.timezone); setTzAck(false); setPin(""); onOk(`${what} saved and audit-logged`); };
   const act = async (name: string, f: () => Promise<void>) => {
     setBusy(name);
     try { await f(); } catch (e) { onError(message(e)); } finally { setBusy(""); }

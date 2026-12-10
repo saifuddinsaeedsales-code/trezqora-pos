@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { fmtShop, fmtShopTime } from "../lib/shopday";
 import { createPortal } from "react-dom";
 import { message } from "../lib/api";
 import { isTauri } from "../lib/invoke";
@@ -101,11 +102,11 @@ function HeldBills({ onError }: ErrProps) {
         <ListState rows={rows} empty="No held bills. F2 on the POS parks a bill here.">
           {(list) => (
             <table className="tz-table">
-              <thead><tr><th>Held bill</th><th>Held at (UTC)</th><th>Customer</th><th className="text-right">Items</th><th /></tr></thead>
+              <thead><tr><th>Held bill</th><th>Held at</th><th>Customer</th><th className="text-right">Items</th><th /></tr></thead>
               <tbody>
                 {list.map((h) => (
                   <tr key={h.id}>
-                    <td className={mono}>{h.holdCode}</td><td className={mono}>{h.createdAt.slice(0, 16)}</td><td>{h.customerId ? "Customer Credit account" : "Walk-in"}</td><td className="num">{count(h)}</td>
+                    <td className={mono}>{h.holdCode}</td><td className={mono}>{fmtShop(h.createdAt)}</td><td>{h.customerId ? "Customer Credit account" : "Walk-in"}</td><td className="num">{count(h)}</td>
                     <td className="text-right"><button className={btn} onClick={() => void recall(h)}>Recall</button></td>
                   </tr>
                 ))}
@@ -471,7 +472,7 @@ function Sale({ onError }: ErrProps) {
           <div className="tz-section border-2 border-ink p-3">
             <div className="mb-1 flex items-center justify-between"><b>Held bills</b><button className="text-xs underline" onClick={() => setHeld(null)}>Close</button></div>
             {held.length === 0 && <p className="text-muted">None</p>}
-            {held.map((h) => <button key={h.id} className={`${btnLight} m-1`} onClick={() => void recall(h)}>{h.holdCode} · {h.createdAt.slice(11, 16)}</button>)}
+            {held.map((h) => <button key={h.id} className={`${btnLight} m-1`} onClick={() => void recall(h)}>{h.holdCode} · {fmtShopTime(h.createdAt)}</button>)}
           </div>
         )}
         <div className="pos-keys">
@@ -677,7 +678,7 @@ function CustomerReturn({ needsPin, onError }: { needsPin: boolean } & ErrProps)
           <div className="pos-lines">
             {!inv ? <p className="tz-empty">Find a bill to return items from it.</p> : (
               <>
-                <p className="py-2"><b className={mono}>{inv.invoiceNumber}</b> · {inv.createdAt.slice(0, 16)} UTC · {inv.paymentMode} · PKR <span className={mono}>{formatPaisa(inv.grandTotalPaisa)}</span>{inv.customerName && ` · ${inv.customerName}`}</p>
+                <p className="py-2"><b className={mono}>{inv.invoiceNumber}</b> · {fmtShop(inv.createdAt)} · {inv.paymentMode} · PKR <span className={mono}>{formatPaisa(inv.grandTotalPaisa)}</span>{inv.customerName && ` · ${inv.customerName}`}</p>
                 <table className="tz-table">
                   <thead><tr><th>Item</th><th className="text-right">Sold</th><th className="text-right">Returned</th><th className="text-right">Line total</th><th>Return qty</th><th className="text-right">Amount</th></tr></thead>
                   <tbody>

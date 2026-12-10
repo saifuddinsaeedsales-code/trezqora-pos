@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { fmtShop } from "../lib/shopday";
 import { message } from "../lib/api";
 import { formatPaisa, td } from "../lib/td";
 import { eaLabel, rupeesToPaisa, toEa, tp, type PendingShare, type Po, type PoInput, type Supplier, type SupplierInput } from "../lib/tp";
@@ -73,7 +74,7 @@ function Orders({ isOwner, startNew, onError }: { isOwner: boolean; startNew: bo
           {pos.map((p) => (
             <li key={p.id} onClick={() => { setSel(p); setEditing(null); }} className={`cursor-pointer p-2 hover:bg-raised ${sel?.id === p.id ? "bg-raised" : ""}`}>
               <div className="flex justify-between"><b className={mono}>{p.poNumber}</b><span className={`rounded px-2 text-xs ${statusTone[p.status] ?? ""}`}>{p.status}</span></div>
-              <div className="text-xs text-muted">{p.supplierName} · {p.items.length} item(s) · {p.poType} · {p.createdAt.slice(0, 10)}</div>
+              <div className="text-xs text-muted">{p.supplierName} · {p.items.length} item(s) · {p.poType} · {fmtShop(p.createdAt).slice(0, 10)}</div>
             </li>
           ))}
         </ul>

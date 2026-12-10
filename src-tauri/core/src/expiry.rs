@@ -94,6 +94,11 @@ pub fn local_date(now_utc: &str, tz: &str) -> Result<String> {
     Ok(fmt_ts(t)[..10].to_string())
 }
 
+/// Shop-local `YYYY-MM-DD HH:MM:SS` for a UTC timestamp (display only; stored values stay UTC).
+pub fn local_datetime(now_utc: &str, tz: &str) -> Result<String> {
+    Ok(fmt_ts(parse_ts(now_utc)? + Duration::seconds(tz_offset_secs(tz)?)))
+}
+
 /// Local date using the configured timezone.
 pub fn local_today(conn: &rusqlite::Connection, now_utc: &str) -> Result<String> {
     let tz: String = conn.query_row("SELECT timezone FROM app_settings WHERE id = 1", [], |r| r.get(0))?;

@@ -1,3 +1,4 @@
+import { localizeUtcText } from "./shopday";
 import { invoke } from "./invoke";
 import { displayText } from "./terms";
 
@@ -18,6 +19,8 @@ export interface StatusDto {
   licenseDaysLeft: number | null;
   clockState: string | null;
   counterCode?: string | null;
+  /** The shop timezone (Settings); every time on screen is shown in it. */
+  shopTimezone?: string | null;
   entitlements?: EntitlementDto | null;
   postingAllowed: boolean;
   user: UserDto | null;
@@ -35,7 +38,7 @@ export interface ChainHealthDto { ok: boolean; chainsChecked: number; rowsChecke
 
 /** Tauri rejects with the Rust error string. */
 export function message(e: unknown): string {
-  return displayText(typeof e === "string" ? e : e instanceof Error ? e.message : "Unexpected error");
+  return localizeUtcText(displayText(typeof e === "string" ? e : e instanceof Error ? e.message : "Unexpected error"));
 }
 
 export const api = {

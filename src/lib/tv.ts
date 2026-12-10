@@ -110,3 +110,9 @@ export function issueSummary(issues: Issue[]): string {
   for (const i of issues) counts.set(i.kind, (counts.get(i.kind) ?? 0) + 1);
   return [...counts.entries()].map(([k, n]) => `${k}: ${n}`).join(", ");
 }
+
+/** The browser preview has no PDF writer (the mock returns an empty path); say so instead of staying silent. Never fake a PDF. */
+export const PDF_PREVIEW_NOTE = "PDF is built in the desktop app. This preview shows the rows only.";
+export function pdfNote(r: { pdfPath: string } | null | undefined): string {
+  return r && !r.pdfPath ? PDF_PREVIEW_NOTE : "";
+}

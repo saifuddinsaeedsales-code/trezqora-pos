@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { fmtShop } from "../lib/shopday";
 import { GlobeCross } from "../brand/TrezqoraLogo";
 import { api, message, type UserDto } from "../lib/api";
 import { loadCopy, type HomeCopy } from "../lib/copy";
@@ -304,7 +305,7 @@ function Safety({ user }: { user: UserDto }) {
               <button className={`${btnLight} text-xs`} disabled={busy} onClick={() => void check()}>Verify now</button>
             </div>
             {(note || (ledger && !ledger.ok)) && <p className="text-xs text-danger">{note || ledger?.detail}</p>}
-            <div className={row}><span>Last backup</span><b className="text-right">{backup ? `${backup.status} · ${backup.at.slice(0, 16)}` : "Not available"}</b></div>
+            <div className={row}><span>Last backup</span><b className="text-right">{backup ? `${backup.status} · ${fmtShop(backup.at)}` : "Not available"}</b></div>
           </>
         )}
       </div>
@@ -320,10 +321,10 @@ function AuditTrail() {
       {!events || events.length === 0 ? <p className="px-3 pb-2 text-sm text-muted">{events ? "No audit events yet." : "Loading…"}</p> : (
         <div className="max-h-60 overflow-auto px-3 pb-2">
           <table className="w-full text-xs">
-            <thead className="sticky top-0 bg-card text-left text-muted"><tr><th className="py-1">Time (UTC)</th><th>Event</th><th>Reference</th></tr></thead>
+            <thead className="sticky top-0 bg-card text-left text-muted"><tr><th className="py-1">Time</th><th>Event</th><th>Reference</th></tr></thead>
             <tbody>
               {events.map((e, i) => (
-                <tr key={i} className="border-t border-border"><td className={`${mono} py-0.5`}>{e.at}</td><td>{displayText(e.eventType)}</td><td className={mono}>{displayText(e.referenceCode)}</td></tr>
+                <tr key={i} className="border-t border-border"><td className={`${mono} py-0.5`}>{fmtShop(e.at)}</td><td>{displayText(e.eventType)}</td><td className={mono}>{displayText(e.referenceCode)}</td></tr>
               ))}
             </tbody>
           </table>

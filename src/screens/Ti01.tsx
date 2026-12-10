@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { fmtShop } from "../lib/shopday";
 import { message } from "../lib/api";
 import { formatPaisa } from "../lib/td";
 import {
@@ -111,9 +112,9 @@ function Dead({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
     <div>
       <div className="mb-2 flex gap-2">{[30, 90, 180, 365].map((d) => <button key={d} className={d === days ? btn : btnLight} onClick={() => setDays(d)}>No sale in {d} days</button>)}</div>
       <table className="tz-table tz-card overflow-hidden">
-        <thead><tr className="text-left"><th>Medicine</th><th className="text-right">EA</th><th>Last sale (UTC)</th>{isOwner && <th className="text-right">Cost value</th>}</tr></thead>
+        <thead><tr className="text-left"><th>Medicine</th><th className="text-right">EA</th><th>Last sale</th>{isOwner && <th className="text-right">Cost value</th>}</tr></thead>
         <tbody>{rows.slice(0, MAX_SHOWN).map((r) => (
-          <tr key={r.medicineId} className="border-t"><td>{r.label}</td><td className={`text-right ${mono}`}>{r.totalEa}</td><td className={mono}>{r.lastSaleAt ?? "never"}</td>{isOwner && <td className={`text-right ${mono}`}>{formatPaisa(r.costValuePaisa ?? 0)}</td>}</tr>
+          <tr key={r.medicineId} className="border-t"><td>{r.label}</td><td className={`text-right ${mono}`}>{r.totalEa}</td><td className={mono}>{r.lastSaleAt ? fmtShop(r.lastSaleAt) : "never"}</td>{isOwner && <td className={`text-right ${mono}`}>{formatPaisa(r.costValuePaisa ?? 0)}</td>}</tr>
         ))}</tbody>
       </table>
     </div>
@@ -156,10 +157,10 @@ function Count({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
           <button className={btn} disabled={picked.length === 0} onClick={() => ti.startCount(picked.map((p) => p.id)).then((c) => { setPicked([]); open(c); }).catch((e) => onError(message(e)))}>Start blind count</button>
         </div>
         <table className="tz-table tz-card self-start overflow-hidden">
-          <thead><tr className="text-left"><th>Count</th><th>Status</th><th>Counted</th><th>Started (UTC)</th></tr></thead>
+          <thead><tr className="text-left"><th>Count</th><th>Status</th><th>Counted</th><th>Started</th></tr></thead>
           <tbody>{list.map((c) => (
             <tr key={c.id} className="cursor-pointer border-t hover:bg-raised" onClick={() => ti.getCount(c.id).then(open).catch((e) => onError(message(e)))}>
-              <td className={mono}>{c.countNumber}</td><td>{c.status}</td><td className={mono}>{c.counted}/{c.lines}</td><td className={mono}>{c.createdAt}</td>
+              <td className={mono}>{c.countNumber}</td><td>{c.status}</td><td className={mono}>{c.counted}/{c.lines}</td><td className={mono}>{fmtShop(c.createdAt)}</td>
             </tr>
           ))}</tbody>
         </table>

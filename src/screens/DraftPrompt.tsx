@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { fmtShop } from "../lib/shopday";
 import { message } from "../lib/api";
 import { draftApi, fromResumed, type DraftStatus } from "../lib/draft";
 import { ts, type Customer } from "../lib/ts";
@@ -94,7 +95,7 @@ export default function DraftPrompt() {
     <Dialog title={ok ? "Unfinished bill" : "Saved bill cannot be read"} onClose={() => undefined} role="alertdialog">
       <p className="text-sm">
         {ok
-          ? `A bill with ${st.lines} line(s) was left open on this counter (last change ${st.updatedAt.slice(0, 16)}). Prices, stock and expiry are checked again before payment.`
+          ? `A bill with ${st.lines} line(s) was left open on this counter (last change ${fmtShop(st.updatedAt)}). Prices, stock and expiry are checked again before payment.`
           : "The bill saved on this counter is damaged and cannot be shown. Discard it, or go on billing and the next bill replaces it."}
       </p>
       {err && <p role="alert" className="tz-error">{err}</p>}

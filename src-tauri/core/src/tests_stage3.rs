@@ -26,7 +26,7 @@ fn staff(f: &Fx, name: &str, perms: &str) -> AuthUser {
     auth::login(&f.ctx.conn, &f.ctx.env, name, "5678", &f.now()).unwrap()
 }
 
-fn supplier(f: &Fx, name: &str) -> i64 {
+pub(crate) fn supplier(f: &Fx, name: &str) -> i64 {
     suppliers::create(
         &f.ctx,
         &f.owner,
@@ -42,14 +42,14 @@ fn supplier(f: &Fx, name: &str) -> i64 {
     .id
 }
 
-fn medicine(f: &Fx, brand: &str, controlled: bool, storage: &str) -> i64 {
+pub(crate) fn medicine(f: &Fx, brand: &str, controlled: bool, storage: &str) -> i64 {
     let mut m = med(brand, brand, "TABLET");
     m.is_controlled_drug = controlled;
     m.storage_temp = storage.into();
     td::create(&f.ctx, &f.owner, &m, &[], &f.now()).unwrap().id
 }
 
-fn line(mid: i64, ordered: i64, foc: i64, cost: i64) -> PoLineInput {
+pub(crate) fn line(mid: i64, ordered: i64, foc: i64, cost: i64) -> PoLineInput {
     PoLineInput {
         medicine_id: mid,
         ordered_ea: ordered,
@@ -58,7 +58,7 @@ fn line(mid: i64, ordered: i64, foc: i64, cost: i64) -> PoLineInput {
     }
 }
 
-fn approved_po(f: &Fx, sup: i64, lines: Vec<PoLineInput>) -> po::Po {
+pub(crate) fn approved_po(f: &Fx, sup: i64, lines: Vec<PoLineInput>) -> po::Po {
     let d = po::create_draft(
         &f.ctx,
         &f.owner,

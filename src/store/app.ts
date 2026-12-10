@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { profileApi, type PharmacyProfile } from "../lib/profile";
 import { setLicensedModules } from "../lib/tcodes";
+import { setShopTimezone } from "../lib/shopday";
 import { api, message, type StatusDto, type Tx01Dto } from "../lib/api";
 import type { CartLine, Shift } from "../lib/ts";
 import { ts } from "../lib/ts";
@@ -100,6 +101,7 @@ export const useApp = create<S>((set, get) => ({
     try {
       const status = await api.status();
       setLicensedModules(status.entitlements?.modules);
+      setShopTimezone(status.shopTimezone);
       set(status.user ? { status, error: null } : { status, error: null, ledger: null, shift: undefined, tx01: null, profile: null, homeTab: "front", draftGate: null, resumed: null });
     } catch (e) {
       set({ error: message(e) });

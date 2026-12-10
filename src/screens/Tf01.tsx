@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { fmtShop } from "../lib/shopday";
 import { displayText } from "../lib/terms";
 import { message } from "../lib/api";
 import { formatPaisa } from "../lib/td";
@@ -72,7 +73,7 @@ function Closing({ onError }: ErrProps) {
   if (done) {
     return (
       <div className="rounded border bg-primary-soft p-4 text-sm">
-        <b>Shift {done.shiftId} closed and locked</b> at {done.closedAt} UTC. Your cash count: PKR <span className={mono}>{formatPaisa(done.declaredCashPaisa)}</span>.
+        <b>Shift {done.shiftId} closed and locked</b> at {fmtShop(done.closedAt)}. Your cash count: PKR <span className={mono}>{formatPaisa(done.declaredCashPaisa)}</span>.
         <p className="mt-1">Chain head (also on the closing slip): <span className={mono}>{done.headHash.slice(0, 16)}</span></p>
         <p className="mt-1 text-muted">The Owner sees whether each channel is short, excess or balanced.</p>
       </div>
@@ -108,7 +109,7 @@ function Closing({ onError }: ErrProps) {
         {field("expenses", "Shift expenses")}
         {field("card", "Card total")}
         {field("bank", "Bank / online total")}
-        <p className="text-xs text-muted">Shift {shift.id} opened {shift.openedAt} UTC. Expected totals are not shown (blind closing).</p>
+        <p className="text-xs text-muted">Shift {shift.id} opened {fmtShop(shift.openedAt)}. Expected totals are not shown (blind closing).</p>
         <button className={btn} disabled={!ready || busy} onClick={submit}>Close &amp; lock shift (Ctrl+S)</button>
       </div>
     </div>
@@ -189,10 +190,10 @@ function VoucherForm({ kind, onError }: { kind: "CRV" | "SPV" | "EXPENSE" } & Er
         {last && <p className="tz-alert tz-alert-ok">Posted <b className={mono}>{last.voucherNumber}</b> PKR {formatPaisa(last.amountPaisa)}.</p>}
       </div>
       <table className="tz-table tz-card overflow-hidden">
-        <thead><tr className="text-left"><th>No.</th><th>Party / category</th><th>Channel</th><th className="text-right">Amount</th><th>At (UTC)</th></tr></thead>
+        <thead><tr className="text-left"><th>No.</th><th>Party / category</th><th>Channel</th><th className="text-right">Amount</th><th>At</th></tr></thead>
         <tbody>
           {list.filter((v) => v.voucherType === type).map((v) => (
-            <tr key={v.id} className="border-t"><td className={mono}>{v.voucherNumber}</td><td>{v.partyName || v.expenseCategory}</td><td>{v.paymentChannel}</td><td className={`text-right ${mono}`}>{formatPaisa(v.amountPaisa)}</td><td className={mono}>{v.createdAt}</td></tr>
+            <tr key={v.id} className="border-t"><td className={mono}>{v.voucherNumber}</td><td>{v.partyName || v.expenseCategory}</td><td>{v.paymentChannel}</td><td className={`text-right ${mono}`}>{formatPaisa(v.amountPaisa)}</td><td className={mono}>{fmtShop(v.createdAt)}</td></tr>
           ))}
         </tbody>
       </table>
@@ -217,10 +218,10 @@ function Statements({ isOwner, suppliers, onError }: { isOwner: boolean; supplie
           {st.closingBalancePaisa !== st.cachedBalancePaisa && <span className="tz-pill tz-pill-danger ml-2">Balance cache differs from the ledger: run the chain check</span>}
           {isOwner && st.partyType === "CUSTOMER" && <CreditLimit key={st.partyId} id={st.partyId} name={st.partyName} onError={onError} />}
           <table className="tz-table mt-2">
-            <thead><tr className="text-left"><th>At (UTC)</th><th>Type</th><th>Ref</th><th className="text-right">Debit</th><th className="text-right">Credit</th><th className="text-right">Balance</th></tr></thead>
+            <thead><tr className="text-left"><th>At</th><th>Type</th><th>Ref</th><th className="text-right">Debit</th><th className="text-right">Credit</th><th className="text-right">Balance</th></tr></thead>
             <tbody>
               {st.rows.map((r) => (
-                <tr key={r.id} className="border-t"><td className={mono}>{r.createdAt}</td><td>{displayText(r.refType)}</td><td className={mono}>{r.refNumber}</td>
+                <tr key={r.id} className="border-t"><td className={mono}>{fmtShop(r.createdAt)}</td><td>{displayText(r.refType)}</td><td className={mono}>{r.refNumber}</td>
                   <td className={`text-right ${mono}`}>{r.debitPaisa ? formatPaisa(r.debitPaisa) : ""}</td><td className={`text-right ${mono}`}>{r.creditPaisa ? formatPaisa(r.creditPaisa) : ""}</td>
                   <td className={`text-right ${mono}`}>{formatPaisa(r.runningBalancePaisa)}</td></tr>
               ))}
@@ -258,11 +259,11 @@ function Reports({ onError }: ErrProps) {
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <table className="tz-table tz-card self-start overflow-hidden">
-        <thead><tr className="text-left"><th>Shift</th><th>Cashier</th><th>Opened (UTC)</th><th>Status</th><th /></tr></thead>
+        <thead><tr className="text-left"><th>Shift</th><th>Cashier</th><th>Opened</th><th>Status</th><th /></tr></thead>
         <tbody>
           {list.map((s) => (
             <tr key={s.id} className="border-t">
-              <td className={mono}>{s.id}</td><td>{s.cashierName}</td><td className={mono}>{s.openedAt}</td><td>{displayText(s.status)}</td>
+              <td className={mono}>{s.id}</td><td>{s.cashierName}</td><td className={mono}>{fmtShop(s.openedAt)}</td><td>{displayText(s.status)}</td>
               <td>{s.status === "CLOSED_LOCKED" ? <button className="tz-link" onClick={() => void tf.report(s.id).then(setRep).catch((e) => onError(message(e)))}>View report</button> : <span className="text-muted">Open</span>}</td>
             </tr>
           ))}

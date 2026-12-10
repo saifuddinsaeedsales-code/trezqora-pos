@@ -501,6 +501,12 @@ pub fn closing_slip(conn: &Connection, r: &CloseResult) -> Result<crate::receipt
         }
     };
     let head: String = r.head_hash.chars().take(16).collect();
+    // Shop-local time (Settings timezone), never UTC; the stored closed_at stays UTC.
+    let tz: String = conn
+        .query_row("SELECT timezone FROM app_settings WHERE id = 1", [], |x| x.get(0))
+        .optional()?
+        .unwrap_or_else(|| "Asia/Karachi".to_string());
+    let closed_local = crate::expiry::local_datetime(&r.closed_at, &tz)?;
     let mut lines = vec![
         Line {
             text: "SHIFT CLOSING (BLIND)".into(),
@@ -508,7 +514,7 @@ pub fn closing_slip(conn: &Connection, r: &CloseResult) -> Result<crate::receipt
             center: true,
         },
         Line {
-            text: format!("SHIFT-{}  {} UTC", r.shift_id, r.closed_at),
+            text: format!("SHIFT-{}  {}", r.shift_id, &closed_local[..16]),
             bold: false,
             center: true,
         },

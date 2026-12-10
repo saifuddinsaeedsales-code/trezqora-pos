@@ -82,6 +82,8 @@ pub struct StatusDto {
     counter_code: Option<String>,
     /// R2-A: the signed licence profile (read-only).
     entitlements: Option<trezqora_core::entitlement::EntitlementView>,
+    /// The shop timezone (Settings); the UI shows every time in it.
+    shop_timezone: Option<String>,
 }
 
 fn status_of(g: &Inner) -> StatusDto {
@@ -107,6 +109,7 @@ fn status_of(g: &Inner) -> StatusDto {
         locked: g.session.is_locked(),
         counter_code: g.ctx.as_ref().map(|c| c.env.counter_code.clone()),
         entitlements: st.as_ref().map(|s| s.entitlements.clone()),
+        shop_timezone: st.as_ref().map(|s| s.shop_timezone.clone()),
     }
 }
 

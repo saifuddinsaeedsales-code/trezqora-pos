@@ -438,16 +438,16 @@ pub fn render_pdf(conn: &Connection, po: &Po) -> Result<Vec<u8>> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let sup = suppliers::get(conn, po.supplier_id)?;
+    // Shop-local time (Settings timezone), never UTC; the stored timestamps stay UTC.
+    let tz: String = conn.query_row("SELECT timezone FROM app_settings WHERE id = 1", [], |r| r.get(0))?;
+    let stamp = po.approved_at.clone().unwrap_or_else(|| po.created_at.clone());
+    let date_text = crate::expiry::local_datetime(&stamp, &tz)?[..16].to_string();
     let mut lines = vec![
         Line::bold(name, 16),
         Line::plain(format!("{addr}  {phone}")),
         Line::plain(""),
         Line::bold(format!("PURCHASE ORDER {}", po.po_number), 13),
-        Line::plain(format!(
-            "Date (UTC): {}   Status: {}",
-            po.approved_at.clone().unwrap_or_else(|| po.created_at.clone()),
-            po.status
-        )),
+        Line::plain(format!("Date: {}   Status: {}", date_text, po.status)),
         Line::plain(format!(
             "Supplier: {} ({})  WhatsApp: {}",
             sup.name, sup.supplier_code, sup.whatsapp_phone

@@ -7,7 +7,7 @@
  * compiles that branch out, so this module is not in its bundle.
  * Names, codes and numbers are invented: no real patient, licence, phone or CNIC data.
  */
-import { DEMO_ZONES, addDaysTo, resolveDays, shopDate } from "./shopday";
+import { DEMO_ZONES, addDaysTo, resolveDays, shopDate, shopDateTime } from "./shopday";
 
 /** Marker checked by tests: must never appear in the Tauri production bundle. */
 export const MOCK_MARKER = "TREZQORA_DEMO_MOCK_V1";
@@ -218,7 +218,7 @@ function receipt(number: string) {
   const lr = (l: string, r: string) => l.slice(0, W - r.length - 1).padEnd(W - r.length) + r;
   const lines: [string, boolean, boolean][] = [
     ["DEMO PHARMACY", true, true], ["DEMO address line", false, true], ["*** REPRINT (DEMO DATA) ***", true, true], ["-".repeat(W), false, false],
-    [`Invoice ${inv.invoiceNumber}`, true, false], [`Date ${inv.createdAt} UTC`, false, false], [`Cashier: ${inv.cashier}`, false, false],
+    [`Invoice ${inv.invoiceNumber}`, true, false], [`Date ${shopDateTime(inv.createdAt, demoSettings.timezone)}`, false, false], [`Cashier: ${inv.cashier}`, false, false],
   ];
   if (inv.customerName) lines.push([`Customer: ${inv.customerName}`, false, false]);
   lines.push(["-".repeat(W), false, false]);
@@ -463,6 +463,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     boot: "READY", error: null, machineId: "DEMO-MACHINE-0000", vendorKeyConfigured: false, plan: "DEMO", licenseState: "DEMO",
     licenseDaysLeft: 99, clockState: "OK", postingAllowed: true, user: current ? pub(current) : null, locked: current ? locked : false, counterCode: "C1",
     entitlements: previewEntitlements(),
+    shopTimezone: demoSettings.timezone,
   }),
   login: (a) => {
     const u = USERS.find((x) => x.username === String(a.username ?? "").trim().toLowerCase());
