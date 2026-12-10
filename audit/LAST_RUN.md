@@ -1,6 +1,6 @@
 # LAST RUN: R2-B plan only (AED and SAR currency)
 
-Date: 2026-12-10. Branch: `claude/r2b-plan` from `main` at `38bfcc6`.
+Date: 2026-12-10. Branch: `claude/festive-franklin-s8kkdv` from `main` at `38bfcc6`.
 
 ## What was done
 * Added `docs/R2B_PLAN.md`: PKR/Rs/rounding inventory (Rust and UI, with file:line), ordered patches B1-B8
