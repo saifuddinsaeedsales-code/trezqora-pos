@@ -131,6 +131,7 @@ fn b1_posting_entry_points_fail_closed_under_a_clock_rollback() {
                 payment_channel: "CASH".into(),
                 amount_paisa: 100,
                 notes: String::new(),
+                owner_pin: String::new(),
             },
             &now,
         ),
@@ -147,6 +148,7 @@ fn b1_posting_entry_points_fail_closed_under_a_clock_rollback() {
                 payment_channel: "CASH".into(),
                 amount_paisa: 100,
                 notes: String::new(),
+                owner_pin: String::new(),
             },
             &now,
         ),
@@ -520,6 +522,7 @@ fn m3d_fully_paid_credit_invoice_still_refunds_to_the_credit_account() {
             payment_channel: "CASH".into(),
             amount_paisa: 1_000,
             notes: String::new(),
+            owner_pin: String::new(),
         },
         &f.now(),
     )
@@ -1111,6 +1114,7 @@ fn t4_rows_with_the_old_wording_still_verify_unchanged() {
             payment_channel: "CASH".into(),
             amount_paisa: 100,
             notes: notes.clone(),
+            owner_pin: String::new(),
         },
         &f.now(),
     )

@@ -6,13 +6,13 @@ import { formatPaisa } from "../lib/td";
 import { rupeesToPaisa, tp, type Supplier } from "../lib/tp";
 import { ts, type Customer, type Shift } from "../lib/ts";
 import {
-  DENOMINATIONS, VOUCHER_CHANNELS, countedPaisa, statusColor, tf, toDenominations,
+  DENOMINATIONS, VOUCHER_CHANNELS, countedPaisa, expenseNeedsPin, statusColor, tf, toDenominations,
   type CloseResult, type ShiftReport, type ShiftSummary, type Statement, type Voucher, type VoucherInput,
 } from "../lib/tf";
 import { recovery } from "../lib/reports";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { NoRight, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
+import { NoRight, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 
 const TABS = ["Blind closing", "Customer Credit recovery", "Expense", "Supplier payment", "Statements", "Shift reports"] as const;
 type Tab = (typeof TABS)[number];
@@ -34,9 +34,9 @@ export default function Tf01({ initialTab, intent }: EntryProps = {}) {
     <div className="mx-auto max-w-5xl">
       <ErrorBar text={err} />
       {tab === "Blind closing" && <Closing onError={setErr} />}
-      {tab === "Customer Credit recovery" && <VoucherForm kind="CRV" onError={setErr} />}
-      {tab === "Expense" && <VoucherForm kind="EXPENSE" onError={setErr} />}
-      {tab === "Supplier payment" && isOwner && <VoucherForm kind="SPV" onError={setErr} />}
+      {tab === "Customer Credit recovery" && <VoucherForm kind="CRV" isOwner={isOwner} onError={setErr} />}
+      {tab === "Expense" && <VoucherForm kind="EXPENSE" isOwner={isOwner} onError={setErr} />}
+      {tab === "Supplier payment" && isOwner && <VoucherForm kind="SPV" isOwner={isOwner} onError={setErr} />}
       {tab === "Statements" && <Statements isOwner={isOwner} suppliers={intent === "supplier" && isOwner} onError={setErr} />}
       {tab === "Shift reports" && isOwner && <Reports onError={setErr} />}
     </div>
@@ -150,23 +150,26 @@ function PartyPicker({ kind, onPick, onError }: { kind: "CRV" | "SPV"; onPick: (
   );
 }
 
-function VoucherForm({ kind, onError }: { kind: "CRV" | "SPV" | "EXPENSE" } & ErrProps) {
+function VoucherForm({ kind, isOwner, onError }: { kind: "CRV" | "SPV" | "EXPENSE"; isOwner: boolean } & ErrProps) {
   const [party, setParty] = useState<{ id: number; name: string; balance: number } | null>(null);
   const [channel, setChannel] = useState<string>("CASH");
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("");
   const [notes, setNotes] = useState("");
+  const [pin, setPin] = useState("");
   const [list, setList] = useState<Voucher[]>([]);
   const [last, setLast] = useState<Voucher | null>(null);
   const load = useCallback(() => tf.vouchers().then(setList).catch((e) => onError(message(e))), [onError]);
   useEffect(() => { void load(); }, [load]);
   const paisa = rupeesToPaisa(amount);
-  const ok = paisa !== null && paisa > 0 && (kind === "EXPENSE" ? category.trim() !== "" : party !== null);
+  const needsPin = expenseNeedsPin(kind, channel, isOwner);
+  const ok = paisa !== null && paisa > 0 && (kind === "EXPENSE" ? category.trim() !== "" : party !== null) && (!needsPin || pin !== "");
   useUnsaved("voucher", party !== null || [amount, notes, category].some((v) => v.trim() !== ""));
   const post = () => {
     if (!ok) return;
-    const input: VoucherInput = { kind, partyId: party?.id ?? null, expenseCategory: kind === "EXPENSE" ? category : "", paymentChannel: channel, amountPaisa: paisa ?? 0, notes };
-    tf.post(input).then((v) => { setLast(v); setAmount(""); setNotes(""); setCategory(""); setParty(null); onError(""); void load(); }).catch((e) => onError(message(e)));
+    const input: VoucherInput = { kind, partyId: party?.id ?? null, expenseCategory: kind === "EXPENSE" ? category : "", paymentChannel: channel, amountPaisa: paisa ?? 0, notes, ownerPin: needsPin ? pin : "" };
+    // The PIN is cleared after every attempt, so it is never left on screen or sent twice.
+    tf.post(input).then((v) => { setLast(v); setAmount(""); setNotes(""); setCategory(""); setParty(null); setPin(""); onError(""); void load(); }).catch((e) => { setPin(""); setLast(null); onError(message(e)); });
   };
   const title = kind === "CRV" ? "Customer Credit recovery (CRV)" : kind === "SPV" ? "Supplier payment (SPV)" : "Shift expense";
   const type = kind === "CRV" ? "CRV_CUSTOMER_RECEIPT" : kind === "SPV" ? "SPV_SUPPLIER_PAYMENT" : "EXPENSE";
@@ -184,9 +187,11 @@ function VoucherForm({ kind, onError }: { kind: "CRV" | "SPV" | "EXPENSE" } & Er
           </select>
           <input className={`${input} w-32 text-right ${mono}`} value={amount} placeholder="Amount PKR" onChange={(e) => setAmount(e.target.value)} />
           <input className={`${input} flex-1`} value={notes} placeholder="Notes (optional)" onChange={(e) => setNotes(e.target.value)} />
+          {needsPin && <PinBox pin={pin} setPin={setPin} />}
           <button className={btn} disabled={!ok} onClick={post}>Post</button>
         </div>
         <p className="text-xs text-muted">Cash vouchers and expenses belong to your open shift and are netted in its blind closing.</p>
+        {kind === "EXPENSE" && <p className="text-xs text-muted">A cash expense cannot be more than the cash in the drawer.{needsPin ? " The Owner types the Owner PIN to approve it." : ""}</p>}
         {last && <p className="tz-alert tz-alert-ok">Posted <b className={mono}>{last.voucherNumber}</b> PKR {formatPaisa(last.amountPaisa)}.</p>}
       </div>
       <table className="tz-table tz-card overflow-hidden">

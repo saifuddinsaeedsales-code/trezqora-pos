@@ -250,6 +250,7 @@ fn r2a_missing_module_refuses_the_posting_entry_points_before_any_other_check_an
                 payment_channel: "CASH".into(),
                 amount_paisa: 100,
                 notes: String::new(),
+                owner_pin: String::new(),
             },
             now,
         )

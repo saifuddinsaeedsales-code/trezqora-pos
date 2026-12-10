@@ -373,9 +373,15 @@ fn history(sd: &Seed) {
             payment_channel: ch.into(),
             amount_paisa: amount,
             notes: "DEMO".into(),
+            owner_pin: String::new(),
         };
         if day % 2 == 0 {
-            finance::post_voucher(&f.ctx, a, &v("EXPENSE", None, "CASH", 25_000, "DEMO tea"), &f.now()).unwrap();
+            // M1: a cashier's cash expense is approved with the Owner PIN.
+            let tea = VoucherInput {
+                owner_pin: OWNER_PIN.into(),
+                ..v("EXPENSE", None, "CASH", 25_000, "DEMO tea")
+            };
+            finance::post_voucher(&f.ctx, a, &tea, &f.now()).unwrap();
         }
         let owed: Vec<(i64, i64)> = sd
             .customers
@@ -801,6 +807,7 @@ fn wf_l_m_n_recovery_payment_expense_and_blind_close_with_variance() {
         payment_channel: ch.into(),
         amount_paisa: amount,
         notes: String::new(),
+        owner_pin: String::new(),
     };
     finance::post_voucher(&f.ctx, b, &v("CRV", Some(cust), "CASH", owed, ""), &f.now()).unwrap();
     assert_eq!(customers::get(&f.ctx.conn, cust).unwrap().current_balance_paisa, 0);
@@ -812,7 +819,12 @@ fn wf_l_m_n_recovery_payment_expense_and_blind_close_with_variance() {
     let sb = suppliers::get(&f.ctx.conn, sup).unwrap().current_balance_paisa;
     finance::post_voucher(&f.ctx, &f.owner, &v("SPV", Some(sup), "BANK_ONLINE", 50_000, ""), &f.now()).unwrap();
     assert_eq!(suppliers::get(&f.ctx.conn, sup).unwrap().current_balance_paisa, sb - 50_000);
-    finance::post_voucher(&f.ctx, b, &v("EXPENSE", None, "CASH", 15_000, "DEMO fuel"), &f.now()).unwrap();
+    // M1: a cashier's cash expense is approved with the Owner PIN.
+    let fuel = VoucherInput {
+        owner_pin: OWNER_PIN.into(),
+        ..v("EXPENSE", None, "CASH", 15_000, "DEMO fuel")
+    };
+    finance::post_voucher(&f.ctx, b, &fuel, &f.now()).unwrap();
     // Blind close 500 rupees short in cash: shift report shows a SHORT on cash, others balanced.
     let sh = shift::current(&f.ctx.conn, f.ctx.env.counter_id, b.id).unwrap().unwrap();
     let e = shift::expected_for(&f.ctx.conn, sh.id).unwrap();
@@ -1019,6 +1031,7 @@ fn wf_q_cashier_is_refused_every_owner_only_action() {
                 payment_channel: "CASH".into(),
                 amount_paisa: 1,
                 notes: String::new(),
+                owner_pin: String::new(),
             },
             &now,
         ),

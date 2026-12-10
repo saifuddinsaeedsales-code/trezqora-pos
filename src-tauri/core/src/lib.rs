@@ -72,6 +72,8 @@ mod tests_e2e;
 #[cfg(test)]
 mod tests_localtime;
 #[cfg(test)]
+mod tests_m1_expense;
+#[cfg(test)]
 mod tests_r0;
 #[cfg(test)]
 mod tests_r2a;

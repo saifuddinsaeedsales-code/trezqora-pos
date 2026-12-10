@@ -183,6 +183,7 @@ fn cp09_dashboard_kpis_are_permission_checked_and_match_the_report() {
             payment_channel: "CASH".into(),
             amount_paisa: 300,
             notes: String::new(),
+            owner_pin: String::new(),
         },
         &f.now(),
     )

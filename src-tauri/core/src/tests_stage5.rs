@@ -47,6 +47,7 @@ fn voucher(kind: &str, party: Option<i64>, channel: &str, amount: i64, category:
         payment_channel: channel.into(),
         amount_paisa: amount,
         notes: String::new(),
+        owner_pin: String::new(),
     }
 }
 
