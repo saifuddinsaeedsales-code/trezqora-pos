@@ -64,6 +64,8 @@ fn b1_running_app_refuses_postings_after_clock_set_back_over_24h() {
     let m = medicine(&f, "Demofen", "TABLET", 0, false);
     stock(&f, m, &[("B1-1", "12/28", 100, 0, 1_000, 2_000)]);
     open(&f, &f.owner);
+    // M2: the warning-band sale below must not be dated before the shift opened, so the first bill is 6 h into it.
+    f.clock.set(&add_secs(&f.now(), 6 * 3600).unwrap());
     sell(&f, &f.owner, sale(vec![line(m, 1)])).unwrap();
     let before = footprint(&f);
     f.clock.set(&add_secs(&f.now(), -48 * 3600).unwrap());

@@ -272,6 +272,7 @@ pub fn create_medicine(
     require_primary(conn, env)?;
     crate::db::posting(
         conn,
+        env,
         now,
         |_| false,
         || {
@@ -299,6 +300,7 @@ pub fn update_medicine(
     input.validate()?;
     crate::db::posting(
         conn,
+        env,
         now,
         |_| false,
         || {
@@ -368,6 +370,7 @@ pub fn set_medicine_active(conn: &Connection, env: &Env, user_id: i64, id: i64, 
     require_primary(conn, env)?;
     crate::db::posting(
         conn,
+        env,
         now,
         |_| false,
         || {
@@ -429,6 +432,7 @@ pub fn add_barcode(conn: &Connection, env: &Env, user_id: i64, medicine_id: i64,
     require_primary(conn, env)?;
     crate::db::posting(
         conn,
+        env,
         now,
         |_| false,
         || {
@@ -456,6 +460,7 @@ pub fn remove_barcode(conn: &Connection, env: &Env, user_id: i64, barcode_id: i6
     require_primary(conn, env)?;
     crate::db::posting(
         conn,
+        env,
         now,
         |_| false,
         || {

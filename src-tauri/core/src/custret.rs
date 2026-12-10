@@ -210,7 +210,10 @@ pub fn post(ctx: &CoreContext, u: &AuthUser, input: &CustomerReturnInput, now: &
     }
     let number = resolve_number(ctx, &input.invoice_ref)?;
     let inv = load(conn, &number)?;
-    shift::require_open(conn, ctx.env.counter_id, u.id)?;
+    let open_shift = shift::require_open(conn, ctx.env.counter_id, u.id)?;
+    // The 24 h clock refusal keeps priority over the M2 opened_at refusal.
+    crate::guard::check(conn, now)?;
+    shift::ensure_not_before_open(&open_shift, now)?;
     // Approval: a cashier with pos_return approves their own return; everyone else needs the Owner PIN, checked
     // in its own step so failed attempts and the lockout survive a later rollback.
     let approved_by = if !u.is_owner() && u.permissions.pos_return {
@@ -229,7 +232,13 @@ pub fn post(ctx: &CoreContext, u: &AuthUser, input: &CustomerReturnInput, now: &
         approve_with_owner_pin(conn, &ctx.env, owner, &input.owner_pin, "CUSTOMER_RETURN", &inv.invoice_number, now)?;
         owner
     };
-    crate::db::posting(conn, now, |_| false, || post_inner(ctx, u, &inv, input, &mode, approved_by, now))
+    crate::db::posting(
+        conn,
+        &ctx.env,
+        now,
+        |_| false,
+        || post_inner(ctx, u, &inv, input, &mode, approved_by, now),
+    )
 }
 
 fn post_inner(
@@ -244,6 +253,7 @@ fn post_inner(
     let conn = &ctx.conn;
     let env = &ctx.env;
     let shift = shift::require_open(conn, env.counter_id, u.id)?;
+    shift::ensure_not_before_open(&shift, now)?;
     if input.lines.is_empty() {
         return Err(CoreError::Invalid("choose at least one item to return".into()));
     }

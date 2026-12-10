@@ -163,6 +163,7 @@ pub fn create_draft(ctx: &CoreContext, u: &AuthUser, input: &PoInput, now: &str)
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -201,6 +202,7 @@ pub fn update_draft(ctx: &CoreContext, u: &AuthUser, id: i64, input: &PoInput, n
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -251,6 +253,7 @@ pub fn approve(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, id: i64, now: &
     auth::approve_with_owner_pin(conn, &ctx.env, u.id, owner_pin, "PO_APPROVE", &po.po_number, now)?;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -288,6 +291,7 @@ pub fn cancel(ctx: &CoreContext, u: &AuthUser, id: i64, reason: &str, now: &str)
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -834,6 +838,7 @@ pub fn finish_auto_pos(ctx: &CoreContext, u: &AuthUser, plan: AutoPoPlan, now: &
     let live_sql = AUTO_PO_CANDIDATES_SQL.replace("ORDER BY m.id", "AND m.id = ?1");
     let created = crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {

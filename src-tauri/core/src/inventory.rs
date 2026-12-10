@@ -332,6 +332,7 @@ pub fn start_count(ctx: &CoreContext, u: &AuthUser, medicine_ids: &[i64], now: &
     let env = &ctx.env;
     let id = crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -490,6 +491,7 @@ pub fn record_counts(ctx: &CoreContext, u: &AuthUser, id: i64, entries: &[CountE
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -543,6 +545,7 @@ pub fn approve_count(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, id: i64, 
     approve_with_owner_pin(conn, env, u.id, owner_pin, "CYCLE_COUNT_APPROVAL", &number, now)?;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -635,6 +638,7 @@ pub fn refresh_count(ctx: &CoreContext, u: &AuthUser, id: i64, now: &str) -> Res
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {

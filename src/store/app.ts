@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { mergeLiveStatus } from "../lib/clockPoll";
 import { profileApi, type PharmacyProfile } from "../lib/profile";
 import { setLicensedModules } from "../lib/tcodes";
 import { setShopTimezone } from "../lib/shopday";
@@ -49,6 +50,8 @@ interface S {
   setLedger: (l: LedgerCheck | null) => void;
   error: string | null;
   refresh: () => Promise<void>;
+  /** M2: re-reads only the clock/licence/posting flags; never clears the user, an error or any screen state. */
+  pollStatus: () => Promise<void>;
   loadTx01: () => Promise<void>;
   addLine: (qty: number, query: string, open?: boolean) => void;
   takePending: () => PendingItem[];
@@ -105,6 +108,15 @@ export const useApp = create<S>((set, get) => ({
       set(status.user ? { status, error: null } : { status, error: null, ledger: null, shift: undefined, tx01: null, profile: null, homeTab: "front", draftGate: null, resumed: null });
     } catch (e) {
       set({ error: message(e) });
+    }
+  },
+  pollStatus: async () => {
+    try {
+      const fresh = await api.status();
+      const next = mergeLiveStatus(get().status, fresh);
+      if (next !== get().status) set({ status: next });
+    } catch {
+      // A failed background read keeps the last known status; the next poll tries again.
     }
   },
   loadTx01: async () => {

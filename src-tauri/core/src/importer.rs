@@ -532,7 +532,7 @@ pub fn commit(conn: &Connection, env: &Env, req: &CommitRequest<'_>, now: &str) 
     // Fail fast before the PIN step; db::posting re-checks inside the transaction.
     crate::guard::check(conn, now)?;
     auth::approve_with_owner_pin(conn, env, owner_id, owner_pin, "BULK_IMPORT", &digest[..16], now)?;
-    crate::db::posting(conn, now, |_| false, || post_import(conn, env, owner_id, &rows, &digest, now))
+    crate::db::posting(conn, env, now, |_| false, || post_import(conn, env, owner_id, &rows, &digest, now))
 }
 
 fn post_import(conn: &Connection, env: &Env, owner_id: i64, rows: &[ParsedRow], digest: &str, now: &str) -> Result<ImportResult> {

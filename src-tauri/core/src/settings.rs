@@ -61,7 +61,7 @@ fn keep_auth(e: &CoreError) -> bool {
 /// shop-wide Owner writes this does not need the primary counter: these settings belong to the counter they are set on.
 fn owner_pin_local<T>(ctx: &CoreContext, u: &AuthUser, pin: &str, action: &str, now: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     perms::owner_write(ctx, u, action)?;
-    crate::db::posting(&ctx.conn, now, keep_auth, || {
+    crate::db::posting(&ctx.conn, &ctx.env, now, keep_auth, || {
         auth::approve_with_owner_pin(&ctx.conn, &ctx.env, u.id, pin, action, "", now)?;
         f()
     })
@@ -339,7 +339,7 @@ pub fn set_timezone(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, tz: &str, 
     let new = validate_timezone(tz)?;
     perms::owner_write(ctx, u, "SETTINGS_TIMEZONE_SET")?;
     crate::drug::require_primary(&ctx.conn, &ctx.env)?;
-    crate::db::posting(&ctx.conn, now, keep_auth, || {
+    crate::db::posting(&ctx.conn, &ctx.env, now, keep_auth, || {
         let old: String = ctx
             .conn
             .query_row("SELECT timezone FROM app_settings WHERE id = 1", [], |r| r.get(0))?;

@@ -460,6 +460,7 @@ pub fn start_pairing(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, now: &str
     }
     crate::db::posting(
         &ctx.conn,
+        &ctx.env,
         now,
         |e| matches!(e, CoreError::Auth(_)),
         || {
@@ -582,6 +583,7 @@ pub fn pair_confirm(ctx: &CoreContext, s: &mut PairingSession, c: &PairConfirm, 
     let chain_secret = ctx.chain_master_secret()?;
     let (counter_id, code, primary_machine, pharmacy) = crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -779,6 +781,7 @@ pub fn deactivate_counter(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, coun
     }
     crate::db::posting(
         &ctx.conn,
+        &ctx.env,
         now,
         |e| matches!(e, CoreError::Auth(_)),
         || {

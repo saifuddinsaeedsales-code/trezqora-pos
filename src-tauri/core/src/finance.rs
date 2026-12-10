@@ -102,8 +102,13 @@ pub fn post_voucher(ctx: &CoreContext, u: &AuthUser, input: &VoucherInput, now: 
     let env = &ctx.env;
     let cash_expense = input.kind == "EXPENSE" && input.payment_channel == "CASH";
     let approver = if cash_expense && !u.is_owner() {
-        if shift::current(conn, env.counter_id, u.id)?.is_none() {
-            return Err(no_shift());
+        match shift::current(conn, env.counter_id, u.id)? {
+            None => return Err(no_shift()),
+            // Refused before the PIN step, so a bad clock costs no approval attempt.
+            Some(s) => {
+                crate::guard::check(conn, now)?; // the 24 h clock refusal keeps priority
+                shift::ensure_not_before_open(&s, now)?
+            }
         }
         if input.owner_pin.is_empty() {
             return Err(CoreError::Invalid("Owner PIN is required for a cash expense".into()));
@@ -126,10 +131,14 @@ pub fn post_voucher(ctx: &CoreContext, u: &AuthUser, input: &VoucherInput, now: 
     };
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
             let open = shift::current(conn, env.counter_id, u.id)?;
+            if let Some(s) = &open {
+                shift::ensure_not_before_open(s, now)?;
+            }
             if open.is_none() && (input.payment_channel == "CASH" || input.kind == "EXPENSE") {
                 return Err(no_shift());
             }

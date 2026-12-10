@@ -221,6 +221,7 @@ pub fn set_listen_lan(ctx: &CoreContext, u: &crate::auth::AuthUser, owner_pin: &
     }
     crate::db::posting(
         &ctx.conn,
+        &ctx.env,
         now,
         |e| matches!(e, CoreError::Auth(_)),
         || {

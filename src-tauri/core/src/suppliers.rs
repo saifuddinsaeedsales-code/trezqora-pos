@@ -94,6 +94,7 @@ pub fn create(ctx: &CoreContext, u: &AuthUser, input: &SupplierInput, now: &str)
     let s = clean(input)?;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -119,6 +120,7 @@ pub fn update(ctx: &CoreContext, u: &AuthUser, id: i64, expected_version: i64, i
     let s = clean(input)?;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {

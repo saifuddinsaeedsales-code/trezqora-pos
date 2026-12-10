@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import TrezqoraLogo from "../brand/TrezqoraLogo";
+import { STATUS_POLL_MS } from "../lib/clockPoll";
 import { closeTopLayer, useEscLayer } from "../lib/guard";
 import { ALL_TCODES, BRANCHES } from "../lib/tcodes";
 import { HOME, OWNER_PANEL, useApp } from "../store/app";
@@ -27,7 +28,7 @@ const isTextField = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.tagName === "INPUT");
 
 export default function Shell() {
-  const { status, screen, homeTab, navKey, leave, loadShift, loadProfile } = useApp();
+  const { status, screen, homeTab, navKey, leave, loadShift, loadProfile, pollStatus } = useApp();
   const front = screen === HOME && homeTab === "front";
   const isOwner = status?.user?.role === "OWNER";
 
@@ -59,6 +60,13 @@ export default function Shell() {
 
   useEffect(() => { void loadShift(); }, [loadShift, navKey]);
   useEffect(() => { void loadProfile(); }, [loadProfile, navKey]);
+  // M2: the core re-evaluates the clock for "now" on every status read; reading it on each screen change and once a
+  // minute puts a mid-session clock rollback into the same banner the boot path shows.
+  useEffect(() => { void pollStatus(); }, [pollStatus, navKey]);
+  useEffect(() => {
+    const t = setInterval(() => void pollStatus(), STATUS_POLL_MS);
+    return () => clearInterval(t);
+  }, [pollStatus]);
 
   const banner =
     status && !status.postingAllowed

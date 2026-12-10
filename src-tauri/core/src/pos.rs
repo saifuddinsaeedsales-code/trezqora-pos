@@ -622,13 +622,14 @@ pub fn post_sale(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) 
     require_pos(u)?;
     ctx.ensure_module(crate::entitlement::Module::Pos)?;
     ctx.ensure_posting_allowed()?;
-    crate::db::posting(&ctx.conn, now, |_| false, || post_inner(ctx, u, input, now))
+    crate::db::posting(&ctx.conn, &ctx.env, now, |_| false, || post_inner(ctx, u, input, now))
 }
 
 fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> Result<SaleResult> {
     let conn = &ctx.conn;
     let env = &ctx.env;
     let shift = shift::require_open(conn, env.counter_id, u.id)?;
+    shift::ensure_not_before_open(&shift, now)?;
     let today = local_today(conn, now)?;
     let priced = price(conn, input, &today)?;
     let q = &priced.quote;
@@ -962,6 +963,7 @@ pub fn hold(ctx: &CoreContext, u: &AuthUser, customer_id: Option<i64>, cart_json
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -1006,6 +1008,7 @@ pub fn recall_held(ctx: &CoreContext, u: &AuthUser, id: i64, now: &str) -> Resul
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {

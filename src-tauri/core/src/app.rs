@@ -738,6 +738,23 @@ impl CoreContext {
             s.license_days_left = days;
         }
         s.posting_allowed = s.posting_allowed && crate::guard::check(&self.conn, now).is_ok();
+        // M2: report the clock as of `now`, not the boot-time copy, so a mid-session rollback shows the same banner
+        // the boot path shows. Same pure rule as boot (`clock::evaluate`); a boot-time LOCKED stays LOCKED.
+        if self.clock_state != ClockState::Locked {
+            let stored: Option<(String, String)> = self
+                .conn
+                .query_row(
+                    "SELECT highest_tx_timestamp, clock_state FROM license_state WHERE id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok();
+            if let Some((highest, state)) = stored {
+                if let Ok(c) = clock::evaluate(now, &highest, ClockState::parse(&state)) {
+                    s.clock_state = c.state.as_str().into();
+                }
+            }
+        }
         s.shop_timezone = self
             .conn
             .query_row("SELECT timezone FROM app_settings WHERE id = 1", [], |r| r.get(0))

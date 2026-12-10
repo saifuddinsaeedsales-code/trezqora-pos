@@ -87,6 +87,7 @@ pub fn save_rule(conn: &Connection, env: &Env, owner_id: i64, owner_pin: &str, i
     auth::approve_with_owner_pin(conn, env, owner_id, owner_pin, "DISCOUNT_MATRIX_EDIT", &input.scope_type, now)?;
     crate::db::posting(
         conn,
+        env,
         now,
         |_| false,
         || {

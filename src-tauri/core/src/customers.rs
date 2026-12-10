@@ -104,6 +104,7 @@ pub fn create(ctx: &CoreContext, u: &AuthUser, input: &CustomerInput, now: &str)
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -143,6 +144,7 @@ pub fn set_credit_limit(ctx: &CoreContext, u: &AuthUser, id: i64, limit_paisa: i
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {

@@ -29,7 +29,7 @@ fn owner_pin_write<T>(
 ) -> Result<T> {
     perms::owner_write(ctx, u, action)?;
     require_primary(&ctx.conn, &ctx.env)?;
-    crate::db::posting(&ctx.conn, now, keep_auth, || {
+    crate::db::posting(&ctx.conn, &ctx.env, now, keep_auth, || {
         auth::approve_with_owner_pin(&ctx.conn, &ctx.env, u.id, pin, action, reference, now)?;
         f()
     })
