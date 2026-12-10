@@ -56,3 +56,39 @@ pub fn log(
     )?;
     Ok(id)
 }
+
+/// Before/after list for master-data change logs (M4): "version N -> N+1", then `field: old -> new` for each
+/// field whose value really changed, joined by "; ". Text is quoted with Rust's debug escaping, so a ";", "->"
+/// or quote inside a value cannot look like another field.
+pub(crate) struct Changes(Vec<String>);
+
+impl Changes {
+    pub(crate) fn new(old_version: i64) -> Self {
+        Changes(vec![format!("version {} -> {}", old_version, old_version + 1)])
+    }
+    pub(crate) fn text(&mut self, field: &str, old: &str, new: &str) {
+        if old != new {
+            self.0.push(format!("{field}: {old:?} -> {new:?}"));
+        }
+    }
+    pub(crate) fn int(&mut self, field: &str, old: i64, new: i64) {
+        if old != new {
+            self.0.push(format!("{field}: {old} -> {new}"));
+        }
+    }
+    pub(crate) fn flag(&mut self, field: &str, old: bool, new: bool) {
+        if old != new {
+            self.0.push(format!("{field}: {old} -> {new}"));
+        }
+    }
+    /// Optional id: empty shows as `none`.
+    pub(crate) fn opt_id(&mut self, field: &str, old: Option<i64>, new: Option<i64>) {
+        if old != new {
+            let show = |v: Option<i64>| v.map_or_else(|| "none".to_string(), |i| i.to_string());
+            self.0.push(format!("{field}: {} -> {}", show(old), show(new)));
+        }
+    }
+    pub(crate) fn details(&self) -> String {
+        self.0.join("; ")
+    }
+}

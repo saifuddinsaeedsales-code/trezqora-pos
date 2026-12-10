@@ -26,8 +26,7 @@ Stage 1 (foundation, licensing, security core), Stage 2 (TD01 Drug Master, kits,
 
 After the stages (details and dates in `DECISIONS.md`):
 - Done: UI Rounds 1-4, Capsule Round, Audit Fix Round (accepted 8 Dec 2026), CP-30 (draft bill resume), R0 (indexes, off-lock backup/verifier/Auto-PO, scheduled backup, retention), R1 (TV09 Settings, LD-4 English receipts for new installs, shop timezone), R2-A (signed entitlements; LD-3 approved for R2-A only), day-cut fix, shop-local time display.
-- Done from `docs/PRINCIPLES_GAP_REPORT.md` section (c): M1 (cash expense: Owner PIN for non-Owner, drawer cap), M2 (in-session clock rollback: one WARNING + `CLOCK_WARNING`, no bill before shift open), M3 (restore refuses a backup that would drop posted records).
-- Not started: M4 (before/after values in master-data change logs).
+- Done from `docs/PRINCIPLES_GAP_REPORT.md` section (c): M1 (cash expense: Owner PIN for non-Owner, drawer cap), M2 (in-session clock rollback: one WARNING + `CLOCK_WARNING`, no bill before shift open), M3 (restore refuses a backup that would drop posted records), M4 (before/after values in `MEDICINE_UPDATED` / `SUPPLIER_UPDATED` change logs).
 - R2-B and R2-C: the Owner approved the order (R2-B, then R2-C) on 10 Dec 2026; each starts only after the Owner accepts its plan.
 - Keygen: the Owner says a keygen exists outside this repo; its compatibility with `docs/ENTITLEMENT_CONTRACT.md` is not yet checked.
 - On hold / awaiting the Owner: LD-4 migration of existing installs' receipt language (plan named in `DECISIONS.md`; that file is not in this repo), AED/SAR 0.05 rounding (proposed only), CI actions pinned to commit SHAs before first release (open item).
@@ -38,7 +37,7 @@ security, testing). The Owner is not a programmer.
 
 Roadmap, one item at a time:
 1. Flaky lan_net test: DONE (PR #25). M1, M2, M3: DONE.
-2. M4 (docs/PRINCIPLES_GAP_REPORT.md)
+2. M4 (docs/PRINCIPLES_GAP_REPORT.md): DONE.
 3. R2-B, then R2-C, then R3 (plan first, wait for approval)
 4. CI installer smoke check
 5. Cashier and Owner manuals, Windows test checklist
@@ -47,7 +46,8 @@ Roadmap, one item at a time:
 
 For every task: read the code first and cite file:line; write a
 failing test first, then the smallest fix; review your own change as
-a hostile auditor; run all gates; new branch and draft PR.
+a hostile auditor; run all gates; new branch and draft PR; one .patch
+with full SHA-256.
 
 Report: numbered list in simple Roman Urdu, one sentence each, ending
 with what needs the Owner and one next action.

@@ -140,7 +140,12 @@ pub fn update(ctx: &CoreContext, u: &AuthUser, id: i64, expected_version: i64, i
                 "UPDATE suppliers SET name = ?1, whatsapp_phone = ?2, address = ?3, is_active = ?4, entity_version = entity_version + 1 WHERE id = ?5",
                 params![s.name, s.whatsapp_phone, s.address, i64::from(s.is_active), id],
             )?;
-            audit::log(conn, env, "SUPPLIER_UPDATED", Some(u.id), &cur.supplier_code, &s.name, now)?;
+            let mut c = audit::Changes::new(expected_version);
+            c.text("name", &cur.name, &s.name);
+            c.text("whatsapp_phone", &cur.whatsapp_phone, &s.whatsapp_phone);
+            c.text("address", &cur.address, &s.address);
+            c.flag("is_active", cur.is_active, s.is_active);
+            audit::log(conn, env, "SUPPLIER_UPDATED", Some(u.id), &cur.supplier_code, &c.details(), now)?;
             get(conn, id)
         },
     )

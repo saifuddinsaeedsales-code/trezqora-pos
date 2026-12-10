@@ -357,12 +357,34 @@ pub fn update_medicine(
                 "MEDICINE_UPDATED",
                 Some(user_id),
                 &current.product_code,
-                &format!("version {} -> {}", expected_version, expected_version + 1),
+                &medicine_changes(&current.input, input, expected_version),
                 now,
             )?;
             get_medicine(conn, id)
         },
     )
+}
+
+/// M4: "version N -> N+1" plus every column `update_medicine` writes (except `dedup_signature`, which is derived)
+/// whose stored value differs from the value written. `new` is compared exactly as it is written (trimmed text).
+fn medicine_changes(old: &MedicineInput, new: &MedicineInput, version: i64) -> String {
+    let mut c = audit::Changes::new(version);
+    c.text("brand_name", &old.brand_name, new.brand_name.trim());
+    c.text("generic_formula", &old.generic_formula, new.generic_formula.trim());
+    c.text("strength", &old.strength, new.strength.trim());
+    c.text("manufacturer", &old.manufacturer, new.manufacturer.trim());
+    c.text("dosage_form", &old.dosage_form, &new.dosage_form);
+    c.text("storage_temp", &old.storage_temp, &new.storage_temp);
+    c.text("pack_label", &old.pack_label, new.pack_label.trim());
+    c.int("strips_per_box", old.strips_per_box, new.strips_per_box);
+    c.int("ea_per_strip", old.ea_per_strip, new.ea_per_strip);
+    c.int("ml_per_bottle", old.ml_per_bottle, new.ml_per_bottle);
+    c.text("rack_location", &old.rack_location, new.rack_location.trim());
+    c.opt_id("default_supplier_id", old.default_supplier_id, new.default_supplier_id);
+    c.int("min_stock_ea", old.min_stock_ea, new.min_stock_ea);
+    c.int("tax_bp", old.tax_bp, new.tax_bp);
+    c.flag("is_controlled_drug", old.is_controlled_drug, new.is_controlled_drug);
+    c.details()
 }
 
 /// Deactivates/reactivates (medicines are never deleted: posted records reference them).
