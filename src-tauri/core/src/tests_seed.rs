@@ -898,7 +898,7 @@ fn wf_p_backup_of_the_seed_restores_and_verifies() {
     let path = std::path::PathBuf::from(&out.iter().find(|o| o.ok).unwrap().path);
     let name = path.file_name().unwrap().to_string_lossy().to_string();
     let sha = restore::recorded_sha(&f.ctx.conn, &name).unwrap();
-    let chk = restore::check_backup(&sd.s.paths, &path, &sd.s.recovery_code, sha.as_deref()).unwrap();
+    let chk = restore::check_backup(&sd.s.paths, &path, &sd.s.recovery_code, sha.as_deref(), &sd.s.probe).unwrap();
     assert!(chk.ok, "{:?}", chk.checks);
     assert!(chk.checks.iter().any(|c| c.name == "verifier" && c.ok));
     let invoices = q(f, "SELECT count(*) FROM sales_invoices");
@@ -913,7 +913,7 @@ fn wf_p_backup_of_the_seed_restores_and_verifies() {
     } = s;
     let crate::tests_stage2::Fx { _dir, ctx, clock, .. } = f;
     drop(ctx);
-    let done = restore::restore(&paths, &path, &recovery_code, sha.as_deref(), &probe, &clock).unwrap();
+    let done = restore::restore(&paths, &path, &recovery_code, sha.as_deref(), &probe, &clock, None).unwrap();
     assert!(done.ok && done.restored, "{:?}", done.checks);
     let back = crate::app::open_app(&paths, &probe, &pk, &clock).unwrap();
     assert_eq!(

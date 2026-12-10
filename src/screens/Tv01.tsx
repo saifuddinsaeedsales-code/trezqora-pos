@@ -235,6 +235,10 @@ function Vault({ onError, onOk }: P) {
   const [code, setCode] = useState("");
   const [pin, setPin] = useState("");
   const [check, setCheck] = useState<RestoreReport | null>(null);
+  const [typed, setTyped] = useState("");
+  // M3: the only failed check is the rollback check, so the Owner may accept the loss deliberately.
+  const rollbackOnly = !!check && !check.ok && check.rollbackNeeded && check.checks.every((c) => c.ok || c.name === "rollback");
+  const accepted = rollbackOnly && typed.trim() === "REMOVE";
   useEffect(() => { tv.backups().then(setFiles).catch((e) => onError(message(e))); }, [onError]);
   useUnsaved("recovery code", code.trim() !== "" && !check?.restored);
   return (
@@ -243,7 +247,7 @@ function Vault({ onError, onOk }: P) {
         <b>Backups found</b>
         <ul className="mt-2 max-h-60 overflow-auto text-xs">
           {files.map((f) => (
-            <li key={f.path} className={`cursor-pointer border-t p-1 ${path === f.path ? "bg-raised" : ""}`} onClick={() => { setPath(f.path); setCheck(null); }}>
+            <li key={f.path} className={`cursor-pointer border-t p-1 ${path === f.path ? "bg-raised" : ""}`} onClick={() => { setPath(f.path); setCheck(null); setTyped(""); }}>
               <span className={mono}>{f.name}</span> · {(f.sizeBytes / 1024).toFixed(0)} KB · {f.recordedSha ? "SHA-256 recorded" : "no SHA-256 record here"}
             </li>
           ))}
@@ -252,15 +256,30 @@ function Vault({ onError, onOk }: P) {
       </div>
       <div className="space-y-2 tz-section">
         <b>1-Click Disaster Recovery</b>
-        <input className={`${input} w-full`} placeholder="Backup file path" value={path} onChange={(e) => { setPath(e.target.value); setCheck(null); }} />
+        <input className={`${input} w-full`} placeholder="Backup file path" value={path} onChange={(e) => { setPath(e.target.value); setCheck(null); setTyped(""); }} />
         <input className={`${input} w-full`} placeholder="Owner recovery code" value={code} onChange={(e) => setCode(e.target.value)} />
         <div className="flex items-center gap-2">
           <button className={btnLight} disabled={!path || !code} onClick={() => void tv.restoreCheck(path, code).then(setCheck).catch((e) => onError(message(e)))}>Check backup</button>
           <PinBox pin={pin} setPin={setPin} />
-          <button className={btn} disabled={!check?.ok} onClick={() => setAsk(true)}>Restore</button>
-          {ask && <Confirm title="Replace the live database?" text="The backup replaces the live database. The current files are kept beside it." yes="Restore now" onNo={() => setAsk(false)}
-            onYes={() => { setAsk(false); void tv.restore(path, code, pin).then((r) => { setCheck(r); if (r.restored) onOk("Restored. Sign in again."); void refreshStatus(); }).catch((e) => onError(message(e))); }} />}
+          <button className={btn} disabled={!check?.ok && !accepted} onClick={() => setAsk(true)}>Restore</button>
+          {ask && <Confirm title={accepted ? "Remove records and restore?" : "Replace the live database?"}
+            text={accepted
+              ? "Records posted after this backup will be removed from the live database. The current files are kept beside it."
+              : "The backup replaces the live database. The current files are kept beside it."}
+            yes="Restore now" onNo={() => setAsk(false)}
+            onYes={() => { setAsk(false); void tv.restore(path, code, pin, accepted).then((r) => { setCheck(r); setTyped(""); if (r.restored) onOk("Restored. Sign in again."); void refreshStatus(); }).catch((e) => onError(message(e))); }} />}
         </div>
+        {rollbackOnly && (
+          <div role="alert" className="space-y-2 border border-danger p-2 text-xs">
+            <p className="text-danger"><b>Warning: this backup is older than the data on this computer.</b></p>
+            <p>Restoring it removes records posted after the backup was taken:</p>
+            <ul>{check.dropped.map((d) => <li key={d.table}><span className={mono}>{d.table}</span>: {d.rows}</li>)}</ul>
+            <p>The current files are kept beside the restored database. Only the Owner can accept this, with the Owner PIN.</p>
+            <label className="flex items-center gap-2">Type REMOVE to accept:
+              <input className={input} value={typed} onChange={(e) => setTyped(e.target.value)} />
+            </label>
+          </div>
+        )}
         <p className="text-xs text-muted">The backup is checked first (SHA-256, recovery code, integrity, every hash chain and cross-check). Nothing is switched unless all pass.</p>
         {check && <Checks r={check} />}
       </div>

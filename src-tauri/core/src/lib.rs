@@ -76,6 +76,8 @@ mod tests_m1_expense;
 #[cfg(test)]
 mod tests_m2_clock;
 #[cfg(test)]
+mod tests_m3_restore;
+#[cfg(test)]
 mod tests_r0;
 #[cfg(test)]
 mod tests_r2a;

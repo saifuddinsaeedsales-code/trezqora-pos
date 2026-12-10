@@ -242,14 +242,22 @@ pub async fn tv_restore_check(state: State<'_, AppState>, path: String, recovery
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     let sha = restore::recorded_sha(&ctx.conn, &name).map_err(err)?;
-    restore::check_backup(&ctx.paths, Path::new(&path), &recovery_code, sha.as_deref()).map_err(err)
+    restore::check_backup(&ctx.paths, Path::new(&path), &recovery_code, sha.as_deref(), &SystemProbe).map_err(err)
 }
 
-/// 1-Click Disaster Recovery from TV01: Owner PIN, full check, then switch and reopen.
+/// 1-Click Disaster Recovery from TV01: Owner PIN, full check, then switch and reopen. A backup that would remove
+/// records posted after it is refused unless `accept_rollback` is set; the core re-checks Owner role and PIN (M3).
 #[tauri::command]
-pub async fn tv_restore(state: State<'_, AppState>, path: String, recovery_code: String, owner_pin: String) -> Cmd<RestoreReport> {
+pub async fn tv_restore(
+    state: State<'_, AppState>,
+    path: String,
+    recovery_code: String,
+    owner_pin: String,
+    accept_rollback: Option<bool>,
+) -> Cmd<RestoreReport> {
+    let accept_rollback = accept_rollback.unwrap_or(false);
     let mut g = lock(&state)?;
-    let sha = {
+    let (sha, owner_id) = {
         let (ctx, u) = td_ctx(&g)?;
         let now = now_of(&g);
         trezqora_core::perms::owner(&u, "restore").map_err(err)?;
@@ -259,16 +267,33 @@ pub async fn tv_restore(state: State<'_, AppState>, path: String, recovery_code:
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         let sha = restore::recorded_sha(&ctx.conn, &name).map_err(err)?;
-        let dry = restore::check_backup(&ctx.paths, Path::new(&path), &recovery_code, sha.as_deref()).map_err(err)?;
-        if !dry.ok {
+        let dry = restore::check_backup(&ctx.paths, Path::new(&path), &recovery_code, sha.as_deref(), &SystemProbe).map_err(err)?;
+        // Only the rollback check may be overridden, and only with the explicit flag.
+        let blocking = dry
+            .checks
+            .iter()
+            .any(|c| !c.ok && !(accept_rollback && dry.rollback_needed && c.name == "rollback"));
+        if blocking {
             return Ok(dry);
         }
-        sha
+        (sha, u.id)
+    };
+    let approval = restore::RollbackApproval {
+        owner_id,
+        owner_pin: &owner_pin,
     };
     g.session.logout();
     g.ctx = None; // close the database before its file is switched
     let paths = g.paths.clone();
-    let r = restore::restore(&paths, Path::new(&path), &recovery_code, sha.as_deref(), &SystemProbe, &g.clock);
+    let r = restore::restore(
+        &paths,
+        Path::new(&path),
+        &recovery_code,
+        sha.as_deref(),
+        &SystemProbe,
+        &g.clock,
+        accept_rollback.then_some(&approval),
+    );
     g.boot = Boot::NotBooted;
     ensure_boot(&mut g);
     r.map_err(err)
@@ -284,7 +309,7 @@ pub async fn restore_from_backup(state: State<'_, AppState>, path: String, recov
     }
     g.ctx = None;
     let paths = g.paths.clone();
-    let r = restore::restore(&paths, Path::new(&path), &recovery_code, None, &SystemProbe, &g.clock).map_err(err)?;
+    let r = restore::restore_from_backup(&paths, Path::new(&path), &recovery_code, &SystemProbe, &g.clock).map_err(err)?;
     g.boot = Boot::NotBooted;
     ensure_boot(&mut g);
     Ok(r)

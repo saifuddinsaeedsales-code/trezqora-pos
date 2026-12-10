@@ -34,7 +34,8 @@ export interface Issue { kind: string; detail: string }
 export interface VerifierReport { ok: boolean; chainsChecked: number; rowsChecked: number; issues: Issue[] }
 export interface BackupFile { path: string; name: string; sizeBytes: number; recordedSha: string | null }
 export interface Check { name: string; ok: boolean; detail: string }
-export interface RestoreReport { ok: boolean; checks: Check[]; restored: boolean; previousDb: string }
+export interface Dropped { table: string; rows: number }
+export interface RestoreReport { ok: boolean; checks: Check[]; restored: boolean; previousDb: string; rollbackNeeded: boolean; dropped: Dropped[] }
 export interface LanLocal { selfCounterId: number; lanEnabled: boolean; listenLan: boolean; lanPort: number; isPrimary: boolean }
 export interface CounterRow { id: number; counterCode: string; counterName: string; isPrimary: boolean; isActive: boolean; pairedAt: string | null; lastSeenAt: string }
 export interface SyncStatus { at: string; ok: boolean; pushed: number; pulled: number; error: string }
@@ -68,7 +69,8 @@ export const tv = {
   verify: () => invoke<VerifierReport>("tv_verify"),
   backups: () => invoke<BackupFile[]>("tv_backups"),
   restoreCheck: (path: string, recoveryCode: string) => invoke<RestoreReport>("tv_restore_check", { path, recoveryCode }),
-  restore: (path: string, recoveryCode: string, ownerPin: string) => invoke<RestoreReport>("tv_restore", { path, recoveryCode, ownerPin }),
+  restore: (path: string, recoveryCode: string, ownerPin: string, acceptRollback = false) =>
+    invoke<RestoreReport>("tv_restore", { path, recoveryCode, ownerPin, acceptRollback }),
   restoreFromBackup: (path: string, recoveryCode: string) => invoke<RestoreReport>("restore_from_backup", { path, recoveryCode }),
   lanStatus: () => invoke<LanStatus>("lan_status"),
   quarantine: () => invoke<QuarantineRow[]>("lan_quarantine"),

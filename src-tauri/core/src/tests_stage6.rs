@@ -849,12 +849,12 @@ fn restore_verifies_sha_chain_and_code_before_switching() {
     let sha = restore::recorded_sha(&s.f.ctx.conn, &name).unwrap();
     assert!(sha.is_some());
 
-    let good = restore::check_backup(&s.paths, &path, &s.recovery_code, sha.as_deref()).unwrap();
+    let good = restore::check_backup(&s.paths, &path, &s.recovery_code, sha.as_deref(), &s.probe).unwrap();
     assert!(good.ok, "{:?}", good.checks);
     for n in ["sha256", "format", "recovery_code", "integrity", "verifier", "anchor"] {
         assert!(good.checks.iter().any(|c| c.name == n && c.ok), "{n}");
     }
-    let wrong = restore::check_backup(&s.paths, &path, "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF", sha.as_deref()).unwrap();
+    let wrong = restore::check_backup(&s.paths, &path, "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF", sha.as_deref(), &s.probe).unwrap();
     assert!(!wrong.ok);
     // A changed byte fails the recorded SHA-256; without a record the file still fails its own checks.
     let bad = s.paths.data_dir.join("tampered.trezbackup");
@@ -862,9 +862,9 @@ fn restore_verifies_sha_chain_and_code_before_switching() {
     let mid = bytes.len() - 2_000;
     bytes[mid] ^= 0x55;
     std::fs::write(&bad, &bytes).unwrap();
-    let r = restore::check_backup(&s.paths, &bad, &s.recovery_code, sha.as_deref()).unwrap();
+    let r = restore::check_backup(&s.paths, &bad, &s.recovery_code, sha.as_deref(), &s.probe).unwrap();
     assert!(!r.ok && r.checks.iter().any(|c| c.name == "sha256" && !c.ok));
-    assert!(!restore::check_backup(&s.paths, &bad, &s.recovery_code, None).unwrap().ok);
+    assert!(!restore::check_backup(&s.paths, &bad, &s.recovery_code, None, &s.probe).unwrap().ok);
 
     // Live data moves on after the backup.
     sell(&s.f, &s.f.owner, sale(vec![line(m, 1)])).unwrap();
@@ -878,9 +878,11 @@ fn restore_verifies_sha_chain_and_code_before_switching() {
         recovery_code,
         ..
     } = s;
-    let Fx { _dir, ctx, clock, .. } = f;
+    let Fx {
+        _dir, ctx, clock, owner, ..
+    } = f;
     drop(ctx);
-    let failed = restore::restore(&paths, &bad, &recovery_code, sha.as_deref(), &probe, &clock).unwrap();
+    let failed = restore::restore(&paths, &bad, &recovery_code, sha.as_deref(), &probe, &clock, None).unwrap();
     assert!(!failed.ok && !failed.restored);
     let still = app::open_app(&paths, &probe, &pk, &clock).unwrap();
     assert_eq!(
@@ -892,7 +894,15 @@ fn restore_verifies_sha_chain_and_code_before_switching() {
     );
     drop(still);
 
-    let done = restore::restore(&paths, &path, &recovery_code, sha.as_deref(), &probe, &clock).unwrap();
+    // M3: this backup is older than the live data, so a plain restore is refused and nothing is switched.
+    let refused = restore::restore(&paths, &path, &recovery_code, sha.as_deref(), &probe, &clock, None).unwrap();
+    assert!(!refused.ok && !refused.restored && refused.rollback_needed, "{:?}", refused.checks);
+    // Accepted only with the explicit rollback flag and the Owner PIN.
+    let approval = restore::RollbackApproval {
+        owner_id: owner.id,
+        owner_pin: OWNER_PIN,
+    };
+    let done = restore::restore(&paths, &path, &recovery_code, sha.as_deref(), &probe, &clock, Some(&approval)).unwrap();
     assert!(done.ok && done.restored, "{:?}", done.checks);
     assert!(std::path::Path::new(&done.previous_db).exists());
     let back = app::open_app(&paths, &probe, &pk, &clock).unwrap();
@@ -900,6 +910,7 @@ fn restore_verifies_sha_chain_and_code_before_switching() {
     assert_eq!(n("SELECT count(*) FROM sales_invoices"), 1);
     assert_eq!(n("SELECT count(*) FROM audit_log WHERE event_type = 'RESTORE'"), 1);
     assert_eq!(n("SELECT count(*) FROM backup_logs WHERE layer = 'RESTORE'"), 1);
+    assert_eq!(n("SELECT count(*) FROM audit_log WHERE event_type = 'RESTORE_ROLLBACK'"), 1);
     let r = verifier::verify(&back.conn, &back.env.chain_key).unwrap();
     assert!(r.ok, "{:?}", r.issues);
     drop(back);
@@ -915,7 +926,7 @@ fn restore_refuses_a_backup_whose_chain_was_tampered() {
         .unwrap();
     let outcomes = s.f.ctx.run_backup(&s.f.clock).unwrap();
     let path = std::path::PathBuf::from(&outcomes[0].path);
-    let r = restore::check_backup(&s.paths, &path, &s.recovery_code, None).unwrap();
+    let r = restore::check_backup(&s.paths, &path, &s.recovery_code, None, &s.probe).unwrap();
     assert!(!r.ok);
     assert!(
         r.checks.iter().any(|c| c.name == "verifier" && !c.ok && c.detail.contains("CHAIN")),
