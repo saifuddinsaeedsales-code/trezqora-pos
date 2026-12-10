@@ -132,6 +132,8 @@ pub async fn tv_fbr_retry(state: State<'_, AppState>) -> Cmd<FbrRun> {
 pub async fn tv_narcotics_report(state: State<'_, AppState>, from: String, to: String) -> Cmd<Report<NarcoticsRow>> {
     let g = lock(&state)?;
     let (ctx, u) = td_ctx(&g)?;
+    // Blank To = the shop's today, blank From = the first of that month (shop timezone; the PC's clock is never used).
+    let (from, to) = trezqora_core::reports::resolve_days(&ctx.conn, &from, &to, &now_of(&g), true).map_err(err)?;
     tv::narcotics_report(ctx, &u, &from, &to, true).map_err(err)
 }
 

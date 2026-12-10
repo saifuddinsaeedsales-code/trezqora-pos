@@ -11,6 +11,7 @@ import { clockText } from "../lib/deck";
 import { Confirm, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 import { COPY_MAX, loadCopy, resetCopy, saveCopy, type HomeCopy } from "../lib/copy";
 import SettingsTab from "./Settings";
+import { MONTH_HINT } from "../lib/shopday";
 import { profileApi, PROFILE_FIELDS, profileProblems, type PharmacyProfile } from "../lib/profile";
 
 const TABS = ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile", "Screen text", "Settings"] as const;
@@ -138,13 +139,9 @@ function ComplianceTab({ onError, onOk }: P) {
 
 // ------------------------------------------------------------------ Reports
 
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 function Reports({ onError }: P) {
-  const [from, setFrom] = useState(today().slice(0, 8) + "01");
-  const [to, setTo] = useState(today());
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [narc, setNarc] = useState<Report<NarcoticsRow> | null>(null);
   const [rec, setRec] = useState<Report<RecallRow> | null>(null);
   const reveal = (p: string) => tv.reveal(p).catch((e) => onError(message(e)));
@@ -158,6 +155,7 @@ function Reports({ onError }: P) {
           <button className={btn} onClick={() => void tv.narcotics(from, to).then(setNarc).catch((e) => onError(message(e)))}>Build PDF</button>
           {narc?.pdfPath && <button className={btnLight} onClick={() => void reveal(narc.pdfPath)}>Show PDF</button>}
         </div>
+        <p className="mb-2 text-xs text-muted">{MONTH_HINT}</p>
         {narc && (
           <table className="tz-table text-xs">
             <thead><tr className="text-left"><th>Date</th><th>Medicine</th><th>Batch</th><th>Type</th><th>Ref</th><th className="text-right">In</th><th className="text-right">Out</th><th className="text-right">Balance</th><th>Patient / Doctor / Rx</th></tr></thead>

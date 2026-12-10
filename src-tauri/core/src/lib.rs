@@ -62,6 +62,8 @@ mod tests_audit;
 #[cfg(test)]
 mod tests_capsule;
 #[cfg(test)]
+mod tests_dayfix;
+#[cfg(test)]
 mod tests_dbverify;
 #[cfg(test)]
 mod tests_drafts;

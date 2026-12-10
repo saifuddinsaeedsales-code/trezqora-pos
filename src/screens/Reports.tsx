@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { message } from "../lib/api";
-import { localToday, reportCsv, reports, type InvoiceRow, type SalesReport } from "../lib/reports";
+import { reportCsv, reports, type InvoiceRow, type SalesReport } from "../lib/reports";
+import { BLANK_DAYS_HINT } from "../lib/shopday";
 import { formatPaisa, saveTextFile } from "../lib/td";
 import { ts, type Receipt } from "../lib/ts";
 import { hasRight } from "../lib/tcodes";
@@ -30,8 +31,8 @@ export default function Reports({ initialTab }: EntryProps = {}) {
 function Invoices({ onError }: { onError: (m: string) => void }) {
   const viewAll = useApp((s) => hasRight(s.status?.user, "tx_view_sales"));
   const [text, setText] = useState("");
-  const [from, setFrom] = useState(viewAll ? localToday() : "");
-  const [to, setTo] = useState(viewAll ? localToday() : "");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [rows, setRows] = useState<InvoiceRow[] | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const search = useCallback(() => {
@@ -54,7 +55,7 @@ function Invoices({ onError }: { onError: (m: string) => void }) {
         </label>
         <button className={btn}>Search</button>
       </form>
-      {!viewAll && <p className="text-xs text-muted">Your role lists the bills of your own open shift only.</p>}
+      {viewAll ? <p className="text-xs text-muted">{BLANK_DAYS_HINT} Typing an invoice number or name searches every date.</p> : <p className="text-xs text-muted">Your role lists the bills of your own open shift only.</p>}
       <section className="tz-card tz-scroll px-4 py-2">
         <ListState rows={rows} empty="No bills match.">
           {(list) => (
@@ -82,8 +83,8 @@ function Invoices({ onError }: { onError: (m: string) => void }) {
 }
 
 function Sales({ onError }: { onError: (m: string) => void }) {
-  const [from, setFrom] = useState(localToday());
-  const [to, setTo] = useState(localToday());
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [rep, setRep] = useState<SalesReport | null | undefined>(undefined);
   const run = useCallback(() => {
     setRep(null);
@@ -100,6 +101,7 @@ function Sales({ onError }: { onError: (m: string) => void }) {
         <button className={btn}>Show report</button>
         {rep && <button type="button" className={btnLight} onClick={() => saveTextFile(`trezqora_sales_${rep.from}_${rep.to}.csv`, reportCsv(rep))}>Save CSV</button>}
       </form>
+      <p className="text-xs text-muted">{BLANK_DAYS_HINT}{rep ? ` Showing ${rep.from} to ${rep.to}.` : ""}</p>
       {rep === null && <p className="tz-empty">Loading…</p>}
       {rep && (
         <>
