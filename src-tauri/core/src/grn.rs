@@ -417,7 +417,7 @@ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> R
 /// Posts a GRN against an approved PO, atomically. Needs `tm_grn`.
 pub fn post(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> Result<GrnResult> {
     perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tm_grn, "tm_grn")?;
-    crate::db::posting(&ctx.conn, now, |_| false, || post_inner(ctx, u, input, now))
+    crate::db::posting(&ctx.conn, &ctx.env, now, |_| false, || post_inner(ctx, u, input, now))
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
@@ -451,6 +451,7 @@ pub fn post_urgent(ctx: &CoreContext, u: &AuthUser, input: &UrgentInput, now: &s
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {

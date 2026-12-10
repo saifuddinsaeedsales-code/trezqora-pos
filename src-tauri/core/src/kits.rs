@@ -59,6 +59,7 @@ pub fn save_kit(conn: &Connection, env: &Env, user_id: i64, input: &KitInput, no
     }
     crate::db::posting(
         conn,
+        env,
         now,
         |_| false,
         || {
@@ -203,6 +204,7 @@ pub fn save_salt_pair(conn: &Connection, env: &Env, user_id: i64, input: &SaltPa
     let (a, b) = if a < b { (a, b) } else { (b, a) };
     crate::db::posting(
         conn,
+        env,
         now,
         |_| false,
         || {
@@ -254,6 +256,7 @@ pub fn remove_salt_pair(conn: &Connection, env: &Env, user_id: i64, id: i64, now
     require_primary(conn, env)?;
     crate::db::posting(
         conn,
+        env,
         now,
         |_| false,
         || {

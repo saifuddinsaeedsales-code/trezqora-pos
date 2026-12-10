@@ -82,6 +82,7 @@ pub fn post_supplier_return(
     let env = &ctx.env;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -262,6 +263,7 @@ pub fn settle_claim(ctx: &CoreContext, u: &AuthUser, input: &SettlementInput, no
     let env = &ctx.env;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -431,6 +433,7 @@ pub fn write_off(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, input: &Write
     auth::approve_with_owner_pin(conn, env, u.id, owner_pin, "STOCK_WRITEOFF", &b.batch_number, now)?;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -551,6 +554,7 @@ pub fn record_recall(ctx: &CoreContext, u: &AuthUser, input: &RecallInput, now: 
     let env = &ctx.env;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {

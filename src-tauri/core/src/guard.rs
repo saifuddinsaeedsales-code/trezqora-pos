@@ -5,7 +5,8 @@
 //! - licence: the stored expiry is re-evaluated for `now`; past the 7-day grace blocks.
 //!
 //! A refusal is `PostingBlocked`; the caller's SAVEPOINT rolls back, so nothing is written.
-use crate::clock::{ClockState, LOCK_SECS};
+use crate::audit::{self, Env};
+use crate::clock::{ClockState, IGNORE_SECS, LOCK_SECS};
 use crate::license::{state_for, LicenseState};
 use crate::util::{date_part, diff_secs};
 use crate::{CoreError, Result};
@@ -36,6 +37,25 @@ pub fn check(conn: &Connection, now: &str) -> Result<()> {
         .map_err(|_| CoreError::PostingBlocked("licence expiry is unreadable; postings are blocked".into()))?;
     if state == LicenseState::Blocked {
         return Err(CoreError::PostingBlocked("license expired; enter a renewal key".into()));
+    }
+    Ok(())
+}
+
+/// The guard as `db::posting` runs it, inside the posting's SAVEPOINT: `check` (read-only, unchanged), then the
+/// in-session clock warning (M2). When `now` is more than 10 minutes behind `highest_tx_timestamp` (and not over
+/// 24 h, which `check` already refused) and the stored state is not yet WARNING, the state is persisted as WARNING
+/// and ONE `CLOCK_WARNING` audit row is written, with the same text as the boot path. Later bills find the state
+/// already WARNING and write nothing. It only ever moves OK -> WARNING; recovery stays with `clock::apply` (boot).
+pub fn on_posting(conn: &Connection, env: &Env, now: &str) -> Result<()> {
+    check(conn, now)?;
+    let (highest, stored): (String, String) = conn.query_row(
+        "SELECT highest_tx_timestamp, clock_state FROM license_state WHERE id = 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if ClockState::parse(&stored) == ClockState::Ok && diff_secs(&highest, now)? > IGNORE_SECS {
+        conn.execute("UPDATE license_state SET clock_state = 'WARNING' WHERE id = 1", [])?;
+        audit::log(conn, env, "CLOCK_WARNING", None, "", &format!("highest {highest} now {now}"), now)?;
     }
     Ok(())
 }

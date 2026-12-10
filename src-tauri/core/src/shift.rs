@@ -47,6 +47,18 @@ pub fn require_open(conn: &Connection, counter_id: i64, user_id: i64) -> Result<
     current(conn, counter_id, user_id)?.ok_or_else(|| CoreError::Invalid("open your shift first (opening float)".into()))
 }
 
+/// M2: nothing may be dated before the caller's own open shift. Guards against a PC clock set back into a period
+/// the shift (and its drawer count) did not cover; applies to every role. Wording is shown to the cashier as is.
+pub fn ensure_not_before_open(shift: &Shift, now: &str) -> Result<()> {
+    if crate::util::diff_secs(&shift.opened_at, now)? > 0 {
+        return Err(CoreError::Invalid(format!(
+            "the PC clock shows {now} UTC, which is before your shift opened ({opened} UTC); correct the PC clock",
+            opened = shift.opened_at
+        )));
+    }
+    Ok(())
+}
+
 /// Opens a shift with the cash float in the drawer. One open shift per user per counter.
 pub fn open(ctx: &CoreContext, u: &AuthUser, opening_float_paisa: i64, now: &str) -> Result<Shift> {
     if !(u.is_owner() || u.permissions.pos_sale || u.permissions.pos_return) {
@@ -60,6 +72,7 @@ pub fn open(ctx: &CoreContext, u: &AuthUser, opening_float_paisa: i64, now: &str
     let conn = &ctx.conn;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
@@ -265,6 +278,7 @@ pub fn close(ctx: &CoreContext, u: &AuthUser, input: &CloseInput, now: &str) -> 
     let env = &ctx.env;
     crate::db::posting(
         conn,
+        &ctx.env,
         now,
         |_| false,
         || {
