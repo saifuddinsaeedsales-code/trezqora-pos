@@ -328,9 +328,15 @@ pub(crate) fn run_day() -> Day {
         payment_channel: ch.into(),
         amount_paisa: amount,
         notes: "synthetic".into(),
+        owner_pin: String::new(),
     };
     finance::post_voucher(&f.ctx, &cashier, &v("CRV", Some(customer), "CASH", 400, ""), &now).unwrap();
-    finance::post_voucher(&f.ctx, &cashier, &v("EXPENSE", None, "CASH", 300, "TEST tea"), &now).unwrap();
+    // M1: a cashier's cash expense is approved with the Owner PIN.
+    let tea = VoucherInput {
+        owner_pin: OWNER_PIN.into(),
+        ..v("EXPENSE", None, "CASH", 300, "TEST tea")
+    };
+    finance::post_voucher(&f.ctx, &cashier, &tea, &now).unwrap();
     let spv = finance::post_voucher(&f.ctx, &f.owner, &v("SPV", Some(supplier), "BANK_ONLINE", 4_000, ""), &now).unwrap();
     assert_eq!(
         spv.shift_id, None,

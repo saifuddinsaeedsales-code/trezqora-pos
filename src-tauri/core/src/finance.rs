@@ -3,7 +3,7 @@
 //! `ledger_vouchers` row; CRV/SPV also write the chained party ledger in the same transaction.
 use crate::app::CoreContext;
 use crate::audit;
-use crate::auth::{AuthUser, Permissions};
+use crate::auth::{approve_with_owner_pin, first_owner_id, AuthUser, Permissions};
 use crate::chain::{next_link, row_hash, FieldVal};
 use crate::ids::{next_doc_number, next_id};
 use crate::ledger::{self, PartyEntry};
@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 
 pub const VOUCHER_CHANNELS: [&str; 3] = ["CASH", "BANK_ONLINE", "CHEQUE"];
 pub const VOUCHER_KINDS: [&str; 3] = ["CRV", "SPV", "EXPENSE"];
+/// Refusal when a CASH expense would take more than the open shift's expected cash. It never names an amount:
+/// the cashier's closing is blind.
+pub const DRAWER_REFUSAL: &str = "expense is more than the cash in the drawer";
 
 pub fn tf_khata_recovery(p: &Permissions) -> bool {
     p.tf_khata_recovery
@@ -35,6 +38,9 @@ pub struct VoucherInput {
     pub amount_paisa: i64,
     #[serde(default)]
     pub notes: String,
+    /// Owner PIN: needed when a non-Owner posts a CASH expense (M1); ignored otherwise.
+    #[serde(default)]
+    pub owner_pin: String,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -64,7 +70,10 @@ fn clean_text(s: &str, max: usize, what: &str) -> Result<String> {
 /// Posts one CRV / SPV / EXPENSE voucher.
 /// - CRV needs `tf_khata_recovery` (or Owner), a customer, and at most what the customer owes; ledger credit.
 /// - SPV is Owner-only, needs a supplier, and at most what is payable; ledger debit.
-/// - EXPENSE needs the poster's open shift and a category.
+/// - EXPENSE needs the poster's open shift and a category. A CASH expense may never make the shift's expected
+///   cash negative (Owner included), and a non-Owner's CASH expense needs the Owner PIN (M1, Owner decision). The PIN
+///   is checked first, in its own step like a customer return, so failed attempts survive and a cashier cannot use
+///   the drawer refusal to learn the expected cash without the Owner present.
 ///
 /// A CASH voucher always needs the poster's open shift (cash moves through a drawer); any voucher is tied to the
 /// poster's open shift when there is one, so the blind closing nets it out.
@@ -91,6 +100,30 @@ pub fn post_voucher(ctx: &CoreContext, u: &AuthUser, input: &VoucherInput, now: 
     let category = clean_text(&input.expense_category, 60, "expense category")?;
     let conn = &ctx.conn;
     let env = &ctx.env;
+    let cash_expense = input.kind == "EXPENSE" && input.payment_channel == "CASH";
+    let approver = if cash_expense && !u.is_owner() {
+        if shift::current(conn, env.counter_id, u.id)?.is_none() {
+            return Err(no_shift());
+        }
+        if input.owner_pin.is_empty() {
+            return Err(CoreError::Invalid("Owner PIN is required for a cash expense".into()));
+        }
+        let owner = first_owner_id(conn)?.ok_or_else(|| CoreError::Invalid("no active Owner".into()))?;
+        // Fail fast before the PIN step; db::posting re-checks inside the transaction.
+        crate::guard::check(conn, now)?;
+        approve_with_owner_pin(
+            conn,
+            env,
+            owner,
+            &input.owner_pin,
+            "CASH_EXPENSE",
+            &format!("EXPENSE CASH {}", input.amount_paisa),
+            now,
+        )?;
+        Some(owner)
+    } else {
+        None
+    };
     crate::db::posting(
         conn,
         now,
@@ -98,11 +131,12 @@ pub fn post_voucher(ctx: &CoreContext, u: &AuthUser, input: &VoucherInput, now: 
         || {
             let open = shift::current(conn, env.counter_id, u.id)?;
             if open.is_none() && (input.payment_channel == "CASH" || input.kind == "EXPENSE") {
-                return Err(CoreError::Invalid(
-                    "open your shift first: cash vouchers and expenses belong to a shift".into(),
-                ));
+                return Err(no_shift());
             }
             let shift_id = open.map(|s| s.id);
+            if let (true, Some(sid)) = (cash_expense, shift_id) {
+                check_drawer(conn, sid, input.amount_paisa)?;
+            }
             let (vtype, doc, party_id, party_name, category) = match input.kind.as_str() {
                 "CRV" => {
                     let id = input
@@ -238,6 +272,17 @@ pub fn post_voucher(ctx: &CoreContext, u: &AuthUser, input: &VoucherInput, now: 
                 &format!("{} {} {}", vtype, input.payment_channel, input.amount_paisa),
                 now,
             )?;
+            if let Some(owner) = approver {
+                audit::log(
+                    conn,
+                    env,
+                    "CASH_EXPENSE_APPROVED",
+                    Some(u.id),
+                    &number,
+                    &format!("amount {} approved by {owner}", input.amount_paisa),
+                    now,
+                )?;
+            }
             Ok(Voucher {
                 id,
                 voucher_number: number.clone(),
@@ -253,6 +298,19 @@ pub fn post_voucher(ctx: &CoreContext, u: &AuthUser, input: &VoucherInput, now: 
             })
         },
     )
+}
+
+fn no_shift() -> CoreError {
+    CoreError::Invalid("open your shift first: cash vouchers and expenses belong to a shift".into())
+}
+
+/// M1 drawer cap: a CASH expense may take at most the open shift's expected cash (float + cash in - cash out).
+fn check_drawer(conn: &Connection, shift_id: i64, amount: i64) -> Result<()> {
+    let cash = shift::expected_for(conn, shift_id)?.cash_paisa;
+    if cash.checked_sub(amount).is_none_or(|left| left < 0) {
+        return Err(CoreError::Invalid(DRAWER_REFUSAL.into()));
+    }
+    Ok(())
 }
 
 /// Recent vouchers: the Owner sees all; others see only vouchers they posted.

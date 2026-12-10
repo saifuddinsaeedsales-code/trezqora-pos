@@ -295,6 +295,7 @@ fn every_posting_rolls_back_fully_on_an_injected_failure() {
         payment_channel: ch.into(),
         amount_paisa: 1_000,
         notes: String::new(),
+        owner_pin: String::new(),
     };
     rolls_back(&f, "ledger_vouchers", || {
         finance::post_voucher(&f.ctx, &f.owner, &v("EXPENSE", None, "CASH", "TEST tea"), &f.now())

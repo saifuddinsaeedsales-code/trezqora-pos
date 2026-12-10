@@ -12,3 +12,13 @@ describe("blind cash count", () => {
     expect(toDenominations({ "100": "-1" })).toBeNull();
   });
 });
+
+describe("M1 expense PIN prompt", () => {
+  it("asks a non-Owner for the Owner PIN on a cash expense only", async () => {
+    const { expenseNeedsPin } = await import("./tf");
+    expect(expenseNeedsPin("EXPENSE", "CASH", false)).toBe(true);
+    expect(expenseNeedsPin("EXPENSE", "CASH", true)).toBe(false);
+    expect(expenseNeedsPin("EXPENSE", "BANK_ONLINE", false)).toBe(false);
+    expect(expenseNeedsPin("CRV", "CASH", false)).toBe(false);
+  });
+});

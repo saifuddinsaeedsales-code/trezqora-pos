@@ -670,10 +670,19 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   shift_list: () => SHIFTS.map((s) => ({ id: s.id, counterId: 1, cashierName: USERS.find((u) => u.id === s.cashierId)?.fullName ?? "?", openedAt: s.openedAt, closedAt: s.closedAt, status: s.closedAt ? "CLOSED_LOCKED" : "OPEN" })).reverse(),
   fin_post_voucher: (a) => {
-    const i = a.input as { kind: "CRV" | "SPV" | "EXPENSE"; partyId: number | null; expenseCategory: string; paymentChannel: string; amountPaisa: number; notes: string };
+    const i = a.input as { kind: "CRV" | "SPV" | "EXPENSE"; partyId: number | null; expenseCategory: string; paymentChannel: string; amountPaisa: number; notes: string; ownerPin?: string };
     if (!(i.amountPaisa > 0)) fail("amount must be more than zero");
     const s = openShift();
     if (i.paymentChannel === "CASH" && !s) fail("a cash voucher needs your open shift");
+    // M1, as in the core: a non-Owner's cash expense needs the Owner PIN (checked first, so the drawer cannot be probed),
+    // and no cash expense may take more than the shift's expected cash. The refusal names no amount (blind closing).
+    if (i.kind === "EXPENSE" && i.paymentChannel === "CASH" && s) {
+      if (!isOwner()) {
+        if (!i.ownerPin) fail("Owner PIN is required for a cash expense");
+        checkPin(i.ownerPin);
+      }
+      if (expected(s).CASH - i.amountPaisa < 0) fail("expense is more than the cash in the drawer");
+    }
     const type = i.kind === "CRV" ? "CRV_CUSTOMER_RECEIPT" : i.kind === "SPV" ? "SPV_SUPPLIER_PAYMENT" : "EXPENSE";
     const n = next(`v${i.kind}`);
     const number = `${i.kind === "EXPENSE" ? "EXP" : i.kind}-DEMO-${pad(n)}`;

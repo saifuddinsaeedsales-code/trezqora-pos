@@ -18,7 +18,17 @@ export interface ShiftReport {
   cashDenominationsJson: string; channels: ChannelVariance[]; rowHash: string;
 }
 export interface ShiftSummary { id: number; counterId: number; cashierName: string; openedAt: string; closedAt: string | null; status: string }
-export interface VoucherInput { kind: "CRV" | "SPV" | "EXPENSE"; partyId: number | null; expenseCategory: string; paymentChannel: string; amountPaisa: number; notes: string }
+export interface VoucherInput {
+  kind: "CRV" | "SPV" | "EXPENSE"; partyId: number | null; expenseCategory: string; paymentChannel: string; amountPaisa: number; notes: string;
+  /** M1: the Owner PIN approving a non-Owner's CASH expense (Rust ignores it otherwise). */
+  ownerPin?: string;
+}
+/** M1: the core's refusal when a cash expense is more than the open shift's expected cash (it never names an amount). */
+export const DRAWER_REFUSAL = "expense is more than the cash in the drawer";
+/** M1: the screen asks for the Owner PIN only where Rust requires it: a CASH expense posted by a non-Owner. */
+export function expenseNeedsPin(kind: VoucherInput["kind"], channel: string, isOwner: boolean): boolean {
+  return kind === "EXPENSE" && channel === "CASH" && !isOwner;
+}
 export interface Voucher {
   id: number; voucherNumber: string; voucherType: string; partyId: number | null; partyName: string; expenseCategory: string;
   paymentChannel: string; amountPaisa: number; notes: string; shiftId: number | null; createdAt: string;
