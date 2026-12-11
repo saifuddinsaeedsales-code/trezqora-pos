@@ -8,7 +8,7 @@ use crate::license::{LicenseError, LicensePayload};
 use crate::machine::{FixedProbe, HardwareProbe, MachineId, MachineParts};
 use crate::restore;
 use crate::util::{Clock, FixedClock};
-use crate::{verifier, vendor, CoreError};
+use crate::{vendor, verifier, CoreError};
 
 const PIN: &str = "123456";
 
@@ -82,9 +82,15 @@ fn new_pc_restore_rehost_sign_in_and_verify() {
     )
     .unwrap();
     let owner = auth::login(&ctx.conn, &ctx.env, "owner", PIN, &clock.now_utc()).unwrap();
-    let m = crate::td::create(&ctx, &owner, &crate::tests_stage2::med("Newpcmol", "newpc salt", "TABLET"), &[], &clock.now_utc())
-        .unwrap()
-        .id;
+    let m = crate::td::create(
+        &ctx,
+        &owner,
+        &crate::tests_stage2::med("Newpcmol", "newpc salt", "TABLET"),
+        &[],
+        &clock.now_utc(),
+    )
+    .unwrap()
+    .id;
     let before: i64 = ctx.conn.query_row("SELECT count(*) FROM audit_log", [], |r| r.get(0)).unwrap();
     clock.advance(60);
     let outcomes = ctx.run_backup(&clock).unwrap();
@@ -121,8 +127,24 @@ fn new_pc_restore_rehost_sign_in_and_verify() {
     ));
 
     // The old licence cannot be "rehosted" onto this PC; the replacement for this machine ID can.
-    assert!(app::rehost(&new_paths, &setup.recovery_code, &licence(&sk, &old_pc, "2026-12-07"), &new_pc, &pk, &clock).is_err());
-    app::rehost(&new_paths, &setup.recovery_code, &licence(&sk, &new_pc, "2026-12-07"), &new_pc, &pk, &clock).unwrap();
+    assert!(app::rehost(
+        &new_paths,
+        &setup.recovery_code,
+        &licence(&sk, &old_pc, "2026-12-07"),
+        &new_pc,
+        &pk,
+        &clock
+    )
+    .is_err());
+    app::rehost(
+        &new_paths,
+        &setup.recovery_code,
+        &licence(&sk, &new_pc, "2026-12-07"),
+        &new_pc,
+        &pk,
+        &clock,
+    )
+    .unwrap();
 
     // Sign in on the new PC: everything posted on the old PC is there, the verifier is clean.
     let ctx = app::open_app(&new_paths, &new_pc, &pk, &clock).unwrap();
