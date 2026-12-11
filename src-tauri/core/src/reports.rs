@@ -379,6 +379,93 @@ fn day_rows(conn: &Connection, f: NaiveDate, t: NaiveDate, owner: bool) -> Resul
     Ok(out)
 }
 
+// ------------------------------------------------------------------ A5: vouchers outside every closing
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OutsideVoucher {
+    pub voucher_number: String,
+    pub created_at: String,
+    pub local_date: String,
+    /// CRV_CUSTOMER_RECEIPT | SPV_SUPPLIER_PAYMENT | EXPENSE
+    pub voucher_type: String,
+    pub payment_channel: String,
+    pub amount_paisa: i64,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OutsideDay {
+    pub date: String,
+    pub count: i64,
+    pub total_paisa: i64,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OutsideClosing {
+    pub from: String,
+    pub to: String,
+    /// Only days that have such a voucher.
+    pub days: Vec<OutsideDay>,
+    pub vouchers: Vec<OutsideVoucher>,
+    pub total_paisa: i64,
+}
+
+/// A5 (P11): vouchers posted with no open shift (`shift_id IS NULL`: non-cash CRV / SPV, `finance::post_voucher`) sit
+/// in no blind closing, so they are listed with a "not in any closing" total per shop day. Owner only (it shows
+/// supplier payments). Read only.
+pub fn vouchers_outside_closing(ctx: &CoreContext, u: &AuthUser, from: &str, to: &str, now: &str) -> Result<OutsideClosing> {
+    crate::perms::owner(u, "vouchers outside the closings")?;
+    let (from, to) = resolve_days(&ctx.conn, from, to, now, false)?;
+    let (f, t) = range(&from, &to)?;
+    let (_, off) = tz(&ctx.conn)?;
+    let (start, end) = utc_window(f, t, off)?;
+    let mut st = ctx.conn.prepare(
+        "SELECT voucher_number, created_at, voucher_type, payment_channel, amount_paisa FROM ledger_vouchers
+         WHERE shift_id IS NULL AND created_at >= ?1 AND created_at < ?2 ORDER BY created_at, id",
+    )?;
+    let rows = st.query_map(params![start, end], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
+        ))
+    })?;
+    let mut vouchers = Vec::new();
+    let mut by: BTreeMap<String, OutsideDay> = BTreeMap::new();
+    let mut total_paisa = 0i64;
+    for row in rows {
+        let (voucher_number, created_at, voucher_type, payment_channel, amount_paisa) = row?;
+        let local_date = local_day(&created_at, off)?;
+        let d = by.entry(local_date.clone()).or_insert_with(|| OutsideDay {
+            date: local_date.clone(),
+            count: 0,
+            total_paisa: 0,
+        });
+        d.count += 1;
+        d.total_paisa = crate::money::add(d.total_paisa, amount_paisa, "day total")?;
+        total_paisa = crate::money::add(total_paisa, amount_paisa, "total")?;
+        vouchers.push(OutsideVoucher {
+            voucher_number,
+            created_at,
+            local_date,
+            voucher_type,
+            payment_channel,
+            amount_paisa,
+        });
+    }
+    Ok(OutsideClosing {
+        from: f.to_string(),
+        to: t.to_string(),
+        days: by.into_values().collect(),
+        vouchers,
+        total_paisa,
+    })
+}
+
 // ------------------------------------------------------------------ TX01 Dashboard
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]

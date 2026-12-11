@@ -106,6 +106,7 @@ pub fn run() {
             commands::pos_reprint,
             commands::rpt_invoices,
             commands::rpt_sales,
+            commands::rpt_outside_closing,
             commands::rpt_dashboard,
             commands::pos_hold,
             commands::pos_held_list,

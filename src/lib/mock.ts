@@ -812,6 +812,16 @@ Object.assign(handlers, {
     }, { ...demoDay("none"), date: `${from}..${to}` });
     return { from, to, days, total, marginVisible: isOwner() };
   },
+  rpt_outside_closing: (a: Args) => {
+    ownerOnly();
+    const { from, to } = resolveDays(String(a.from ?? ""), String(a.to ?? ""), nowText(), demoSettings.timezone, false);
+    if (from > to) fail("the start date is after the end date");
+    const vouchers = VOUCHERS.filter((v) => v.shiftId === null && shopDay(v.createdAt) >= from && shopDay(v.createdAt) <= to)
+      .map((v) => ({ voucherNumber: v.voucherNumber, createdAt: v.createdAt, localDate: shopDay(v.createdAt), voucherType: v.voucherType, paymentChannel: v.paymentChannel, amountPaisa: v.amountPaisa }));
+    const dates = [...new Set(vouchers.map((v) => v.localDate))].sort();
+    const days = dates.map((date) => { const on = vouchers.filter((v) => v.localDate === date); return { date, count: on.length, totalPaisa: on.reduce((x, v) => x + v.amountPaisa, 0) }; });
+    return { from, to, days, vouchers, totalPaisa: vouchers.reduce((x, v) => x + v.amountPaisa, 0) };
+  },
   rpt_dashboard: () => {
     if (!viewSales()) fail("not allowed: needs the view-sales permission (tx_view_sales)");
     const day0 = shopNow();

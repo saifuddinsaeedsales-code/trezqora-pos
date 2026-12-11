@@ -338,3 +338,96 @@ fn a4_every_invoice_grn_and_return_has_exactly_its_stock_movements() {
         0
     );
 }
+
+// ------------------------------------------------------------------ A5: non-cash vouchers outside every closing
+
+fn voucher(f: &Fx, u: &crate::auth::AuthUser, kind: &str, party: i64, channel: &str, amount: i64) -> crate::finance::Voucher {
+    crate::finance::post_voucher(
+        &f.ctx,
+        u,
+        &crate::finance::VoucherInput {
+            kind: kind.into(),
+            party_id: Some(party),
+            expense_category: String::new(),
+            payment_channel: channel.into(),
+            amount_paisa: amount,
+            notes: String::new(),
+            owner_pin: String::new(),
+        },
+        &f.now(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a5_non_cash_vouchers_with_no_shift_are_listed_in_a_not_in_any_closing_total_per_day() {
+    let f = fx();
+    let m = medicine(&f, "Vouchfen", "TABLET", 0, false);
+    stock(&f, m, &[("VF-1", "12/28", 100, 0, 500, 1_000)]);
+    let sup = q(&f, "SELECT id FROM suppliers WHERE name = 'Dist'");
+    let cust = crate::customers::create(
+        &f.ctx,
+        &f.owner,
+        &crate::customers::CustomerInput {
+            name: "Bilal".into(),
+            phone: "0300 1112223".into(),
+            cnic: String::new(),
+            credit_limit_paisa: 50_000,
+        },
+        &f.now(),
+    )
+    .unwrap()
+    .id;
+    // Day 1 (12-07): the Owner pays the supplier by cheque before opening a shift: no shift, so no closing.
+    let spv = voucher(&f, &f.owner, "SPV", sup, "CHEQUE", 7_000);
+    open(&f, &f.owner);
+    let mut credit = sale(vec![line(m, 20)]);
+    credit.customer_id = Some(cust);
+    credit.payments = vec![crate::pos::PaymentInput {
+        channel: "CREDIT".into(),
+        amount_paisa: 20_000,
+    }];
+    crate::pos::post_sale(&f.ctx, &f.owner, &credit, &f.now()).unwrap();
+    // Inside the Owner's open shift: netted by the blind closing, so NOT listed.
+    let in_shift = voucher(&f, &f.owner, "CRV", cust, "BANK_ONLINE", 1_000);
+    // Day 2 (12-08): a recovery clerk with no shift takes a bank transfer.
+    f.clock.set("2026-12-08 06:00:00");
+    let clerk = crate::tests_stage4::staff(&f, "clerk", r#"{"tf_khata_recovery":true}"#);
+    let crv = voucher(&f, &clerk, "CRV", cust, "BANK_ONLINE", 2_500);
+    assert_eq!(
+        q(
+            &f,
+            &format!(
+                "SELECT count(*) FROM ledger_vouchers WHERE shift_id IS NULL AND id IN ({}, {})",
+                spv.id, crv.id
+            )
+        ),
+        2
+    );
+    assert_eq!(
+        q(
+            &f,
+            &format!("SELECT shift_id IS NOT NULL FROM ledger_vouchers WHERE id = {}", in_shift.id)
+        ),
+        1
+    );
+
+    let r = crate::reports::vouchers_outside_closing(&f.ctx, &f.owner, "2026-12-07", "2026-12-08", &f.now()).unwrap();
+    let days: Vec<(String, i64, i64)> = r.days.iter().map(|d| (d.date.clone(), d.count, d.total_paisa)).collect();
+    assert_eq!(
+        days,
+        vec![("2026-12-07".to_string(), 1, 7_000), ("2026-12-08".to_string(), 1, 2_500)]
+    );
+    assert_eq!(r.total_paisa, 9_500);
+    let numbers: Vec<&str> = r.vouchers.iter().map(|v| v.voucher_number.as_str()).collect();
+    assert_eq!(numbers, vec![spv.voucher_number.as_str(), crv.voucher_number.as_str()]);
+    assert!(!numbers.contains(&in_shift.voucher_number.as_str()));
+    // One day only.
+    let one = crate::reports::vouchers_outside_closing(&f.ctx, &f.owner, "2026-12-08", "2026-12-08", &f.now()).unwrap();
+    assert_eq!((one.total_paisa, one.vouchers.len()), (2_500, 1));
+    // Owner only (it lists supplier payments).
+    assert!(matches!(
+        crate::reports::vouchers_outside_closing(&f.ctx, &clerk, "", "", &f.now()),
+        Err(crate::CoreError::Forbidden(_))
+    ));
+}

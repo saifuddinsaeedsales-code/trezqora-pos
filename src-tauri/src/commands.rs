@@ -1113,6 +1113,14 @@ pub async fn rpt_sales(state: State<'_, AppState>, from: String, to: String) -> 
     trezqora_core::reports::sales_report(ctx, &u, &from, &to, &now_of(&g)).map_err(err)
 }
 
+/// A5: vouchers with no shift (in no blind closing), per shop day. Owner only (checked in core).
+#[tauri::command]
+pub async fn rpt_outside_closing(state: State<'_, AppState>, from: String, to: String) -> Cmd<trezqora_core::reports::OutsideClosing> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::reports::vouchers_outside_closing(ctx, &u, &from, &to, &now_of(&g)).map_err(err)
+}
+
 #[tauri::command]
 pub async fn rpt_dashboard(state: State<'_, AppState>) -> Cmd<trezqora_core::reports::Dashboard> {
     let g = lock(&state)?;
