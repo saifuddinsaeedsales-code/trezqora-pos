@@ -70,6 +70,8 @@ mod tests_drafts;
 #[cfg(test)]
 mod tests_e2e;
 #[cfg(test)]
+mod tests_fbr_gate;
+#[cfg(test)]
 mod tests_localtime;
 #[cfg(test)]
 mod tests_m1_expense;

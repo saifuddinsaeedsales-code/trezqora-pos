@@ -7,7 +7,7 @@
 //! * mode `PK`, currency `PKR`, tax mode `INCLUSIVE` (R2-B/R2-C are on hold; the contract already defines the other values);
 //! * time zones Asia/Karachi, Asia/Dubai, Asia/Riyadh (fixed offsets, no daylight saving, no timezone dependency);
 //! * modules POS, INVENTORY, PURCHASING, FINANCE, MULTI_COUNTER (enforced where a posting path exists today),
-//!   CONTROLLED_DRUGS and FBR (defined, not gated yet), REPORTS_HUB, ADVISORY, BRANCH_SYNC (defined for later stages).
+//!   CONTROLLED_DRUGS (defined, not gated yet), FBR (gates only switching it on; see tv::set_compliance), REPORTS_HUB, ADVISORY, BRANCH_SYNC (defined for later stages).
 //!
 //! Entitlement is deterrence, not DRM (Blueprint section 2): a patched binary can bypass it.
 use crate::audit::{self, Env};

@@ -426,6 +426,7 @@ function expected(s: Shift) {
 // ------------------------------------------------------------------ handlers
 
 const compliance = { drap2dEnabled: false, fbrPosEnabled: false, srbTaxEnabled: false };
+const FBR_UNAVAILABLE = "Not available: this version has no FBR connection.";
 
 const shopProfile = { name: "DEMO PHARMACY", tagline: "DEMO branch", address: "DEMO address line", phone: "00000000000", drugLicenseNo: "DEMO-LIC-0000", ntnStrn: "DEMO-NTN-0000", footer: "DEMO footer" };
 
@@ -716,8 +717,14 @@ const handlers: Record<string, (a: Args) => unknown> = {
 
   // TV01 (Stage 6), DEMO DATA only
   tv_users: () => USERS.map((u) => ({ id: u.id, username: u.username, fullName: u.fullName, role: u.role, permissions: u.permissions, isActive: true, lockedUntil: null, entityVersion: 1 })),
-  tv_compliance: () => ({ switches: compliance, fbrPending: compliance.fbrPosEnabled ? 1 : 0, fbrLastError: "", fbrTransportConfigured: false }),
-  tv_compliance_set: (a) => { Object.assign(compliance, a.switches as object); return handlers.tv_compliance(a); },
+  // Like Rust (11 Dec 2026 FBR gate): no FBR connector exists, so OFF to ON is refused; OFF and DRAP/SRB always save.
+  tv_compliance: () => ({ switches: compliance, fbrPending: compliance.fbrPosEnabled ? 1 : 0, fbrLastError: "", fbrTransportConfigured: false, fbrCanEnable: false, fbrUnavailableReason: FBR_UNAVAILABLE }),
+  tv_compliance_set: (a) => {
+    const next = a.switches as typeof compliance;
+    if (next.fbrPosEnabled && !compliance.fbrPosEnabled) fail(`FBR cannot be switched on. ${FBR_UNAVAILABLE}`);
+    Object.assign(compliance, next);
+    return handlers.tv_compliance(a);
+  },
   tv_fbr_queue: () => (compliance.fbrPosEnabled ? [{ id: 1, invoiceNumber: "INV-DEMO-000001", status: "PENDING", attempts: 0, nextAttemptAt: nowText(), lastError: "" }] : []),
   tv_fbr_retry: () => ({ attempted: 0, submitted: 0, stillPending: compliance.fbrPosEnabled ? 1 : 0 }),
   tv_narcotics_report: (a) => {

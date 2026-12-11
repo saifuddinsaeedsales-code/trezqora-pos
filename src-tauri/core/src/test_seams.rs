@@ -10,6 +10,17 @@ pub(crate) fn auto_po_read_pause() {}
 #[cfg(test)]
 pub(crate) use imp::{arm_auto_po_read_pause, auto_po_read_pause, Gate};
 
+/// FBR connector availability (Owner decision 11 Dec 2026). No FBR connector exists in this build, so a normal
+/// build answers a constant `false`: no setting, database value or environment variable can change it.
+#[cfg(not(test))]
+#[inline(always)]
+pub(crate) fn fbr_connector_available() -> bool {
+    false
+}
+
+#[cfg(test)]
+pub(crate) use imp::{fbr_connector_available, set_fbr_connector_for_test};
+
 #[cfg(test)]
 mod imp {
     use std::cell::RefCell;
@@ -37,6 +48,20 @@ mod imp {
             self.st.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
             self.cv.notify_all();
         }
+    }
+
+    thread_local! {
+        // Per thread, like ARMED: a test that injects an FBR connector never affects another test.
+        static FBR_CONNECTOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Tests only: pretend an FBR connector exists (true) or not (false, the default) on THIS thread.
+    pub(crate) fn set_fbr_connector_for_test(on: bool) {
+        FBR_CONNECTOR.with(|c| c.set(on));
+    }
+
+    pub(crate) fn fbr_connector_available() -> bool {
+        FBR_CONNECTOR.with(|c| c.get())
     }
 
     thread_local! {

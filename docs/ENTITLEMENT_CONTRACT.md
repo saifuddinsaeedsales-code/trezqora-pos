@@ -34,7 +34,10 @@ Pakistan). They become usable only when R2-B / R2-C are approved and built.
 
 ## 3. Modules
 `POS`, `INVENTORY`, `PURCHASING`, `FINANCE`, `MULTI_COUNTER` are enforced where a write path exists today.
-`CONTROLLED_DRUGS`, `FBR` are defined, not gated yet (no safe gating point). `REPORTS_HUB`, `ADVISORY`,
+`CONTROLLED_DRUGS` is defined, not gated yet (no safe gating point). `FBR` is an optional module (Owner decision
+11 Dec 2026): the FBR switch can go from OFF to ON only when the licence has `FBR` AND a real FBR connector exists in
+the build; no connector exists yet, so every build refuses it today. Turning FBR OFF is always allowed, and the
+DRAP/SRB switches always save. Leaving `FBR` out of a key only blocks switching it on; nothing else is refused. `REPORTS_HUB`, `ADVISORY`,
 `BRANCH_SYNC` are reserved for later stages. Unknown module names are ignored (forward compatibility), reported in the
 audit log, and never grant anything.
 
