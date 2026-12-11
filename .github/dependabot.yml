@@ -1,11 +1,17 @@
 version: 2
+# Owner decision (11 Dec 2026): no automatic Dependabot version-update pull requests until launch; each dependency
+# change needs the Owner's approval. open-pull-requests-limit 0 stops new version-update PRs (security alerts still
+# show in the repository's Security tab). Existing Dependabot PRs are left as they are.
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    open-pull-requests-limit: 0
   - package-ecosystem: npm
     directory: /
     schedule: { interval: weekly }
+    open-pull-requests-limit: 0
   - package-ecosystem: cargo
     directory: /src-tauri
     schedule: { interval: weekly }
+    open-pull-requests-limit: 0
