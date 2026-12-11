@@ -6,10 +6,11 @@ import Shell from "./screens/Shell";
 import LockShield from "./screens/LockShield";
 import Blocked from "./screens/Blocked";
 import DraftPrompt from "./screens/DraftPrompt";
+import StartScreen from "./screens/StartScreen";
 import { isPreview } from "./lib/invoke";
 
 export default function App() {
-  const { status, refresh, lock } = useApp();
+  const { status, refresh, lock, error } = useApp();
 
   useEffect(() => {
     void refresh();
@@ -33,7 +34,8 @@ export default function App() {
       DEMO DATA - browser preview, every name and number is invented, nothing is saved. Run the desktop app for the real system.
     </div>
   );
-  if (!status) return <>{banner}<div className="p-8">Loading…</div></>;
+  // Start screen until Rust has run every start-up check; sign-in is never shown before that.
+  if (!status) return <>{banner}<StartScreen error={error} onRetry={() => void refresh()} /></>;
   if (status.boot === "NOT_SETUP") return <>{banner}<Wizard /></>;
   if (status.boot !== "READY") return <>{banner}<Blocked status={status} /></>;
   if (!status.user) return <>{banner}<Login /></>;
