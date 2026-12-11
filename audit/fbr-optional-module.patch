@@ -1,0 +1,526 @@
+From a34d7537473eb7a600a4576fafc8630d6ebea13f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 07:42:02 +0000
+Subject: [PATCH] FBR optional module: refuse switching FBR on without licence
+ module and connector
+
+Owner decision 11 Dec 2026. set_compliance refuses FBR OFF to ON unless the
+licence has FBR and an FBR connector exists; none exists, so every build
+refuses. OFF and DRAP/SRB saves are never blocked. TV01 shows the switch as
+not available with an English reason. Connector availability is injectable
+in tests only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpUgnA7Qe6jNDn8F1W
+---
+ CLAUDE.md                            |   2 +-
+ DECISIONS.md                         |   1 +
+ audit/LAST_RUN.md                    |  43 +++++----
+ docs/ENTITLEMENT_CONTRACT.md         |   5 +-
+ src-tauri/core/src/entitlement.rs    |   2 +-
+ src-tauri/core/src/lib.rs            |   2 +
+ src-tauri/core/src/test_seams.rs     |  25 ++++++
+ src-tauri/core/src/tests_fbr_gate.rs | 128 +++++++++++++++++++++++++++
+ src-tauri/core/src/tests_stage6.rs   |   7 +-
+ src-tauri/core/src/tv.rs             |  27 ++++++
+ src/lib/fbrgate.build.test.ts        |  35 ++++++++
+ src/lib/mock.ts                      |  11 ++-
+ src/lib/tv.ts                        |   4 +-
+ src/screens/Tv01.tsx                 |  16 +++-
+ 14 files changed, 281 insertions(+), 27 deletions(-)
+ create mode 100644 src-tauri/core/src/tests_fbr_gate.rs
+ create mode 100644 src/lib/fbrgate.build.test.ts
+
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 3f441ef..56c301f 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -41,7 +41,7 @@ Roadmap, one item at a time:
+ 3. CI installer smoke check
+ 4. Start-up tax-mode consistency check ("C2"; target test in `src-tauri/core/tests/r2b0_pkr_baseline.rs`)
+ 5. Vendor PUBLIC key and keygen compatibility with `docs/ENTITLEMENT_CONTRACT.md` (public key only; never create or request a private key)
+-6. FBR integration decision (the Owner decides)
++6. FBR integration decision: FBR is an optional module; safety gates DONE (11 Dec 2026, switch-on refused until a connector exists). Building a connector is not approved.
+ 7. Cashier and Owner manuals, Windows test checklist
+ 8. Final full audit
+ 9. Windows PC test, fixes, Pakistan launch
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 4452b3e..f8a12e3 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -159,3 +159,4 @@
+ - 2026-12 (M4, PRINCIPLES_GAP_REPORT section c): master-data change logs carry old and new values. `MEDICINE_UPDATED` keeps "version N -> N+1" and adds every changed column that `update_medicine` writes (all except the derived `dedup_signature`), and `SUPPLIER_UPDATED` (which held only the new name) now has the same format for name, whatsapp_phone, address and is_active: `field: old -> new`, joined by "; ". New values are compared as written (trimmed; phone normalised), so an unchanged field is never listed; text is quoted with escaping so ";" or "->" inside a value cannot look like another change; an empty default supplier shows as `none`. Details text only: no schema, migration, UI, dependency or new audit event; old rows are not rewritten.
+ - 2026-12 (launch scope, Owner decision 11 Dec 2026; replaces the 10 Dec R2-B/R2-C order): TREZQORA launches for Pakistan only. R2-B (AED/SAR currencies, including the proposed 0.05 rounding) is removed from the roadmap and PR #28 is to be closed unmerged; R2-C (EXCLUSIVE tax mode) and R3 move to after launch (R3 is not defined anywhere in this repo). Added before launch: the start-up tax-mode consistency check ("C2", `src-tauri/core/tests/r2b0_pkr_baseline.rs`), vendor PUBLIC key and keygen compatibility with `docs/ENTITLEMENT_CONTRACT.md` (no private key is ever created or requested), and the FBR integration decision. No code changed by this decision.
+ - 2026-12 (CI installer smoke check): after the NSIS installer is built on windows-latest, CI installs it silently (`/S`), checks the app and uninstaller exist, starts the app, requires it still running after 30 s, closes it, uninstalls silently and requires the app binary `trezqora-app.exe` (the installed binary keeps the Cargo package name; the first CI run showed this), `uninstall.exe` and the uninstall registry entry to be gone (script `.github/scripts/installer-smoke.ps1`). A self-test first proves the check fails when the app is missing or exits early. `workflow_dispatch` can now run the installer job on any branch; pull requests still skip it; only a `v*` tag passes a release tag and the token to tauri-action, so a branch run never creates a release. Not proven: licence setup, printing, LAN, restore, a real user's PC. The shop data folder `%LOCALAPPDATA%\TREZQORA\Data` sits inside the default install folder and is kept on uninstall by design.
++- FBR optional module, safety gates only (Owner decision 11 Dec 2026; changes the 7 Dec 2026 Stage 6 FBR switch): `tv::set_compliance` refuses FBR OFF to ON unless the licence has the `FBR` module AND an FBR connector exists. No connector exists, so every build refuses today; connector availability is a compile-time `false` outside tests (`test_seams::fbr_connector_available`), not a setting, database value or environment variable. FBR ON to OFF and DRAP/SRB saves are never blocked. A database already ON stays ON (no migration): sales keep being marked FBR PENDING and queued, nothing is sent, the Owner can turn it OFF, and once OFF it cannot be turned ON again. TV01 shows the switch as "Not available" with an English reason. No connector, HTTP client, dependency or migration.
+diff --git a/audit/LAST_RUN.md b/audit/LAST_RUN.md
+index d62594b..865eb09 100644
+--- a/audit/LAST_RUN.md
++++ b/audit/LAST_RUN.md
+@@ -1,26 +1,33 @@
+-# LAST RUN: CI installer smoke check + Pakistan-only roadmap (11 Dec 2026)
++# LAST RUN: FBR as an optional module, safety gates only (11 Dec 2026)
+ 
+-Branch `claude/affectionate-darwin-smhw51` (from main 38bfcc6), draft PR #29. No app code changed.
++Branch `claude/jolly-noether-dwbcwf` (session branch, reset to main 5f0db8f). Owner decision 11 Dec 2026; changes the 7 Dec 2026 Stage 6 FBR switch behaviour.
++
++## Code read first
++- `src-tauri/core/src/tv.rs:365` `set_compliance` (before this change) wrote all three switches with no FBR check; `tv.rs:392` `fbr_on_sale` queues a job when the switch is ON; `tv.rs:421-432` `FbrTransport` with the only impl `NotConfigured` (always fails); `tv.rs:360` `fbr_transport_configured: false`.
++- `src-tauri/core/src/entitlement.rs:45,56,83` `Module::Fbr` exists and is in `LEGACY_MODULES`; `app.rs:680` `ensure_module` was never called for FBR.
++- `docs/ENTITLEMENT_CONTRACT.md` section 3 said FBR is "defined, not gated yet".
++- `src/screens/Tv01.tsx:122` FBR row was a plain ON/OFF button; `src/lib/mock.ts:719-720` accepted any switch change; `src/screens/Settings.tsx:151-158` only stores the FBR POS ID (unchanged).
+ 
+ ## What changed
+-- `.github/scripts/installer-smoke.ps1` (new): silent install (`/S`), app `trezqora-app.exe` + `uninstall.exe` + uninstall registry entry present, start app, still running after 30 s, close, silent uninstall, binary/uninstaller/registry entry gone. Failures print `SMOKE FAIL: ...` and exit 1; an early exit prints the app's stdout/stderr, files in the install folder and Application-log errors. `-Fault MissingApp|ExitEarly` is for the CI self-test only.
+-- `.github/workflows/ci.yml` installer job: runs on `workflow_dispatch` of any branch (pull requests still skip it); `GITHUB_TOKEN` and tag/release name reach tauri-action only on `v*` tags; three new steps after the artifact upload (find installer, self-test, real check).
+-- `CLAUDE.md`, `DECISIONS.md`: Owner decision 11 Dec 2026 (Pakistan only; R2-B removed, PR #28 to be closed unmerged; R2-C and R3 after launch, R3 undefined in repo; C2, vendor PUBLIC key + keygen compatibility, FBR decision before launch) and the smoke-check decision line.
++- `tv.rs`: new `fbr_enable_blocked(ctx)`; `set_compliance` refuses FBR OFF to ON (inside the Owner-PIN transaction, so nothing is written, no `COMPLIANCE_SET` row) unless the licence has `FBR` AND `test_seams::fbr_connector_available()` is true. ON to OFF, ON to ON and the DRAP/SRB switches are never blocked. `ComplianceView` gains `fbr_can_enable` and `fbr_unavailable_reason`.
++- `test_seams.rs`: `fbr_connector_available()` is a compile-time `false` in every non-test build (no setting, DB value or environment variable is read); under `cfg(test)` a per-thread flag set by `set_fbr_connector_for_test`.
++- UI: `Tv01.tsx` shows "Not available" plus the English reason instead of the ON button while FBR is OFF (no icon, no amber); if ON from an older database the ON button stays so it can be turned OFF. `tv.ts` type, `mock.ts` refuses OFF to ON like Rust.
++- Docs: `ENTITLEMENT_CONTRACT.md` section 3, `entitlement.rs` module doc line, `DECISIONS.md` (one line), `CLAUDE.md` roadmap item 6.
+ 
+-## CI runs (2 manual runs used of 3)
+-- Run 1 https://github.com/saifuddinsaeedsales-code/trezqora-pos/actions/runs/48728882338 : FAILED (expected learning). The installed binary is `trezqora-app.exe`, not `TREZQORA.exe`, so the MissingApp self-test failed for the wrong reason, and the self-test step inherited the child's deliberate exit 1. Both fixed.
+-- Run 2 https://github.com/saifuddinsaeedsales-code/trezqora-pos/actions/runs/48731517007 : SUCCESS. Self-test: MissingApp -> "app not found" (exit 1), ExitEarly -> "app exited early" with the stand-in's output printed (exit 1). Real check: installed, app running after 30 s (window "TREZQORA"), closed, uninstalled, PASS. tauri-action logged "No releaseId or tagName provided, skipping all uploads"; the repo has 0 releases.
+-- PR runs (pull_request): https://github.com/saifuddinsaeedsales-code/trezqora-pos/actions/runs/48731525616 success; installer job skipped as intended.
++## Tests
++- New `core/src/tests_fbr_gate.rs` (6 tests) and `src/lib/fbrgate.build.test.ts` (4 tests). Before the fix: Rust first failed to compile (no seam, no view fields); with the seam and view fields but no enforcement, 3 of 6 failed (refusal tests: set_compliance accepted ON); vitest 3 of 4 failed (no fields, mock accepted ON, TV01 had no reason). After the fix all pass.
++- Existing test changed (setup only, every assertion kept): `tests_stage6::fbr_switch_queue_never_sends_and_receipt_shows_pending_only` now injects the test connector around its `set_compliance` call. No other existing test changed.
+ 
+-## Local gates (Linux container)
+-- `cargo fmt --all -- --check`: 0. `npm test`: 0.
+-- `cargo clippy --all-targets -- -D warnings` and `cargo test` for the whole workspace: NOT run locally (the Tauri shell needs GTK system libraries not present here); run for `-p trezqora-core`: clippy 0, test 0 (270 passed, 0 failed, 12 ignored). Full workspace gates ran on Windows in CI (Verify job: success in runs above).
+-- PowerShell parse check of the script and the inline workflow blocks (pwsh 7.4.6 in scratch, not in repo): 0 errors.
++## Gates (Linux container, final tree)
++- `cargo fmt --all -- --check`: 0. `cargo clippy --all-targets -- -D warnings` (whole workspace, GTK/WebKit dev libraries installed in the container only, not in the repo): 0. `cargo test` (whole workspace): 0 (core 268 passed, 8 ignored; app 7 passed; r2b0 baseline 8 passed, 4 ignored).
++- `npm run lint`: 0. `npm test`: 0 (28 files, 131 tests). `npm run build`: 0.
++- `pkr_golden.txt`: unchanged (git diff against main is empty).
++- NOT run: Windows CI (runs on the PR), installer job, a real Windows PC.
+ 
+-## NOT proven by the smoke check
+-Licence setup/activation, printing, LAN pairing/sync, backup/restore, upgrade over an older version, a real user's PC (UAC, antivirus, SmartScreen on an unsigned installer, older Windows versions). The runner already has WebView2.
++## A database that already has the switch ON
++No migration. It stays ON: new sales are still marked FBR PENDING and queued, receipts still print "FBR PENDING", nothing is sent. Saving DRAP/SRB keeps it ON. The Owner can turn it OFF in TV01; once OFF it cannot be turned ON again in this build. A restored older backup or a LAN secondary receiving ON from such a primary behaves the same way.
+ 
+ ## Risks / notes
+-- Shop data folder `%LOCALAPPDATA%\TREZQORA\Data` is inside the default install folder; the uninstaller keeps it (not deleted). Untouched here.
+-- `docs/ENTITLEMENT_CONTRACT.md:33` still mentions R2-B / R2-C; left unchanged (no unrelated edits).
+-- Actions are still pinned by tag, not SHA (existing open item).
++- A refused switch-on is not audit-logged (the whole transaction rolls back, as for other refused Owner-PIN writes).
++- The existing FBR queue pill in TV01 (`bg-warn`) and the Settings "FBR not connected" notice are unchanged (not new surfaces).
++- Entitlement is deterrence, not DRM: a patched binary can bypass the gate.
+diff --git a/docs/ENTITLEMENT_CONTRACT.md b/docs/ENTITLEMENT_CONTRACT.md
+index 08613c2..c7eeda6 100644
+--- a/docs/ENTITLEMENT_CONTRACT.md
++++ b/docs/ENTITLEMENT_CONTRACT.md
+@@ -34,7 +34,10 @@ Pakistan). They become usable only when R2-B / R2-C are approved and built.
+ 
+ ## 3. Modules
+ `POS`, `INVENTORY`, `PURCHASING`, `FINANCE`, `MULTI_COUNTER` are enforced where a write path exists today.
+-`CONTROLLED_DRUGS`, `FBR` are defined, not gated yet (no safe gating point). `REPORTS_HUB`, `ADVISORY`,
++`CONTROLLED_DRUGS` is defined, not gated yet (no safe gating point). `FBR` is an optional module (Owner decision
++11 Dec 2026): the FBR switch can go from OFF to ON only when the licence has `FBR` AND a real FBR connector exists in
++the build; no connector exists yet, so every build refuses it today. Turning FBR OFF is always allowed, and the
++DRAP/SRB switches always save. Leaving `FBR` out of a key only blocks switching it on; nothing else is refused. `REPORTS_HUB`, `ADVISORY`,
+ `BRANCH_SYNC` are reserved for later stages. Unknown module names are ignored (forward compatibility), reported in the
+ audit log, and never grant anything.
+ 
+diff --git a/src-tauri/core/src/entitlement.rs b/src-tauri/core/src/entitlement.rs
+index 63b389a..9a021de 100644
+--- a/src-tauri/core/src/entitlement.rs
++++ b/src-tauri/core/src/entitlement.rs
+@@ -7,7 +7,7 @@
+ //! * mode `PK`, currency `PKR`, tax mode `INCLUSIVE` (R2-B/R2-C are on hold; the contract already defines the other values);
+ //! * time zones Asia/Karachi, Asia/Dubai, Asia/Riyadh (fixed offsets, no daylight saving, no timezone dependency);
+ //! * modules POS, INVENTORY, PURCHASING, FINANCE, MULTI_COUNTER (enforced where a posting path exists today),
+-//!   CONTROLLED_DRUGS and FBR (defined, not gated yet), REPORTS_HUB, ADVISORY, BRANCH_SYNC (defined for later stages).
++//!   CONTROLLED_DRUGS (defined, not gated yet), FBR (gates only switching it on; see tv::set_compliance), REPORTS_HUB, ADVISORY, BRANCH_SYNC (defined for later stages).
+ //!
+ //! Entitlement is deterrence, not DRM (Blueprint section 2): a patched binary can bypass it.
+ use crate::audit::{self, Env};
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index cf146f3..dd912b6 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -70,6 +70,8 @@ mod tests_drafts;
+ #[cfg(test)]
+ mod tests_e2e;
+ #[cfg(test)]
++mod tests_fbr_gate;
++#[cfg(test)]
+ mod tests_localtime;
+ #[cfg(test)]
+ mod tests_m1_expense;
+diff --git a/src-tauri/core/src/test_seams.rs b/src-tauri/core/src/test_seams.rs
+index a6b8c9b..a5def06 100644
+--- a/src-tauri/core/src/test_seams.rs
++++ b/src-tauri/core/src/test_seams.rs
+@@ -10,6 +10,17 @@ pub(crate) fn auto_po_read_pause() {}
+ #[cfg(test)]
+ pub(crate) use imp::{arm_auto_po_read_pause, auto_po_read_pause, Gate};
+ 
++/// FBR connector availability (Owner decision 11 Dec 2026). No FBR connector exists in this build, so a normal
++/// build answers a constant `false`: no setting, database value or environment variable can change it.
++#[cfg(not(test))]
++#[inline(always)]
++pub(crate) fn fbr_connector_available() -> bool {
++    false
++}
++
++#[cfg(test)]
++pub(crate) use imp::{fbr_connector_available, set_fbr_connector_for_test};
++
+ #[cfg(test)]
+ mod imp {
+     use std::cell::RefCell;
+@@ -39,6 +50,20 @@ mod imp {
+         }
+     }
+ 
++    thread_local! {
++        // Per thread, like ARMED: a test that injects an FBR connector never affects another test.
++        static FBR_CONNECTOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    }
++
++    /// Tests only: pretend an FBR connector exists (true) or not (false, the default) on THIS thread.
++    pub(crate) fn set_fbr_connector_for_test(on: bool) {
++        FBR_CONNECTOR.with(|c| c.set(on));
++    }
++
++    pub(crate) fn fbr_connector_available() -> bool {
++        FBR_CONNECTOR.with(|c| c.get())
++    }
++
+     thread_local! {
+         // Armed per thread, so tests running in parallel never pause each other's Auto-PO runs.
+         static ARMED: RefCell<Option<Arc<Gate>>> = const { RefCell::new(None) };
+diff --git a/src-tauri/core/src/tests_fbr_gate.rs b/src-tauri/core/src/tests_fbr_gate.rs
+new file mode 100644
+index 0000000..7bdff74
+--- /dev/null
++++ b/src-tauri/core/src/tests_fbr_gate.rs
+@@ -0,0 +1,128 @@
++//! FBR as an optional module, safety gates only (Owner decision 11 Dec 2026; changes the 7 Dec behaviour).
++//! Turning FBR from OFF to ON needs BOTH the FBR licence module AND a real FBR connector. No connector exists, so
++//! a normal build always refuses. Turning FBR OFF, and saving the DRAP/SRB switches, is never blocked.
++//! Connector availability can be injected only through the `cfg(test)` seam in `test_seams`. All data is synthetic.
++use crate::entitlement::Module;
++use crate::tests_stage2::OWNER_PIN;
++use crate::tests_stage4::q;
++use crate::tests_stage6::shop;
++use crate::tv::{self, Compliance};
++use crate::CoreError;
++
++fn sw(drap: bool, fbr: bool, srb: bool) -> Compliance {
++    Compliance {
++        drap_2d_enabled: drap,
++        fbr_pos_enabled: fbr,
++        srb_tax_enabled: srb,
++    }
++}
++
++fn fbr_on_in_db(f: &crate::tests_stage2::Fx) -> i64 {
++    q(f, "SELECT fbr_pos_enabled FROM app_settings WHERE id = 1")
++}
++
++fn compliance_audits(f: &crate::tests_stage2::Fx) -> i64 {
++    q(f, "SELECT count(*) FROM audit_log WHERE event_type = 'COMPLIANCE_SET'")
++}
++
++/// Simulates a database saved by an older build with the switch already ON.
++fn force_fbr_on(f: &crate::tests_stage2::Fx) {
++    f.ctx
++        .conn
++        .execute("UPDATE app_settings SET fbr_pos_enabled = 1 WHERE id = 1", [])
++        .unwrap();
++}
++
++#[test]
++fn default_build_refuses_turning_fbr_on_even_with_the_fbr_module() {
++    let s = shop(1);
++    let f = &s.f;
++    assert!(f.ctx.license.ent.allows(Module::Fbr), "legacy test licence includes FBR");
++    let now = f.now();
++    let r = tv::set_compliance(&f.ctx, &f.owner, OWNER_PIN, &sw(true, true, true), &now);
++    match r {
++        Err(CoreError::Invalid(m)) => assert!(m.contains("FBR"), "{m}"),
++        other => panic!("expected Invalid, got {other:?}"),
++    }
++    // Nothing changed: not FBR, not the other switches, no audit row.
++    assert_eq!(fbr_on_in_db(f), 0);
++    assert_eq!(q(f, "SELECT drap_2d_enabled + srb_tax_enabled FROM app_settings WHERE id = 1"), 0);
++    assert_eq!(compliance_audits(f), 0);
++}
++
++#[test]
++fn the_view_says_fbr_cannot_be_turned_on_and_why() {
++    let s = shop(1);
++    let f = &s.f;
++    let v = tv::get_compliance(&f.ctx, &f.owner).unwrap();
++    assert!(!v.fbr_can_enable);
++    assert!(!v.fbr_unavailable_reason.is_empty());
++    assert!(v.fbr_unavailable_reason.is_ascii(), "English only");
++}
++
++#[test]
++fn connector_alone_is_not_enough_without_the_fbr_module() {
++    let mut s = shop(1);
++    s.f.ctx.license.ent.modules.remove(&Module::Fbr);
++    let f = &s.f;
++    crate::test_seams::set_fbr_connector_for_test(true);
++    let now = f.now();
++    let r = tv::set_compliance(&f.ctx, &f.owner, OWNER_PIN, &sw(false, true, false), &now);
++    crate::test_seams::set_fbr_connector_for_test(false);
++    match r {
++        Err(CoreError::Invalid(m)) => assert!(m.contains("licence"), "{m}"),
++        other => panic!("expected Invalid, got {other:?}"),
++    }
++    assert_eq!(fbr_on_in_db(f), 0);
++    assert_eq!(compliance_audits(f), 0);
++}
++
++#[test]
++fn module_and_connector_together_allow_turning_fbr_on() {
++    let s = shop(1);
++    let f = &s.f;
++    crate::test_seams::set_fbr_connector_for_test(true);
++    let now = f.now();
++    let v = tv::get_compliance(&f.ctx, &f.owner).unwrap();
++    assert!(v.fbr_can_enable && v.fbr_unavailable_reason.is_empty());
++    let r = tv::set_compliance(&f.ctx, &f.owner, OWNER_PIN, &sw(false, true, false), &now);
++    crate::test_seams::set_fbr_connector_for_test(false);
++    assert!(r.unwrap().switches.fbr_pos_enabled);
++    assert_eq!(fbr_on_in_db(f), 1);
++    assert_eq!(compliance_audits(f), 1);
++}
++
++#[test]
++fn turning_fbr_off_is_always_allowed_and_drap_srb_saves_are_never_blocked() {
++    let mut s = shop(1);
++    // Worst case: no FBR module and no connector.
++    s.f.ctx.license.ent.modules.remove(&Module::Fbr);
++    let f = &s.f;
++    let now = f.now();
++
++    // FBR OFF: DRAP/SRB can be switched on and off freely.
++    tv::set_compliance(&f.ctx, &f.owner, OWNER_PIN, &sw(true, false, true), &now).unwrap();
++    tv::set_compliance(&f.ctx, &f.owner, OWNER_PIN, &sw(false, false, false), &now).unwrap();
++
++    // A database that already has FBR ON (older build): saving DRAP/SRB keeps it ON and is not blocked.
++    force_fbr_on(f);
++    let v = tv::set_compliance(&f.ctx, &f.owner, OWNER_PIN, &sw(true, true, false), &now).unwrap();
++    assert!(v.switches.fbr_pos_enabled && v.switches.drap_2d_enabled);
++    // Turning it OFF is allowed.
++    let v = tv::set_compliance(&f.ctx, &f.owner, OWNER_PIN, &sw(true, false, false), &now).unwrap();
++    assert!(!v.switches.fbr_pos_enabled);
++    assert_eq!(fbr_on_in_db(f), 0);
++    // Once OFF, it cannot be turned back ON.
++    assert!(matches!(
++        tv::set_compliance(&f.ctx, &f.owner, OWNER_PIN, &sw(true, true, false), &now),
++        Err(CoreError::Invalid(_))
++    ));
++    assert_eq!(fbr_on_in_db(f), 0);
++    assert_eq!(compliance_audits(f), 4);
++}
++
++#[test]
++fn production_seam_reports_no_connector() {
++    // Not armed on this thread: the same answer as a normal build, where the function is a constant `false`.
++    assert!(!crate::test_seams::fbr_connector_available());
++}
+diff --git a/src-tauri/core/src/tests_stage6.rs b/src-tauri/core/src/tests_stage6.rs
+index 99113f9..db124e3 100644
+--- a/src-tauri/core/src/tests_stage6.rs
++++ b/src-tauri/core/src/tests_stage6.rs
+@@ -363,6 +363,8 @@ fn fbr_switch_queue_never_sends_and_receipt_shows_pending_only() {
+     );
+ 
+     let now = f.now();
++    // Setup only (11 Dec 2026 FBR gate): turning FBR on needs a connector; inject one for this test thread.
++    crate::test_seams::set_fbr_connector_for_test(true);
+     let v = tv::set_compliance(
+         &f.ctx,
+         &f.owner,
+@@ -373,8 +375,9 @@ fn fbr_switch_queue_never_sends_and_receipt_shows_pending_only() {
+             srb_tax_enabled: true,
+         },
+         &now,
+-    )
+-    .unwrap();
++    );
++    crate::test_seams::set_fbr_connector_for_test(false);
++    let v = v.unwrap();
+     assert!(v.switches.fbr_pos_enabled && !v.fbr_transport_configured);
+     assert_eq!(q(f, "SELECT count(*) FROM audit_log WHERE event_type = 'COMPLIANCE_SET'"), 1);
+ 
+diff --git a/src-tauri/core/src/tv.rs b/src-tauri/core/src/tv.rs
+index 012d012..2fa1329 100644
+--- a/src-tauri/core/src/tv.rs
++++ b/src-tauri/core/src/tv.rs
+@@ -324,6 +324,22 @@ pub struct ComplianceView {
+     pub fbr_last_error: String,
+     /// Always false in this build: no FBR transport is configured.
+     pub fbr_transport_configured: bool,
++    /// True only when the licence has the FBR module AND an FBR connector exists (never in this build).
++    pub fbr_can_enable: bool,
++    /// Short English reason shown when `fbr_can_enable` is false; empty otherwise.
++    pub fbr_unavailable_reason: String,
++}
++
++/// Why FBR cannot be switched from OFF to ON, or `None` when it can (Owner decision 11 Dec 2026). Both the FBR
++/// licence module and a real FBR connector are required; no connector exists in this build.
++fn fbr_enable_blocked(ctx: &CoreContext) -> Option<&'static str> {
++    if !ctx.license.ent.allows(crate::entitlement::Module::Fbr) {
++        Some("Not available: FBR is not included in this licence.")
++    } else if !crate::test_seams::fbr_connector_available() {
++        Some("Not available: this version has no FBR connection.")
++    } else {
++        None
++    }
+ }
+ 
+ pub fn get_compliance(ctx: &CoreContext, u: &AuthUser) -> Result<ComplianceView> {
+@@ -358,12 +374,23 @@ pub fn get_compliance(ctx: &CoreContext, u: &AuthUser) -> Result<ComplianceView>
+         fbr_pending,
+         fbr_last_error,
+         fbr_transport_configured: false,
++        fbr_can_enable: fbr_enable_blocked(ctx).is_none(),
++        fbr_unavailable_reason: fbr_enable_blocked(ctx).unwrap_or_default().to_string(),
+     })
+ }
+ 
+ /// Owner PIN, primary only (settings sync from the primary). Each changed switch is audit-logged.
++/// FBR OFF to ON is refused unless `fbr_enable_blocked` allows it; FBR ON to OFF and DRAP/SRB saves are never blocked.
+ pub fn set_compliance(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, c: &Compliance, now: &str) -> Result<ComplianceView> {
+     owner_pin_write(ctx, u, owner_pin, "COMPLIANCE_SET", "", now, || {
++        let fbr_was_on: i64 = ctx
++            .conn
++            .query_row("SELECT fbr_pos_enabled FROM app_settings WHERE id = 1", [], |r| r.get(0))?;
++        if c.fbr_pos_enabled && fbr_was_on != 1 {
++            if let Some(why) = fbr_enable_blocked(ctx) {
++                return Err(CoreError::Invalid(format!("FBR cannot be switched on. {why}")));
++            }
++        }
+         ctx.conn.execute(
+             "UPDATE app_settings SET drap_2d_enabled = ?1, fbr_pos_enabled = ?2, srb_tax_enabled = ?3 WHERE id = 1",
+             params![c.drap_2d_enabled as i64, c.fbr_pos_enabled as i64, c.srb_tax_enabled as i64],
+diff --git a/src/lib/fbrgate.build.test.ts b/src/lib/fbrgate.build.test.ts
+new file mode 100644
+index 0000000..15b2ad6
+--- /dev/null
++++ b/src/lib/fbrgate.build.test.ts
+@@ -0,0 +1,35 @@
++import { describe, expect, it } from "vitest";
++import { readFileSync } from "node:fs";
++import { mockInvoke } from "./mock";
++import type { ComplianceView } from "./tv";
++
++/** FBR gate (Owner decision 11 Dec 2026): the preview answers like the core. FBR cannot be switched on (no connector). */
++const view = () => mockInvoke("tv_compliance", {}) as Promise<ComplianceView>;
++const set = (drap2dEnabled: boolean, fbrPosEnabled: boolean, srbTaxEnabled: boolean) =>
++  mockInvoke("tv_compliance_set", { ownerPin: "111111", switches: { drap2dEnabled, fbrPosEnabled, srbTaxEnabled } }) as Promise<ComplianceView>;
++
++describe("FBR switch gate (preview mock)", () => {
++  it("says FBR is not available, with a short English reason", async () => {
++    const v = await view();
++    expect(v.fbrCanEnable).toBe(false);
++    expect(v.fbrUnavailableReason).toBe("Not available: this version has no FBR connection.");
++  });
++  it("refuses turning FBR on and changes nothing", async () => {
++    await expect(set(true, true, true)).rejects.toMatch(/FBR cannot be switched on/);
++    const v = await view();
++    expect(v.switches).toEqual({ drap2dEnabled: false, fbrPosEnabled: false, srbTaxEnabled: false });
++  });
++  it("still saves the DRAP and SRB switches", async () => {
++    const v = await set(true, false, true);
++    expect(v.switches).toEqual({ drap2dEnabled: true, fbrPosEnabled: false, srbTaxEnabled: true });
++    await set(false, false, false);
++  });
++  it("TV01 shows the reason instead of an ON button while FBR is off, with no amber", () => {
++    const s = readFileSync(new URL("../screens/Tv01.tsx", import.meta.url), "utf8");
++    expect(s).toContain("fbrUnavailableReason");
++    expect(s).toContain("fbrCanEnable");
++    const fbrRow = s.slice(s.indexOf("function fbrSwitch"), s.indexOf("// end fbrSwitch"));
++    expect(fbrRow.length).toBeGreaterThan(0);
++    expect(fbrRow).not.toMatch(/warn|amber/);
++  });
++});
+diff --git a/src/lib/mock.ts b/src/lib/mock.ts
+index f1347c7..f6b0742 100644
+--- a/src/lib/mock.ts
++++ b/src/lib/mock.ts
+@@ -426,6 +426,7 @@ function expected(s: Shift) {
+ // ------------------------------------------------------------------ handlers
+ 
+ const compliance = { drap2dEnabled: false, fbrPosEnabled: false, srbTaxEnabled: false };
++const FBR_UNAVAILABLE = "Not available: this version has no FBR connection.";
+ 
+ const shopProfile = { name: "DEMO PHARMACY", tagline: "DEMO branch", address: "DEMO address line", phone: "00000000000", drugLicenseNo: "DEMO-LIC-0000", ntnStrn: "DEMO-NTN-0000", footer: "DEMO footer" };
+ 
+@@ -716,8 +717,14 @@ const handlers: Record<string, (a: Args) => unknown> = {
+ 
+   // TV01 (Stage 6), DEMO DATA only
+   tv_users: () => USERS.map((u) => ({ id: u.id, username: u.username, fullName: u.fullName, role: u.role, permissions: u.permissions, isActive: true, lockedUntil: null, entityVersion: 1 })),
+-  tv_compliance: () => ({ switches: compliance, fbrPending: compliance.fbrPosEnabled ? 1 : 0, fbrLastError: "", fbrTransportConfigured: false }),
+-  tv_compliance_set: (a) => { Object.assign(compliance, a.switches as object); return handlers.tv_compliance(a); },
++  // Like Rust (11 Dec 2026 FBR gate): no FBR connector exists, so OFF to ON is refused; OFF and DRAP/SRB always save.
++  tv_compliance: () => ({ switches: compliance, fbrPending: compliance.fbrPosEnabled ? 1 : 0, fbrLastError: "", fbrTransportConfigured: false, fbrCanEnable: false, fbrUnavailableReason: FBR_UNAVAILABLE }),
++  tv_compliance_set: (a) => {
++    const next = a.switches as typeof compliance;
++    if (next.fbrPosEnabled && !compliance.fbrPosEnabled) fail(`FBR cannot be switched on. ${FBR_UNAVAILABLE}`);
++    Object.assign(compliance, next);
++    return handlers.tv_compliance(a);
++  },
+   tv_fbr_queue: () => (compliance.fbrPosEnabled ? [{ id: 1, invoiceNumber: "INV-DEMO-000001", status: "PENDING", attempts: 0, nextAttemptAt: nowText(), lastError: "" }] : []),
+   tv_fbr_retry: () => ({ attempted: 0, submitted: 0, stillPending: compliance.fbrPosEnabled ? 1 : 0 }),
+   tv_narcotics_report: (a) => {
+diff --git a/src/lib/tv.ts b/src/lib/tv.ts
+index d54da16..61860b2 100644
+--- a/src/lib/tv.ts
++++ b/src/lib/tv.ts
+@@ -19,7 +19,9 @@ export interface UserRow {
+ }
+ export interface NewCashier { username: string; fullName: string; pin: string; permissions: Permissions }
+ export interface Compliance { drap2dEnabled: boolean; fbrPosEnabled: boolean; srbTaxEnabled: boolean }
+-export interface ComplianceView { switches: Compliance; fbrPending: number; fbrLastError: string; fbrTransportConfigured: boolean }
++export interface ComplianceView { switches: Compliance; fbrPending: number; fbrLastError: string; fbrTransportConfigured: boolean;
++  /** False unless the licence has FBR AND an FBR connector exists (never in this version). */
++  fbrCanEnable: boolean; fbrUnavailableReason: string }
+ export interface FbrJob { id: number; invoiceNumber: string; status: string; attempts: number; nextAttemptAt: string; lastError: string }
+ export interface FbrRun { attempted: number; submitted: number; stillPending: number }
+ export interface NarcoticsRow {
+diff --git a/src/screens/Tv01.tsx b/src/screens/Tv01.tsx
+index 04ea75b..a3284a3 100644
+--- a/src/screens/Tv01.tsx
++++ b/src/screens/Tv01.tsx
+@@ -114,12 +114,26 @@ function ComplianceTab({ onError, onOk }: P) {
+       <div><b>{title}</b><p className="text-xs text-muted">{note}</p></div>
+     </div>
+   );
++  // FBR (11 Dec 2026): OFF to ON only when Rust says it can (licence module AND a connector; none exists yet).
++  // While ON (older database) it can still be turned OFF.
++  function fbrSwitch() {
++    const title = "FBR Tier-1 POS";
++    if (!s.fbrPosEnabled && !view?.fbrCanEnable) return (
++      <div className="flex items-start gap-3 border-t py-2">
++        <span className="rounded border px-2 py-1 text-xs text-muted">Not available</span>
++        <div><b>{title}</b><p className="text-xs text-muted">{view?.fbrUnavailableReason}</p></div>
++      </div>
++    );
++    return row("fbrPosEnabled", title, s.fbrPosEnabled && !view?.fbrCanEnable
++      ? "ON from an older version. New sales are marked FBR PENDING and queued; nothing is sent. Turn OFF to stop this."
++      : "New sales are marked FBR PENDING and queued.");
++  } // end fbrSwitch
+   return (
+     <div className="space-y-4 text-sm">
+       <div className="tz-section">
+         <div className="mb-2 flex items-center gap-2"><span>Owner PIN for changes:</span><PinBox pin={pin} setPin={setPin} /></div>
+         {row("drap2dEnabled", "DRAP 2D Track & Trace", "Blind verify of every pack is mandatory at the counter when ON.")}
+-        {row("fbrPosEnabled", "FBR Tier-1 POS", "New sales are marked FBR PENDING and queued. Nothing is sent: FBR integration is not configured (needs FBR registration).")}
++        {fbrSwitch()}
+         {row("srbTaxEnabled", "SRB / provincial tax slabs", "Records that provincial slabs apply. Tax always comes from each medicine's line-level tax_bp.")}
+       </div>
+       <div className="tz-section">
+-- 
+2.43.0
+
