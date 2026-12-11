@@ -12,6 +12,9 @@ export interface DayRow {
   costPaisa: number | null; focSalesPaisa: number | null; marginPaisa: number | null;
 }
 export interface SalesReport { from: string; to: string; days: DayRow[]; total: DayRow; marginVisible: boolean }
+/** A5: vouchers posted with no open shift, so they are in no blind closing (Owner only). */
+export interface OutsideVoucher { voucherNumber: string; createdAt: string; localDate: string; voucherType: string; paymentChannel: string; amountPaisa: number }
+export interface OutsideClosing { from: string; to: string; days: { date: string; count: number; totalPaisa: number }[]; vouchers: OutsideVoucher[]; totalPaisa: number }
 export interface WeekDay { date: string; salesPaisa: number; expensesPaisa: number }
 export interface DashboardKpis {
   today: string; billsToday: number; salesTodayPaisa: number; paidTodayPaisa: number; creditTodayPaisa: number; returnsTodayPaisa: number; week: WeekDay[];
@@ -21,6 +24,7 @@ export interface Challenge { machineId: string; nonce: string }
 export const reports = {
   invoices: (filter: InvoiceFilter) => invoke<InvoiceRow[]>("rpt_invoices", { filter }),
   sales: (from: string, to: string) => invoke<SalesReport>("rpt_sales", { from, to }),
+  outsideClosing: (from: string, to: string) => invoke<OutsideClosing>("rpt_outside_closing", { from, to }),
   dashboard: () => invoke<DashboardKpis>("rpt_dashboard"),
 };
 

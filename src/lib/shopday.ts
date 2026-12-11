@@ -1,7 +1,10 @@
 /**
  * Shop-day helpers for the browser preview (DEMO DATA). They mirror the Rust day cut (`expiry::local_date`,
  * `reports::resolve_days`): a day runs midnight to midnight in the SHOP timezone from Settings, whatever the PC's own zone is
- * and whatever the UTC date says. The real app never uses these; Rust decides there. Fixed offsets, no daylight saving.
+ * and whatever the UTC date says. Fixed offsets, no daylight saving.
+ * In the real app Rust decides every day cut and report; the real app uses this file only to SHOW times in the shop
+ * timezone (`fmtShop`, `fmtShopTime`, `localizeUtcText`, the zone set from Settings) and the date hints on the report
+ * screens. The day-cut helpers (`shopDate`, `addDaysTo`, `resolveDays`) serve the DEMO preview only.
  */
 const H = 3600;
 /** The 26 fixed-offset (no daylight saving) zones of the Rust core (`expiry::FIXED_ZONES`); a test keeps the two lists equal. */

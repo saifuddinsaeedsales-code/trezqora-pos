@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { message } from "../lib/api";
-import { reportCsv, reports, type InvoiceRow, type SalesReport } from "../lib/reports";
+import { reportCsv, reports, type InvoiceRow, type OutsideClosing, type SalesReport } from "../lib/reports";
 import { BLANK_DAYS_HINT, fmtShopTime } from "../lib/shopday";
 import { formatPaisa, saveTextFile } from "../lib/td";
 import { ts, type Receipt } from "../lib/ts";
@@ -86,10 +86,14 @@ function Sales({ onError }: { onError: (m: string) => void }) {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [rep, setRep] = useState<SalesReport | null | undefined>(undefined);
+  const owner = useApp((s) => s.status?.user?.role === "OWNER");
+  const [outside, setOutside] = useState<OutsideClosing | null>(null);
   const run = useCallback(() => {
     setRep(null);
+    setOutside(null);
     reports.sales(from, to).then((r) => { setRep(r); onError(""); }).catch((e) => { setRep(undefined); onError(message(e)); });
-  }, [from, to, onError]);
+    if (owner) reports.outsideClosing(from, to).then(setOutside).catch((e) => onError(message(e)));
+  }, [from, to, onError, owner]);
   useEffect(() => { run(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const m = rep?.marginVisible;
   const cell = (p: number | null) => <td className="num">{p === null ? "" : formatPaisa(p)}</td>;
@@ -130,9 +134,34 @@ function Sales({ onError }: { onError: (m: string) => void }) {
             )}
           </section>
           <p className="text-xs text-muted">Days are shop days (Pakistan time). Refunds count on the day of the return. {m ? "Cost uses each batch's cost; FOC stock costs 0." : "Cost and margin are shown to the Owner only."}</p>
+          {outside && <OutsideClosingCard r={outside} />}
         </>
       )}
     </>
+  );
+}
+
+/** A5: vouchers posted with no open shift are in no blind closing, so the Owner sees their total per day here. */
+function OutsideClosingCard({ r }: { r: OutsideClosing }) {
+  const kind = (t: string) => (t === "CRV_CUSTOMER_RECEIPT" ? "Customer receipt" : t === "SPV_SUPPLIER_PAYMENT" ? "Supplier payment" : "Expense");
+  return (
+    <section className="tz-card tz-scroll px-4 py-2">
+      <h2 className="text-sm font-bold text-ink">Not in any closing: Rs {formatPaisa(r.totalPaisa)}</h2>
+      <p className="text-xs text-muted">Vouchers posted with no open shift (bank or cheque). No shift closing counts them, so check them here.</p>
+      {r.vouchers.length === 0 ? <p className="tz-empty">None in these days.</p> : (
+        <table className="tz-table">
+          <thead><tr><th>Day</th><th>Voucher</th><th>Type</th><th>Paid by</th><th className="text-right">Amount</th></tr></thead>
+          <tbody>
+            {r.vouchers.map((v) => (
+              <tr key={v.voucherNumber}><td className={mono}>{v.localDate}</td><td className={mono}>{v.voucherNumber}</td><td>{kind(v.voucherType)}</td><td>{v.paymentChannel}</td><td className="num">{formatPaisa(v.amountPaisa)}</td></tr>
+            ))}
+            {r.days.map((d) => (
+              <tr key={`day-${d.date}`} className="font-bold"><td className={mono}>{d.date}</td><td colSpan={3}>Day total ({d.count})</td><td className="num">{formatPaisa(d.totalPaisa)}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
   );
 }
 

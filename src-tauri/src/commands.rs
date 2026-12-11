@@ -711,10 +711,16 @@ pub async fn grn_get(state: State<'_, AppState>, number: String) -> Cmd<GrnView>
 }
 
 #[tauri::command]
-pub async fn ret_post(state: State<'_, AppState>, grn_number: String, lines: Vec<ReturnLineInput>) -> Cmd<ReturnResult> {
+pub async fn ret_post(
+    state: State<'_, AppState>,
+    grn_number: String,
+    lines: Vec<ReturnLineInput>,
+    owner_pin: Option<String>,
+) -> Cmd<ReturnResult> {
     let g = lock(&state)?;
     let (ctx, u) = td_ctx(&g)?;
-    returns::post_supplier_return(ctx, &u, &grn_number, &lines, &now_of(&g)).map_err(err)
+    let pin = owner_pin.unwrap_or_default();
+    returns::post_supplier_return(ctx, &u, &grn_number, &lines, &pin, &now_of(&g)).map_err(err)
 }
 
 #[tauri::command]
@@ -1111,6 +1117,14 @@ pub async fn rpt_sales(state: State<'_, AppState>, from: String, to: String) -> 
     let g = lock(&state)?;
     let (ctx, u) = td_ctx(&g)?;
     trezqora_core::reports::sales_report(ctx, &u, &from, &to, &now_of(&g)).map_err(err)
+}
+
+/// A5: vouchers with no shift (in no blind closing), per shop day. Owner only (checked in core).
+#[tauri::command]
+pub async fn rpt_outside_closing(state: State<'_, AppState>, from: String, to: String) -> Cmd<trezqora_core::reports::OutsideClosing> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::reports::vouchers_outside_closing(ctx, &u, &from, &to, &now_of(&g)).map_err(err)
 }
 
 #[tauri::command]

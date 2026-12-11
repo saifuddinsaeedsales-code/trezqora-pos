@@ -234,6 +234,7 @@ function receipt(number: string) {
 const invView = (inv: Invoice) => ({
   invoiceId: inv.invoiceId, invoiceNumber: inv.invoiceNumber, createdAt: inv.createdAt, customerId: inv.customerId, customerName: inv.customerName,
   paymentMode: inv.paymentMode, grandTotalPaisa: inv.grandTotalPaisa, roundingDiffPaisa: inv.roundingDiffPaisa,
+  cashierId: USERS.find((u) => u.fullName === inv.cashier)?.id ?? 0,
   items: inv.items.map(({ picks: _p, ...it }) => it),
 });
 const findInv = (ref: unknown) => {
@@ -249,7 +250,9 @@ function postReturn(a: Args) {
   const mode = String(input.refundMode).toUpperCase();
   if (!["CASH", "BANK_ONLINE", "CREDIT_ADJUST"].includes(mode)) fail("refund by CASH, BANK_ONLINE or CREDIT_ADJUST");
   const inv = findInv(input.invoiceRef);
-  if (!(me().role !== "OWNER" && me().permissions.pos_return)) checkPin(input.ownerPin);
+  // F1: same rule as Rust: a non-Owner's CASH refund on their own bill always needs the Owner PIN.
+  const ownCash = me().role !== "OWNER" && mode === "CASH" && inv.cashier === me().fullName;
+  if (!(me().role !== "OWNER" && me().permissions.pos_return) || ownCash) checkPin(input.ownerPin);
   if (!input.lines.length) fail("choose at least one item to return");
   const planR = input.lines.map((l) => {
     const it = inv.items.find((x) => x.salesItemId === l.salesItemId) ?? fail("item is not on this invoice");
@@ -435,6 +438,7 @@ const demoSettings = {
   backup: { localDir: "", usbDrive: "", syncFolder: "" },
   fbrPosId: "",
   timezone: "Asia/Karachi",
+  supplierReturnPinAbovePaisa: 500_000,
 };
 const demoZones = DEMO_ZONES;
 /** The browser preview reaches no folder: a configured USB / synced folder is always "not found" here (like an unplugged drive). */
@@ -445,6 +449,7 @@ const demoMissingFolders = () => [
 const settingsView = () => ({
   hardware: { ...demoSettings.hardware }, backup: { ...demoSettings.backup }, fbrPosId: demoSettings.fbrPosId, fbrPosEnabled: false, fbrConnected: false,
   counterCode: "C1", timezone: demoSettings.timezone, supportedTimezones: demoZones, defaultBackupDir: "C:\\DEMO\\Backups", dataDir: "C:\\DEMO\\Data",
+  supplierReturnPinAbovePaisa: demoSettings.supplierReturnPinAbovePaisa,
 });
 
 const LEGACY_MODULES = ["POS", "INVENTORY", "PURCHASING", "FINANCE", "MULTI_COUNTER", "CONTROLLED_DRUGS", "FBR"];
@@ -592,7 +597,14 @@ const handlers: Record<string, (a: Args) => unknown> = {
     const { counter: _c, ...rest } = h;
     return rest;
   },
-  pos_reprint: (a) => { const k = String(a.invoiceNumber ?? "").toUpperCase(); REPRINTS[k] = (REPRINTS[k] ?? 0) + 1; return receipt(k); },
+  pos_reprint: (a) => {
+    const k = String(a.invoiceNumber ?? "").toUpperCase();
+    // F3: same rule as Rust: without tx_view_sales, only the bills of your own open shift.
+    const inv = INVOICES.find((i) => i.invoiceNumber === k);
+    if (inv && !viewSales() && !(inv.cashier === me().fullName && openShift() !== null && inv.shiftId === openShift()?.id)) fail("you can reprint only the bills of your own open shift; ask the Owner");
+    REPRINTS[k] = (REPRINTS[k] ?? 0) + 1;
+    return receipt(k);
+  },
   pos_line_cancel: () => undefined,
   cust_search: (a) => {
     const t = String(a.text ?? "").toLowerCase();
@@ -758,6 +770,12 @@ const handlers: Record<string, (a: Args) => unknown> = {
   settings_set_hardware: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.hardware = { ...(a.input as typeof demoSettings.hardware) }; return settingsView(); },
   settings_set_backup: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.backup = { ...(a.input as typeof demoSettings.backup) }; return settingsView(); },
   settings_set_timezone: (a) => { ownerOnly(); checkPin(a.ownerPin); if (!demoZones.includes(String(a.timezone))) throw new Error("timezone must be one of the supported IANA names"); demoSettings.timezone = String(a.timezone); return settingsView(); },
+  settings_set_supplier_return_limit: (a) => {
+    ownerOnly(); checkPin(a.ownerPin);
+    const p = Number(a.paisa);
+    if (!Number.isSafeInteger(p) || p < 0) fail("the supplier return limit cannot be below 0");
+    demoSettings.supplierReturnPinAbovePaisa = p; return settingsView();
+  },
   settings_set_fbr_pos_id: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.fbrPosId = String(a.id ?? ""); return settingsView(); },
   settings_test_backup: () => { ownerOnly(); return [{ layer: "L2_LOCAL", dir: "C:\\DEMO\\Backups", ok: true, error: "" }, ...demoMissingFolders().map((m) => ({ layer: m.layer, dir: m.dir, ok: false, error: "folder not found" }))]; },
   settings_test_print: () => { ownerOnly(); return "DEMO DATA preview: no printer is contacted"; },
@@ -811,6 +829,16 @@ Object.assign(handlers, {
       return out as typeof d;
     }, { ...demoDay("none"), date: `${from}..${to}` });
     return { from, to, days, total, marginVisible: isOwner() };
+  },
+  rpt_outside_closing: (a: Args) => {
+    ownerOnly();
+    const { from, to } = resolveDays(String(a.from ?? ""), String(a.to ?? ""), nowText(), demoSettings.timezone, false);
+    if (from > to) fail("the start date is after the end date");
+    const vouchers = VOUCHERS.filter((v) => v.shiftId === null && shopDay(v.createdAt) >= from && shopDay(v.createdAt) <= to)
+      .map((v) => ({ voucherNumber: v.voucherNumber, createdAt: v.createdAt, localDate: shopDay(v.createdAt), voucherType: v.voucherType, paymentChannel: v.paymentChannel, amountPaisa: v.amountPaisa }));
+    const dates = [...new Set(vouchers.map((v) => v.localDate))].sort();
+    const days = dates.map((date) => { const on = vouchers.filter((v) => v.localDate === date); return { date, count: on.length, totalPaisa: on.reduce((x, v) => x + v.amountPaisa, 0) }; });
+    return { from, to, days, vouchers, totalPaisa: vouchers.reduce((x, v) => x + v.amountPaisa, 0) };
   },
   rpt_dashboard: () => {
     if (!viewSales()) fail("not allowed: needs the view-sales permission (tx_view_sales)");

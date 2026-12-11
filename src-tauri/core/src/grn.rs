@@ -442,13 +442,38 @@ pub struct UrgentInput {
     #[serde(default)]
     pub supplier_invoice_no: String,
     pub lines: Vec<UrgentLineInput>,
+    /// F2: the Owner PIN that approves the `URGENT_AUTO` PO when the receiver is not the Owner; ignored for the Owner.
+    #[serde(default)]
+    pub owner_pin: String,
 }
 
-/// Urgent local purchase: creates an `URGENT_AUTO` PO approved by the receiving user (audit-logged) for exactly
-/// what arrived, then receives it in the same transaction (the PO ends `COMPLETED_LOCKED`). Needs `tm_grn`.
+/// Urgent local purchase: creates an `URGENT_AUTO` PO for exactly what arrived, then receives it in the same
+/// transaction (the PO ends `COMPLETED_LOCKED`). Needs `tm_grn`. The Owner approves it themself; anyone else needs
+/// the Owner PIN (F2, P7), checked first in its own step like a customer return, so failed attempts survive a
+/// rollback; the PO then carries the Owner as `approved_by` (audit `OWNER_APPROVAL`, action `URGENT_PO`).
 pub fn post_urgent(ctx: &CoreContext, u: &AuthUser, input: &UrgentInput, now: &str) -> Result<GrnResult> {
     perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tm_grn, "tm_grn")?;
     let conn = &ctx.conn;
+    let approved_by = if u.is_owner() {
+        u.id
+    } else {
+        if input.owner_pin.is_empty() {
+            return Err(CoreError::Invalid("Owner PIN is required for an urgent receive".into()));
+        }
+        let owner = crate::auth::first_owner_id(conn)?.ok_or_else(|| CoreError::Invalid("no active Owner".into()))?;
+        // Fail fast before the PIN step; db::posting re-checks inside the transaction.
+        crate::guard::check(conn, now)?;
+        crate::auth::approve_with_owner_pin(
+            conn,
+            &ctx.env,
+            owner,
+            &input.owner_pin,
+            "URGENT_PO",
+            &format!("URGENT GRN supplier {}", input.supplier_id),
+            now,
+        )?;
+        owner
+    };
     crate::db::posting(
         conn,
         &ctx.env,
@@ -490,7 +515,7 @@ pub fn post_urgent(ctx: &CoreContext, u: &AuthUser, input: &UrgentInput, now: &s
                     po_type: "URGENT_AUTO",
                     status: "APPROVED_SENT",
                     created_by: u.id,
-                    approved_by: Some(u.id),
+                    approved_by: Some(approved_by),
                 },
                 &items,
                 now,
@@ -501,7 +526,11 @@ pub fn post_urgent(ctx: &CoreContext, u: &AuthUser, input: &UrgentInput, now: &s
                 "URGENT_PO_CREATED",
                 Some(u.id),
                 &po_number,
-                "approved by receiving user",
+                if approved_by == u.id {
+                    "approved by receiving user"
+                } else {
+                    "approved by the Owner (PIN)"
+                },
                 now,
             )?;
             let ids: BTreeMap<i64, i64> = {

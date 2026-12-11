@@ -38,7 +38,7 @@ export interface InvoiceItem {
 }
 export interface InvoiceView {
   invoiceId: number; invoiceNumber: string; createdAt: string; customerId: number | null; customerName: string; paymentMode: string;
-  grandTotalPaisa: number; roundingDiffPaisa: number; items: InvoiceItem[];
+  grandTotalPaisa: number; roundingDiffPaisa: number; cashierId: number; items: InvoiceItem[];
 }
 export interface CustomerReturnInput { invoiceRef: string; lines: { salesItemId: number; returnedEa: number }[]; refundMode: string; ownerPin: string }
 export interface CustomerReturnResult {

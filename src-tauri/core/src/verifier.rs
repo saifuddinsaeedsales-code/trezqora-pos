@@ -11,7 +11,7 @@ use serde::Serialize;
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Issue {
-    /// CHAIN | PAYMENTS | STOCK | PARTY_BALANCE | NARCOTICS
+    /// CHAIN | PAYMENTS | STOCK | PARTY_BALANCE | NARCOTICS | RETURNS
     pub kind: String,
     pub detail: String,
 }
@@ -130,6 +130,26 @@ pub fn verify(conn: &Connection, key: &ChainKey) -> Result<VerifierReport> {
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?
+            ))
+        },
+        &mut issues,
+    )?;
+    // A1 (P11): the `returned_ea` cache on each sale line (outside the hash) = Σ its posted customer-return items.
+    collect(
+        conn,
+        "SELECT i.invoice_number, s.id, s.returned_ea, COALESCE(r.ret, 0)
+         FROM sales_items s JOIN sales_invoices i ON i.id = s.invoice_id
+         LEFT JOIN (SELECT sales_item_id, SUM(returned_ea) AS ret FROM customer_return_items GROUP BY sales_item_id) r
+           ON r.sales_item_id = s.id
+         WHERE s.returned_ea <> COALESCE(r.ret, 0) ORDER BY s.id",
+        "RETURNS",
+        |r| {
+            Ok(format!(
+                "{} line {}: cached {} EA returned <> returns {} EA",
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?
             ))
         },
         &mut issues,

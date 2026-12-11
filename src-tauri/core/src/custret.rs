@@ -44,6 +44,8 @@ pub struct InvoiceView {
     pub payment_mode: String,
     pub grand_total_paisa: i64,
     pub rounding_diff_paisa: i64,
+    /// Who billed it (F1: a non-Owner's CASH refund on their own bill needs the Owner PIN; the screen asks for it).
+    pub cashier_id: i64,
     pub items: Vec<InvoiceItem>,
 }
 
@@ -98,7 +100,7 @@ fn load(conn: &Connection, number: &str) -> Result<InvoiceView> {
     let head = conn
         .query_row(
             "SELECT i.id, i.invoice_number, i.created_at, i.customer_id, COALESCE(c.name, ''), i.payment_mode, i.grand_total_paisa,
-                i.rounding_diff_paisa
+                i.rounding_diff_paisa, i.cashier_id
              FROM sales_invoices i LEFT JOIN customers c ON c.id = i.customer_id WHERE i.invoice_number = ?1",
             params![number],
             |r| {
@@ -111,6 +113,7 @@ fn load(conn: &Connection, number: &str) -> Result<InvoiceView> {
                     payment_mode: r.get(5)?,
                     grand_total_paisa: r.get(6)?,
                     rounding_diff_paisa: r.get(7)?,
+                    cashier_id: r.get(8)?,
                     items: Vec::new(),
                 })
             },
@@ -215,12 +218,18 @@ pub fn post(ctx: &CoreContext, u: &AuthUser, input: &CustomerReturnInput, now: &
     crate::guard::check(conn, now)?;
     shift::ensure_not_before_open(&open_shift, now)?;
     // Approval: a cashier with pos_return approves their own return; everyone else needs the Owner PIN, checked
-    // in its own step so failed attempts and the lockout survive a later rollback.
-    let approved_by = if !u.is_owner() && u.permissions.pos_return {
+    // in its own step so failed attempts and the lockout survive a later rollback. F1 (Owner decision 11 Dec 2026):
+    // a CASH refund on an invoice the same non-Owner billed always needs the Owner PIN, even with pos_return.
+    let own_cash = !u.is_owner() && mode == "CASH" && inv.cashier_id == u.id;
+    let approved_by = if !u.is_owner() && u.permissions.pos_return && !own_cash {
         u.id
     } else {
         if input.owner_pin.is_empty() {
-            return Err(CoreError::Invalid("Owner PIN is required for this return".into()));
+            return Err(CoreError::Invalid(if own_cash {
+                "Owner PIN is required: a cash refund on your own bill needs the Owner".into()
+            } else {
+                "Owner PIN is required for this return".into()
+            }));
         }
         let owner = if u.is_owner() {
             u.id
@@ -229,7 +238,8 @@ pub fn post(ctx: &CoreContext, u: &AuthUser, input: &CustomerReturnInput, now: &
         };
         // Fail fast before the PIN step; db::posting re-checks inside the transaction.
         crate::guard::check(conn, now)?;
-        approve_with_owner_pin(conn, &ctx.env, owner, &input.owner_pin, "CUSTOMER_RETURN", &inv.invoice_number, now)?;
+        let action = if own_cash { "CUSTOMER_RETURN_OWN_CASH" } else { "CUSTOMER_RETURN" };
+        approve_with_owner_pin(conn, &ctx.env, owner, &input.owner_pin, action, &inv.invoice_number, now)?;
         owner
     };
     crate::db::posting(

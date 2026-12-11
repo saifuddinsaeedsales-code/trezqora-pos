@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
     is_initialized INTEGER NOT NULL DEFAULT 0 CHECK (is_initialized IN (0,1)),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- (v5.2.8, migration src-tauri/core/migrations/0009_supplier_return_pin_limit.sql, adds app_settings.supplier_return_pin_above_paisa:
+--  F4 Owner PIN limit for a non-Owner's supplier return, integer paisa, default 500000 = Rs 5,000, this counter only.)
 
 -- 2. Offline hardware-locked license & anti-clock-tamper state
 CREATE TABLE IF NOT EXISTS license_state (
@@ -736,6 +738,8 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 -- 17. Immutability guards: posted/chained records can never be updated or deleted
+-- (v5.2.7, migration src-tauri/core/migrations/0008_immutability_guards.sql, adds the guards for non-draft purchase_orders and
+--  their po_items, COMPLETED_LOCKED cycle_counts and their cycle_count_items, and batch_recalls; this baseline is not changed.)
 CREATE TRIGGER IF NOT EXISTS imm_audit_upd BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT, 'TREZQORA: immutable record'); END;
 CREATE TRIGGER IF NOT EXISTS imm_audit_del BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT, 'TREZQORA: immutable record'); END;
 CREATE TRIGGER IF NOT EXISTS imm_move_upd BEFORE UPDATE ON stock_movements BEGIN SELECT RAISE(ABORT, 'TREZQORA: immutable record'); END;

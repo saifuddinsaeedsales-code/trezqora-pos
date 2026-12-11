@@ -121,6 +121,25 @@ pub struct CoreContext {
     pub clock_state: ClockState,
     /// In-memory medicine/barcode index (kept in sync by `td`).
     pub index: MedicineIndex,
+    /// F5 (C2): set when `app_settings.tax_inclusive` disagrees with the licence tax mode. Evaluated at start-up
+    /// (`open_app`) and after each LAN sync round; while set, pricing is refused. The setting is never changed.
+    pub tax_mode_mismatch: std::cell::Cell<bool>,
+}
+
+/// F5 (C2) audit event: pricing is refused because the stored tax mode disagrees with the licence.
+pub const TAX_MODE_MISMATCH_EVENT: &str = "PRICING_REFUSED_TAX_MODE_MISMATCH";
+
+/// F5 (C2): `Some(detail)` when the stored `app_settings.tax_inclusive` is not what the licence `tax_mode` requires
+/// (INCLUSIVE = 1, EXCLUSIVE = 0). An unknown licence tax mode counts as a mismatch (fail closed). Pure read.
+pub fn tax_mode_mismatch(conn: &Connection, licence_tax_mode: &str) -> Result<Option<String>> {
+    let stored: i64 = conn.query_row("SELECT tax_inclusive FROM app_settings WHERE id = 1", [], |r| r.get(0))?;
+    let required = match licence_tax_mode {
+        "INCLUSIVE" => Some(1),
+        "EXCLUSIVE" => Some(0),
+        _ => None,
+    };
+    Ok((required != Some(stored))
+        .then(|| format!("stored setting tax_inclusive = {stored}, licence tax_mode = {licence_tax_mode}; the setting was not changed")))
 }
 
 fn secrets_key(db_key: &[u8; 32]) -> Zeroizing<[u8; 32]> {
@@ -311,6 +330,7 @@ pub fn first_time_setup(
         license: info,
         clock_state: ClockState::Ok,
         index: MedicineIndex::new(),
+        tax_mode_mismatch: std::cell::Cell::new(false),
     };
     Ok((
         ctx,
@@ -455,6 +475,7 @@ pub fn join_setup(
         license: info,
         clock_state: ClockState::Ok,
         index: MedicineIndex::new(),
+        tax_mode_mismatch: std::cell::Cell::new(false),
     };
     Ok((
         ctx,
@@ -566,7 +587,7 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
         )?;
     }
     let index = MedicineIndex::load(&conn)?;
-    Ok(CoreContext {
+    let ctx = CoreContext {
         conn,
         env,
         db_key: master,
@@ -576,7 +597,11 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
         license,
         clock_state: state,
         index,
-    })
+        tax_mode_mismatch: std::cell::Cell::new(false),
+    };
+    // F5 (C2): the start-up tax-mode consistency check. The app still opens (reading, reports, backup, export).
+    ctx.check_tax_mode(&now)?;
+    Ok(ctx)
 }
 
 /// Verified pre-migration safety copy of the encrypted database file (refuses the migration if it fails).
@@ -671,6 +696,32 @@ impl CoreContext {
         clock::ensure_posting_allowed(self.clock_state)?;
         if !self.license.allows_posting() {
             return Err(CoreError::PostingBlocked("license expired; enter a renewal key".into()));
+        }
+        Ok(())
+    }
+
+    /// F5 (C2): re-reads the stored tax mode and compares it with the licence. When a mismatch is first seen in this
+    /// session, writes one `PRICING_REFUSED_TAX_MODE_MISMATCH` audit row. Never changes `app_settings`.
+    pub fn check_tax_mode(&self, now: &str) -> Result<()> {
+        let found = tax_mode_mismatch(&self.conn, &self.license.ent.tax_mode)?;
+        let was = self.tax_mode_mismatch.replace(found.is_some());
+        if let (Some(detail), false) = (found, was) {
+            crate::db::atomic(
+                &self.conn,
+                |_| false,
+                || audit::log(&self.conn, &self.env, TAX_MODE_MISMATCH_EVENT, None, "", &detail, now),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// F5 (C2): pricing (quote and post) is refused while the stored tax mode disagrees with the licence.
+    pub fn ensure_tax_mode_consistent(&self) -> Result<()> {
+        if self.tax_mode_mismatch.get() {
+            return Err(CoreError::PostingBlocked(format!(
+                "pricing is refused: the shop's tax mode setting does not match the licence tax mode ({}). The Owner must contact the TREZQORA vendor; selling stays blocked until it is fixed.",
+                self.license.ent.tax_mode
+            )));
         }
         Ok(())
     }

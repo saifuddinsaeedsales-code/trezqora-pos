@@ -581,6 +581,7 @@ fn require_pos(u: &AuthUser) -> Result<()> {
 /// Live totals for the TS01 screen (no write). Batch numbers, expiries and costs are not returned.
 pub fn quote(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> Result<Quote> {
     require_pos(u)?;
+    ctx.ensure_tax_mode_consistent()?;
     let today = local_today(&ctx.conn, now)?;
     Ok(price(&ctx.conn, input, &today)?.quote)
 }
@@ -622,6 +623,7 @@ pub fn post_sale(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) 
     require_pos(u)?;
     ctx.ensure_module(crate::entitlement::Module::Pos)?;
     ctx.ensure_posting_allowed()?;
+    ctx.ensure_tax_mode_consistent()?;
     crate::db::posting(&ctx.conn, &ctx.env, now, |_| false, || post_inner(ctx, u, input, now))
 }
 
@@ -1056,17 +1058,25 @@ pub fn dose_for(ctx: &CoreContext, u: &AuthUser, medicine_id: i64, pattern: &str
 }
 
 /// Receipt for printing. `reprint = true` records a `receipt_reprints` row and an audit row, and marks the slip.
+/// F3 (P7): a reprint by a user without `tx_view_sales` (not the Owner) is limited to invoices they billed in their
+/// own still-open shift, the same bills TS04 lists for them.
 pub fn receipt_for(ctx: &CoreContext, u: &AuthUser, invoice_number: &str, reprint: bool, now: &str) -> Result<receipt::Receipt> {
     require_pos(u)?;
     let conn = &ctx.conn;
-    let id: i64 = conn
+    let (id, cashier_id, shift_open): (i64, i64, bool) = conn
         .query_row(
-            "SELECT id FROM sales_invoices WHERE invoice_number = ?1",
+            "SELECT i.id, i.cashier_id, sh.status = 'OPEN' FROM sales_invoices i JOIN shifts sh ON sh.id = i.shift_id
+             WHERE i.invoice_number = ?1",
             params![invoice_number.trim().to_ascii_uppercase()],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?
         .ok_or_else(|| CoreError::Invalid("invoice not found".into()))?;
+    if reprint && !(u.is_owner() || u.permissions.tx_view_sales) && !(cashier_id == u.id && shift_open) {
+        return Err(CoreError::Forbidden(
+            "you can reprint only the bills of your own open shift; ask the Owner".into(),
+        ));
+    }
     if reprint {
         crate::db::atomic(
             conn,

@@ -1101,5 +1101,7 @@ pub fn sync_round(ctx: &CoreContext, t: &dyn LanTransport, now: &str) -> Result<
             break;
         }
     }
+    // F5 (C2): `tax_inclusive` is a synced setting, so a pulled change is checked against the licence at once.
+    ctx.check_tax_mode(now)?;
     Ok(report)
 }

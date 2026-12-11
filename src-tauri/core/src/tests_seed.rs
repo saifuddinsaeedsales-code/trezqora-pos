@@ -662,7 +662,8 @@ fn wf_h_returns_on_cash_and_credit_invoices_follow_the_refund_rules() {
                     returned_ea: n,
                 }],
                 refund_mode: mode.into(),
-                owner_pin: String::new(),
+                // F1: a cash refund on the cashier's own bill needs the Owner PIN (ignored when self-approved).
+                owner_pin: OWNER_PIN.into(),
             },
             &f.now(),
         )
@@ -718,6 +719,7 @@ fn wf_i_j_k_supplier_return_claim_expired_write_off_and_blind_count() {
             batch_id: batch,
             returned_ea: 10,
         }],
+        "",
         &f.now(),
     )
     .unwrap();
@@ -976,13 +978,14 @@ fn wf_q_cashier_is_refused_every_owner_only_action() {
                     cost_per_ea_paisa: 1,
                     mrp_per_ea_paisa: 2,
                 }],
+                owner_pin: String::new(),
             },
             &now,
         ),
     );
     forbidden(
         "TM supplier return",
-        returns::post_supplier_return(&f.ctx, c, "GRN-000001", &[], &now),
+        returns::post_supplier_return(&f.ctx, c, "GRN-000001", &[], "", &now),
     );
     forbidden(
         "TM05 claim",
@@ -1126,6 +1129,7 @@ fn edge_cases_on_the_seed_are_refused_and_change_nothing() {
                 cost_per_ea_paisa: 100,
                 mrp_per_ea_paisa: 150,
             }],
+            owner_pin: String::new(),
         },
         &f.now(),
     )

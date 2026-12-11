@@ -212,6 +212,9 @@ fn b1_no_posting_path_bypasses_the_guard() {
         // writes only backup_logs + a chained audit row, never a posting, and must keep working under a clock rollback.
         ("verifier.rs", "record"),
         ("backup.rs", "finish"),
+        // F5 (C2): one audit-only row when the stored tax mode disagrees with the licence (at start-up or after a sync
+        // round); it refuses pricing, never posts, and must be recorded even under a clock rollback.
+        ("app.rs", "check_tax_mode"),
     ];
     const ALLOWED_TX: &[&str] = &["app.rs", "migrations.rs", "restore.rs"];
     // R0 follow-up: financial posting and protected workflows may NEVER be on the allowlist, whatever a future change
@@ -821,7 +824,10 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
     // Fresh install: every migration, no backup needed.
     let mut fresh = crate::db::open_in_memory(&mkey()).unwrap();
     let applied = crate::migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
-    assert_eq!(applied, vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6"]);
+    assert_eq!(
+        applied,
+        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
+    );
     assert!(has_table(&fresh, "lan_sync_quarantine") && has_table(&fresh, "chain_heads"));
 
     // Upgrade: verified safety copy first, data kept, heads back-filled from the existing chains.
@@ -835,8 +841,11 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
     })
     .unwrap();
     assert!(called.get());
-    assert_eq!(applied, vec!["5.2.3", "5.2.4", "5.2.5", "5.2.6"]);
-    assert_eq!(versions(&old), vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6"]);
+    assert_eq!(applied, vec!["5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]);
+    assert_eq!(
+        versions(&old),
+        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
+    );
     let head = |c: &rusqlite::Connection, counter: i64| -> (i64, String) {
         c.query_row(
             "SELECT chain_seq, row_hash FROM chain_heads WHERE counter_id = ?1 AND table_name = 'audit_log'",

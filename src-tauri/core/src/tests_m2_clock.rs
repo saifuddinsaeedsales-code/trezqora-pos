@@ -137,6 +137,11 @@ fn m2_customer_return_before_opened_at_is_refused() {
     assert!(e.to_string().contains(BEFORE_SHIFT), "{e}");
     assert_eq!(q(&f, "SELECT count(*) FROM customer_returns"), 0);
     f.clock.set("2026-12-07 10:45:00");
+    // F1: a cash refund on the cashier's own bill needs the Owner PIN.
+    let input = CustomerReturnInput {
+        owner_pin: crate::tests_stage2::OWNER_PIN.into(),
+        ..input
+    };
     custret::post(&f.ctx, &c, &input, &f.now()).expect("the same return at a time inside the shift is accepted");
 }
 

@@ -72,6 +72,18 @@ mod tests_drafts;
 #[cfg(test)]
 mod tests_e2e;
 #[cfg(test)]
+mod tests_f1_self_return;
+#[cfg(test)]
+mod tests_f2_urgent;
+#[cfg(test)]
+mod tests_f3_reprint;
+#[cfg(test)]
+mod tests_f4_supplier_return;
+#[cfg(test)]
+mod tests_f5_tax_mode;
+#[cfg(test)]
+mod tests_f8_triggers;
+#[cfg(test)]
 mod tests_fbr_gate;
 #[cfg(test)]
 mod tests_localtime;
@@ -87,6 +99,8 @@ mod tests_m4_audit;
 mod tests_r0;
 #[cfg(test)]
 mod tests_r2a;
+#[cfg(test)]
+mod tests_reconcile;
 #[cfg(test)]
 mod tests_seed;
 #[cfg(test)]
