@@ -114,12 +114,26 @@ function ComplianceTab({ onError, onOk }: P) {
       <div><b>{title}</b><p className="text-xs text-muted">{note}</p></div>
     </div>
   );
+  // FBR (11 Dec 2026): OFF to ON only when Rust says it can (licence module AND a connector; none exists yet).
+  // While ON (older database) it can still be turned OFF.
+  function fbrSwitch() {
+    const title = "FBR Tier-1 POS";
+    if (!s.fbrPosEnabled && !view?.fbrCanEnable) return (
+      <div className="flex items-start gap-3 border-t py-2">
+        <span className="rounded border px-2 py-1 text-xs text-muted">Not available</span>
+        <div><b>{title}</b><p className="text-xs text-muted">{view?.fbrUnavailableReason}</p></div>
+      </div>
+    );
+    return row("fbrPosEnabled", title, s.fbrPosEnabled && !view?.fbrCanEnable
+      ? "ON from an older version. New sales are marked FBR PENDING and queued; nothing is sent. Turn OFF to stop this."
+      : "New sales are marked FBR PENDING and queued.");
+  } // end fbrSwitch
   return (
     <div className="space-y-4 text-sm">
       <div className="tz-section">
         <div className="mb-2 flex items-center gap-2"><span>Owner PIN for changes:</span><PinBox pin={pin} setPin={setPin} /></div>
         {row("drap2dEnabled", "DRAP 2D Track & Trace", "Blind verify of every pack is mandatory at the counter when ON.")}
-        {row("fbrPosEnabled", "FBR Tier-1 POS", "New sales are marked FBR PENDING and queued. Nothing is sent: FBR integration is not configured (needs FBR registration).")}
+        {fbrSwitch()}
         {row("srbTaxEnabled", "SRB / provincial tax slabs", "Records that provincial slabs apply. Tax always comes from each medicine's line-level tax_bp.")}
       </div>
       <div className="tz-section">

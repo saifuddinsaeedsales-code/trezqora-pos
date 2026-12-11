@@ -1,26 +1,33 @@
-# LAST RUN: CI installer smoke check + Pakistan-only roadmap (11 Dec 2026)
+# LAST RUN: FBR as an optional module, safety gates only (11 Dec 2026)
 
-Branch `claude/affectionate-darwin-smhw51` (from main 38bfcc6), draft PR #29. No app code changed.
+Branch `claude/jolly-noether-dwbcwf` (session branch, reset to main 5f0db8f). Owner decision 11 Dec 2026; changes the 7 Dec 2026 Stage 6 FBR switch behaviour.
+
+## Code read first
+- `src-tauri/core/src/tv.rs:365` `set_compliance` (before this change) wrote all three switches with no FBR check; `tv.rs:392` `fbr_on_sale` queues a job when the switch is ON; `tv.rs:421-432` `FbrTransport` with the only impl `NotConfigured` (always fails); `tv.rs:360` `fbr_transport_configured: false`.
+- `src-tauri/core/src/entitlement.rs:45,56,83` `Module::Fbr` exists and is in `LEGACY_MODULES`; `app.rs:680` `ensure_module` was never called for FBR.
+- `docs/ENTITLEMENT_CONTRACT.md` section 3 said FBR is "defined, not gated yet".
+- `src/screens/Tv01.tsx:122` FBR row was a plain ON/OFF button; `src/lib/mock.ts:719-720` accepted any switch change; `src/screens/Settings.tsx:151-158` only stores the FBR POS ID (unchanged).
 
 ## What changed
-- `.github/scripts/installer-smoke.ps1` (new): silent install (`/S`), app `trezqora-app.exe` + `uninstall.exe` + uninstall registry entry present, start app, still running after 30 s, close, silent uninstall, binary/uninstaller/registry entry gone. Failures print `SMOKE FAIL: ...` and exit 1; an early exit prints the app's stdout/stderr, files in the install folder and Application-log errors. `-Fault MissingApp|ExitEarly` is for the CI self-test only.
-- `.github/workflows/ci.yml` installer job: runs on `workflow_dispatch` of any branch (pull requests still skip it); `GITHUB_TOKEN` and tag/release name reach tauri-action only on `v*` tags; three new steps after the artifact upload (find installer, self-test, real check).
-- `CLAUDE.md`, `DECISIONS.md`: Owner decision 11 Dec 2026 (Pakistan only; R2-B removed, PR #28 to be closed unmerged; R2-C and R3 after launch, R3 undefined in repo; C2, vendor PUBLIC key + keygen compatibility, FBR decision before launch) and the smoke-check decision line.
+- `tv.rs`: new `fbr_enable_blocked(ctx)`; `set_compliance` refuses FBR OFF to ON (inside the Owner-PIN transaction, so nothing is written, no `COMPLIANCE_SET` row) unless the licence has `FBR` AND `test_seams::fbr_connector_available()` is true. ON to OFF, ON to ON and the DRAP/SRB switches are never blocked. `ComplianceView` gains `fbr_can_enable` and `fbr_unavailable_reason`.
+- `test_seams.rs`: `fbr_connector_available()` is a compile-time `false` in every non-test build (no setting, DB value or environment variable is read); under `cfg(test)` a per-thread flag set by `set_fbr_connector_for_test`.
+- UI: `Tv01.tsx` shows "Not available" plus the English reason instead of the ON button while FBR is OFF (no icon, no amber); if ON from an older database the ON button stays so it can be turned OFF. `tv.ts` type, `mock.ts` refuses OFF to ON like Rust.
+- Docs: `ENTITLEMENT_CONTRACT.md` section 3, `entitlement.rs` module doc line, `DECISIONS.md` (one line), `CLAUDE.md` roadmap item 6.
 
-## CI runs (2 manual runs used of 3)
-- Run 1 https://github.com/saifuddinsaeedsales-code/trezqora-pos/actions/runs/48728882338 : FAILED (expected learning). The installed binary is `trezqora-app.exe`, not `TREZQORA.exe`, so the MissingApp self-test failed for the wrong reason, and the self-test step inherited the child's deliberate exit 1. Both fixed.
-- Run 2 https://github.com/saifuddinsaeedsales-code/trezqora-pos/actions/runs/48731517007 : SUCCESS. Self-test: MissingApp -> "app not found" (exit 1), ExitEarly -> "app exited early" with the stand-in's output printed (exit 1). Real check: installed, app running after 30 s (window "TREZQORA"), closed, uninstalled, PASS. tauri-action logged "No releaseId or tagName provided, skipping all uploads"; the repo has 0 releases.
-- PR runs (pull_request): https://github.com/saifuddinsaeedsales-code/trezqora-pos/actions/runs/48731525616 success; installer job skipped as intended.
+## Tests
+- New `core/src/tests_fbr_gate.rs` (6 tests) and `src/lib/fbrgate.build.test.ts` (4 tests). Before the fix: Rust first failed to compile (no seam, no view fields); with the seam and view fields but no enforcement, 3 of 6 failed (refusal tests: set_compliance accepted ON); vitest 3 of 4 failed (no fields, mock accepted ON, TV01 had no reason). After the fix all pass.
+- Existing test changed (setup only, every assertion kept): `tests_stage6::fbr_switch_queue_never_sends_and_receipt_shows_pending_only` now injects the test connector around its `set_compliance` call. No other existing test changed.
 
-## Local gates (Linux container)
-- `cargo fmt --all -- --check`: 0. `npm test`: 0.
-- `cargo clippy --all-targets -- -D warnings` and `cargo test` for the whole workspace: NOT run locally (the Tauri shell needs GTK system libraries not present here); run for `-p trezqora-core`: clippy 0, test 0 (270 passed, 0 failed, 12 ignored). Full workspace gates ran on Windows in CI (Verify job: success in runs above).
-- PowerShell parse check of the script and the inline workflow blocks (pwsh 7.4.6 in scratch, not in repo): 0 errors.
+## Gates (Linux container, final tree)
+- `cargo fmt --all -- --check`: 0. `cargo clippy --all-targets -- -D warnings` (whole workspace, GTK/WebKit dev libraries installed in the container only, not in the repo): 0. `cargo test` (whole workspace): 0 (core 268 passed, 8 ignored; app 7 passed; r2b0 baseline 8 passed, 4 ignored).
+- `npm run lint`: 0. `npm test`: 0 (28 files, 131 tests). `npm run build`: 0.
+- `pkr_golden.txt`: unchanged (git diff against main is empty).
+- NOT run: Windows CI (runs on the PR), installer job, a real Windows PC.
 
-## NOT proven by the smoke check
-Licence setup/activation, printing, LAN pairing/sync, backup/restore, upgrade over an older version, a real user's PC (UAC, antivirus, SmartScreen on an unsigned installer, older Windows versions). The runner already has WebView2.
+## A database that already has the switch ON
+No migration. It stays ON: new sales are still marked FBR PENDING and queued, receipts still print "FBR PENDING", nothing is sent. Saving DRAP/SRB keeps it ON. The Owner can turn it OFF in TV01; once OFF it cannot be turned ON again in this build. A restored older backup or a LAN secondary receiving ON from such a primary behaves the same way.
 
 ## Risks / notes
-- Shop data folder `%LOCALAPPDATA%\TREZQORA\Data` is inside the default install folder; the uninstaller keeps it (not deleted). Untouched here.
-- `docs/ENTITLEMENT_CONTRACT.md:33` still mentions R2-B / R2-C; left unchanged (no unrelated edits).
-- Actions are still pinned by tag, not SHA (existing open item).
+- A refused switch-on is not audit-logged (the whole transaction rolls back, as for other refused Owner-PIN writes).
+- The existing FBR queue pill in TV01 (`bg-warn`) and the Settings "FBR not connected" notice are unchanged (not new surfaces).
+- Entitlement is deterrence, not DRM: a patched binary can bypass the gate.

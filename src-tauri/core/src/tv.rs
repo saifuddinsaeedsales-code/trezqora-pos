@@ -324,6 +324,22 @@ pub struct ComplianceView {
     pub fbr_last_error: String,
     /// Always false in this build: no FBR transport is configured.
     pub fbr_transport_configured: bool,
+    /// True only when the licence has the FBR module AND an FBR connector exists (never in this build).
+    pub fbr_can_enable: bool,
+    /// Short English reason shown when `fbr_can_enable` is false; empty otherwise.
+    pub fbr_unavailable_reason: String,
+}
+
+/// Why FBR cannot be switched from OFF to ON, or `None` when it can (Owner decision 11 Dec 2026). Both the FBR
+/// licence module and a real FBR connector are required; no connector exists in this build.
+fn fbr_enable_blocked(ctx: &CoreContext) -> Option<&'static str> {
+    if !ctx.license.ent.allows(crate::entitlement::Module::Fbr) {
+        Some("Not available: FBR is not included in this licence.")
+    } else if !crate::test_seams::fbr_connector_available() {
+        Some("Not available: this version has no FBR connection.")
+    } else {
+        None
+    }
 }
 
 pub fn get_compliance(ctx: &CoreContext, u: &AuthUser) -> Result<ComplianceView> {
@@ -358,12 +374,23 @@ pub fn get_compliance(ctx: &CoreContext, u: &AuthUser) -> Result<ComplianceView>
         fbr_pending,
         fbr_last_error,
         fbr_transport_configured: false,
+        fbr_can_enable: fbr_enable_blocked(ctx).is_none(),
+        fbr_unavailable_reason: fbr_enable_blocked(ctx).unwrap_or_default().to_string(),
     })
 }
 
 /// Owner PIN, primary only (settings sync from the primary). Each changed switch is audit-logged.
+/// FBR OFF to ON is refused unless `fbr_enable_blocked` allows it; FBR ON to OFF and DRAP/SRB saves are never blocked.
 pub fn set_compliance(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, c: &Compliance, now: &str) -> Result<ComplianceView> {
     owner_pin_write(ctx, u, owner_pin, "COMPLIANCE_SET", "", now, || {
+        let fbr_was_on: i64 = ctx
+            .conn
+            .query_row("SELECT fbr_pos_enabled FROM app_settings WHERE id = 1", [], |r| r.get(0))?;
+        if c.fbr_pos_enabled && fbr_was_on != 1 {
+            if let Some(why) = fbr_enable_blocked(ctx) {
+                return Err(CoreError::Invalid(format!("FBR cannot be switched on. {why}")));
+            }
+        }
         ctx.conn.execute(
             "UPDATE app_settings SET drap_2d_enabled = ?1, fbr_pos_enabled = ?2, srb_tax_enabled = ?3 WHERE id = 1",
             params![c.drap_2d_enabled as i64, c.fbr_pos_enabled as i64, c.srb_tax_enabled as i64],

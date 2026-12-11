@@ -19,7 +19,9 @@ export interface UserRow {
 }
 export interface NewCashier { username: string; fullName: string; pin: string; permissions: Permissions }
 export interface Compliance { drap2dEnabled: boolean; fbrPosEnabled: boolean; srbTaxEnabled: boolean }
-export interface ComplianceView { switches: Compliance; fbrPending: number; fbrLastError: string; fbrTransportConfigured: boolean }
+export interface ComplianceView { switches: Compliance; fbrPending: number; fbrLastError: string; fbrTransportConfigured: boolean;
+  /** False unless the licence has FBR AND an FBR connector exists (never in this version). */
+  fbrCanEnable: boolean; fbrUnavailableReason: string }
 export interface FbrJob { id: number; invoiceNumber: string; status: string; attempts: number; nextAttemptAt: string; lastError: string }
 export interface FbrRun { attempted: number; submitted: number; stillPending: number }
 export interface NarcoticsRow {

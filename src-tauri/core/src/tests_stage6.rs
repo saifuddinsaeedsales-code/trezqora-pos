@@ -363,6 +363,8 @@ fn fbr_switch_queue_never_sends_and_receipt_shows_pending_only() {
     );
 
     let now = f.now();
+    // Setup only (11 Dec 2026 FBR gate): turning FBR on needs a connector; inject one for this test thread.
+    crate::test_seams::set_fbr_connector_for_test(true);
     let v = tv::set_compliance(
         &f.ctx,
         &f.owner,
@@ -373,8 +375,9 @@ fn fbr_switch_queue_never_sends_and_receipt_shows_pending_only() {
             srb_tax_enabled: true,
         },
         &now,
-    )
-    .unwrap();
+    );
+    crate::test_seams::set_fbr_connector_for_test(false);
+    let v = v.unwrap();
     assert!(v.switches.fbr_pos_enabled && !v.fbr_transport_configured);
     assert_eq!(q(f, "SELECT count(*) FROM audit_log WHERE event_type = 'COMPLIANCE_SET'"), 1);
 

@@ -41,7 +41,7 @@ Roadmap, one item at a time:
 3. CI installer smoke check
 4. Start-up tax-mode consistency check ("C2"; target test in `src-tauri/core/tests/r2b0_pkr_baseline.rs`)
 5. Vendor PUBLIC key and keygen compatibility with `docs/ENTITLEMENT_CONTRACT.md` (public key only; never create or request a private key)
-6. FBR integration decision (the Owner decides)
+6. FBR integration decision: FBR is an optional module; safety gates DONE (11 Dec 2026, switch-on refused until a connector exists). Building a connector is not approved.
 7. Cashier and Owner manuals, Windows test checklist
 8. Final full audit
 9. Windows PC test, fixes, Pakistan launch
