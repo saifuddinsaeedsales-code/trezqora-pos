@@ -154,6 +154,23 @@ fn backup_targets(dirs: &BackupDirs) -> Vec<(&'static str, PathBuf)> {
     targets
 }
 
+/// Shown for a configured USB or synced folder that cannot be reached when a backup or a folder test runs.
+pub const FOLDER_NOT_FOUND: &str = "folder not found";
+
+/// Configured USB / synced folders that do not exist right now (drive unplugged, sync folder removed or renamed).
+/// They are skipped by a backup (never created, so an absent drive letter is not filled on the system drive) and
+/// listed by Back up now, Test backup folders and the backup status instead of being dropped silently.
+pub fn missing_dirs(dirs: &BackupDirs) -> Vec<(&'static str, PathBuf)> {
+    [("L2_USB", &dirs.usb_dir), ("L3_SYNC_FOLDER", &dirs.sync_dir)]
+        .into_iter()
+        .filter_map(|(layer, d)| {
+            d.as_ref()
+                .filter(|p| !p.as_os_str().is_empty() && !p.exists())
+                .map(|p| (layer, p.clone()))
+        })
+        .collect()
+}
+
 /// Runs one backup cycle to every configured destination. Individual destination failures are logged and do not
 /// stop the others. Returns one outcome per attempted destination.
 pub fn create_backup(
@@ -360,6 +377,22 @@ impl BackupJob {
             .collect()
     }
 
+    /// The configured USB / synced folders this job skipped because they were not found, as failed outcomes for the
+    /// Owner's screen. Not passed to `finish`: an unplugged drive is not a failed backup (no log row, no retry back-off).
+    pub fn not_found(&self) -> Vec<BackupOutcome> {
+        missing_dirs(&self.dirs)
+            .into_iter()
+            .map(|(layer, dir)| BackupOutcome {
+                layer,
+                path: dir.display().to_string(),
+                ok: false,
+                error: FOLDER_NOT_FOUND.to_string(),
+                size: 0,
+                sha: String::new(),
+            })
+            .collect()
+    }
+
     /// Under the application lock: one `backup_logs` row per destination (success and failure), one chained
     /// `BACKUP_FAILED` audit row when anything failed, then retention for every destination that just verified.
     pub fn finish(&self, conn: &Connection, env: &Env, outcomes: &[BackupOutcome], now: &str) -> Result<JobSummary> {
@@ -477,8 +510,15 @@ pub struct ProbeResult {
 
 /// "Test backup folders": writes, re-reads and deletes a tiny probe file in every destination a backup would use now.
 /// Creates no backup and never touches existing backups.
+/// A configured USB / synced folder that does not exist is listed as not found and is never created.
 pub fn probe_dirs(dirs: &BackupDirs, now: &str) -> Vec<ProbeResult> {
     let stamp: String = now.chars().filter(|c| c.is_ascii_digit()).collect();
+    let missing = missing_dirs(dirs).into_iter().map(|(layer, dir)| ProbeResult {
+        layer,
+        dir: dir.display().to_string(),
+        ok: false,
+        error: FOLDER_NOT_FOUND.to_string(),
+    });
     backup_targets(dirs)
         .into_iter()
         .map(|(layer, dir)| {
@@ -503,6 +543,7 @@ pub fn probe_dirs(dirs: &BackupDirs, now: &str) -> Vec<ProbeResult> {
                 error: r.err().map(|e| e.to_string()).unwrap_or_default(),
             }
         })
+        .chain(missing)
         .collect()
 }
 

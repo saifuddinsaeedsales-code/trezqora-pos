@@ -437,6 +437,11 @@ const demoSettings = {
   timezone: "Asia/Karachi",
 };
 const demoZones = DEMO_ZONES;
+/** The browser preview reaches no folder: a configured USB / synced folder is always "not found" here (like an unplugged drive). */
+const demoMissingFolders = () => [
+  { layer: "L2_USB", label: "USB folder", dir: demoSettings.backup.usbDrive.trim() },
+  { layer: "L3_SYNC_FOLDER", label: "Synced folder", dir: demoSettings.backup.syncFolder.trim() },
+].filter((m) => m.dir !== "");
 const settingsView = () => ({
   hardware: { ...demoSettings.hardware }, backup: { ...demoSettings.backup }, fbrPosId: demoSettings.fbrPosId, fbrPosEnabled: false, fbrConnected: false,
   counterCode: "C1", timezone: demoSettings.timezone, supportedTimezones: demoZones, defaultBackupDir: "C:\\DEMO\\Backups", dataDir: "C:\\DEMO\\Data",
@@ -746,14 +751,15 @@ const handlers: Record<string, (a: Args) => unknown> = {
   lan_quarantine: () => [],
 
   // R0/R1 (DEMO DATA only): Settings, backup status, test print / test backup
-  run_backup_now: () => [{ layer: "L2_LOCAL", ok: true, path: "C:\\DEMO\\trezqora_20990101_000000_demo.trezbackup", error: "" }],
-  backup_status: () => ({ lastSuccessAt: nowText(), ageMinutes: 5, lastFailureAt: null, lastFailureError: "", failing: false, onlyOnDataDisk: true, nextSlotAt: null }),
+  run_backup_now: () => [{ layer: "L2_LOCAL", ok: true, path: "C:\\DEMO\\trezqora_20990101_000000_demo.trezbackup", error: "" },
+    ...demoMissingFolders().map((m) => ({ layer: m.layer, ok: false, path: m.dir, error: "folder not found" }))],
+  backup_status: () => ({ lastSuccessAt: nowText(), ageMinutes: 5, lastFailureAt: null, lastFailureError: "", failing: false, onlyOnDataDisk: true, missingFolders: demoMissingFolders().map((m) => `${m.label} ${m.dir}`), nextSlotAt: null }),
   settings_get: () => { ownerOnly(); return settingsView(); },
   settings_set_hardware: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.hardware = { ...(a.input as typeof demoSettings.hardware) }; return settingsView(); },
   settings_set_backup: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.backup = { ...(a.input as typeof demoSettings.backup) }; return settingsView(); },
   settings_set_timezone: (a) => { ownerOnly(); checkPin(a.ownerPin); if (!demoZones.includes(String(a.timezone))) throw new Error("timezone must be one of the supported IANA names"); demoSettings.timezone = String(a.timezone); return settingsView(); },
   settings_set_fbr_pos_id: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.fbrPosId = String(a.id ?? ""); return settingsView(); },
-  settings_test_backup: () => { ownerOnly(); return [{ layer: "L2_LOCAL", dir: "C:\\DEMO\\Backups", ok: true, error: "" }]; },
+  settings_test_backup: () => { ownerOnly(); return [{ layer: "L2_LOCAL", dir: "C:\\DEMO\\Backups", ok: true, error: "" }, ...demoMissingFolders().map((m) => ({ layer: m.layer, dir: m.dir, ok: false, error: "folder not found" }))]; },
   settings_test_print: () => { ownerOnly(); return "DEMO DATA preview: no printer is contacted"; },
 };
 

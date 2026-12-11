@@ -591,9 +591,10 @@ function CustomerPicker({ customer, setCustomer, highlight, onError }: { custome
   const [q, setQ] = useState("");
   const [list, setList] = useState<Customer[]>([]);
   const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [limit, setLimit] = useState("");
-  useUnsaved("new customer", !customer && adding && (q.trim() !== "" || phone.trim() !== ""));
+  useUnsaved("new customer", !customer && adding && (name.trim() !== "" || phone.trim() !== ""));
   useEscLayer(!customer && list.length > 0, "dropdown", () => setList([]));
   useEffect(() => {
     if (q.trim().length < 2) { setList([]); return; }
@@ -615,14 +616,16 @@ function CustomerPicker({ customer, setCustomer, highlight, onError }: { custome
   return (
     <div className={`rounded-2xl ${highlight ? "ring-2 ring-danger" : ""}`}>
       <input className={`${input} w-full`} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Customer Credit customer, name or phone" placeholder="Customer Credit customer (name or phone), or Walk-in" />
-      <button className="tz-link mt-1 text-xs" onClick={() => setAdding(!adding)}>{adding ? "Cancel new customer" : "New customer"}</button>
+      <button className="tz-link mt-1 text-xs" onClick={() => { if (!adding) setName(q); setAdding(!adding); }}>{adding ? "Cancel new customer" : "New customer"}</button>
       {list.map((c) => <button key={c.id} className="block w-full rounded-full px-3 py-1.5 text-left hover:bg-raised" onClick={() => { setCustomer(c); setQ(""); }}>{c.name} · {c.phone}</button>)}
       {adding && (
         <div className="mt-1 flex flex-wrap gap-1">
+          <label className="flex w-full flex-col text-xs font-semibold">New customer name
+            <input className={`${input} w-full text-sm font-normal`} aria-label="Name of the new customer" value={name} onChange={(e) => setName(e.target.value)} placeholder="Full name" /></label>
           <input className={`${input} min-w-0 flex-1`} aria-label="Phone of the new customer" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone of the new customer" />
           {isOwner && <input className={`${input} w-28 text-right ${mono}`} aria-label="Credit limit PKR (Owner)" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder="Limit PKR" />}
-          <button className={btnLight} disabled={!q.trim() || !phone.trim() || limitPaisa === null}
-            onClick={() => ts.createCustomer({ name: q, phone, cnic: "", creditLimitPaisa: limitPaisa ?? 0 }).then((c) => { setCustomer(c); setAdding(false); setQ(""); setPhone(""); setLimit(""); }).catch((e) => onError(message(e)))}>Add</button>
+          <button className={btnLight} disabled={!name.trim() || !phone.trim() || limitPaisa === null}
+            onClick={() => ts.createCustomer({ name: name.trim(), phone, cnic: "", creditLimitPaisa: limitPaisa ?? 0 }).then((c) => { setCustomer(c); setAdding(false); setQ(""); setName(""); setPhone(""); setLimit(""); }).catch((e) => onError(message(e)))}>Add</button>
           {!isOwner && <p className="w-full text-xs text-muted">The Owner sets the credit limit in TF02 before a Credit sale.</p>}
         </div>
       )}

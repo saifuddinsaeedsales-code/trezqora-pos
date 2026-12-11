@@ -60,6 +60,8 @@ mod tests;
 #[cfg(test)]
 mod tests_audit;
 #[cfg(test)]
+mod tests_backup_missing;
+#[cfg(test)]
 mod tests_capsule;
 #[cfg(test)]
 mod tests_dayfix;

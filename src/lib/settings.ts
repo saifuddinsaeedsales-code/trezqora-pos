@@ -12,6 +12,8 @@ export interface Probe { layer: string; dir: string; ok: boolean; error: string 
 export interface BackupStatus {
   lastSuccessAt: string | null; ageMinutes: number | null; lastFailureAt: string | null; lastFailureError: string;
   failing: boolean; onlyOnDataDisk: boolean; nextSlotAt: string | null;
+  /** Configured USB / synced folders that cannot be reached now, e.g. "USB folder E:\\TrezqoraBackups" (Rust `missing_folders`). */
+  missingFolders?: string[];
 }
 
 export const settingsApi = {
@@ -75,6 +77,17 @@ export function backupSummary(s: BackupStatus | null): { tone: BackupTone; text:
   const ago = age < 1 ? "just now" : age < 60 ? `${age} min ago` : age < 2880 ? `${Math.floor(age / 60)} h ago` : `${Math.floor(age / 1440)} days ago`;
   if (s.failing) return { tone: "danger", text: `The last backup attempt failed (${s.lastFailureError || "unknown reason"}). Last good backup: ${ago}.` };
   if (age > 24 * 60) return { tone: "warn", text: `Last good backup was ${ago}. Open the app on a working PC or press Back up now.` };
+  if (s.missingFolders?.length) return { tone: "warn", text: `Last good backup: ${ago}. Not found: ${s.missingFolders.join(", ")}. Plug in the USB drive or check the folder; only the local copy was made.` };
   if (s.onlyOnDataDisk) return { tone: "warn", text: `Last good backup: ${ago}. All copies are on this PC's data drive; add a USB or synced folder in Settings.` };
   return { tone: "ok", text: `Last good backup: ${ago}.` };
+}
+
+/** The top banner: the same summary, but silent when the only issue is that every copy is on this PC's data drive
+ *  (that reminder stays on the Settings screen). A failed or missing backup, one older than 24 h, or an unreachable
+ *  USB / synced folder still shows. */
+export function backupBanner(s: BackupStatus | null): { tone: BackupTone; text: string } | null {
+  const sum = backupSummary(s);
+  if (sum.tone === "ok") return null;
+  if (s?.onlyOnDataDisk && backupSummary({ ...s, onlyOnDataDisk: false }).tone === "ok") return null;
+  return sum;
 }

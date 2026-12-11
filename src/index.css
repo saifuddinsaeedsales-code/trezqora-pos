@@ -87,6 +87,8 @@ input, select, textarea { font-variant-numeric: tabular-nums; }
 .tz-section > h2:first-child, .tz-section > h3:first-child { margin-bottom: 0.5rem; font-size: 0.95rem; font-weight: 800; }
 .tz-input { min-height: 2.4rem; border: 1px solid var(--color-line); border-radius: 999px; background: var(--color-card); padding: 0.3rem 0.95rem; }
 textarea.tz-input { border-radius: 1rem; }
+/* The focus ring is drawn inside the field's own edge, so it never covers a label written right above the field. */
+.tz-input:focus-visible { outline: 3px solid var(--color-cold); outline-offset: -3px; }
 select.tz-input { padding-right: 2rem; }
 .tz-btn { display: inline-flex; min-height: 2.75rem; align-items: center; justify-content: center; gap: 0.4rem; border-radius: 999px; padding: 0.35rem 1.25rem; font-weight: 700; white-space: nowrap; }
 .tz-btn:disabled { opacity: 0.45; }

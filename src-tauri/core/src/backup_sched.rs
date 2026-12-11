@@ -82,6 +82,10 @@ pub struct BackupStatus {
     pub failing: bool,
     /// True when no configured destination is on another drive/device than the data folder.
     pub only_on_data_disk: bool,
+    /// Configured USB / synced folders that cannot be reached now, e.g. `USB folder E:\TrezqoraBackups`. Empty from
+    /// `status` (no file-system call there); filled by the caller from `missing_folders` without the application lock,
+    /// because checking an offline network share can take seconds.
+    pub missing_folders: Vec<String>,
     pub next_slot_at: Option<String>,
 }
 
@@ -103,6 +107,15 @@ pub fn has_off_disk_copy(dirs: &BackupDirs, data_dir: &Path) -> bool {
             .local_dir
             .as_ref()
             .is_some_and(|p| !p.as_os_str().is_empty() && volume_key(p) != volume_key(data_dir))
+}
+
+/// Configured USB / synced folders that cannot be reached now, as the Owner reads them. Touches the file system:
+/// call it without the application lock.
+pub fn missing_folders(dirs: &BackupDirs) -> Vec<String> {
+    crate::backup::missing_dirs(dirs)
+        .into_iter()
+        .map(|(layer, p)| format!("{} {}", if layer == "L2_USB" { "USB folder" } else { "Synced folder" }, p.display()))
+        .collect()
 }
 
 pub fn status(conn: &Connection, dirs: &BackupDirs, data_dir: &Path, now: &str) -> Result<BackupStatus> {
@@ -138,5 +151,6 @@ pub fn status(conn: &Connection, dirs: &BackupDirs, data_dir: &Path, now: &str) 
         last_failure_error: err,
         failing,
         only_on_data_disk: !has_off_disk_copy(dirs, data_dir),
+        missing_folders: Vec::new(),
     })
 }
