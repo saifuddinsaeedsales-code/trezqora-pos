@@ -1,0 +1,150 @@
+From 3d23a46a30bb13a453ac6dd8974b234154327379 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 08:16:58 +0000
+Subject: [PATCH] Embed vendor public key from the offline vendor console
+
+Set VENDOR_PUBLIC_KEY_HEX to the Owner's Ed25519 public key and extend
+license_plan_limits_and_unconfigured_vendor_key (Owner-approved) to check
+the key parses, is not the test key and refuses a test-signed licence.
+Record in DECISIONS.md that the offline HTML vendor console replaces the
+Rust trezqora-keygen; update CLAUDE.md status.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpzLF9hxoGrE6UoTn5
+---
+ CLAUDE.md                     |  2 +-
+ DECISIONS.md                  |  1 +
+ audit/LAST_RUN.md             | 40 ++++++++++++++++-------------------
+ src-tauri/core/src/license.rs |  7 +++---
+ src-tauri/core/src/tests.rs   | 16 ++++++++++++--
+ 5 files changed, 38 insertions(+), 28 deletions(-)
+
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 56c301f..71ba791 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -28,7 +28,7 @@ After the stages (details and dates in `DECISIONS.md`):
+ - Done: UI Rounds 1-4, Capsule Round, Audit Fix Round (accepted 8 Dec 2026), CP-30 (draft bill resume), R0 (indexes, off-lock backup/verifier/Auto-PO, scheduled backup, retention), R1 (TV09 Settings, LD-4 English receipts for new installs, shop timezone), R2-A (signed entitlements; LD-3 approved for R2-A only), day-cut fix, shop-local time display.
+ - Done from `docs/PRINCIPLES_GAP_REPORT.md` section (c): M1 (cash expense: Owner PIN for non-Owner, drawer cap), M2 (in-session clock rollback: one WARNING + `CLOCK_WARNING`, no bill before shift open), M3 (restore refuses a backup that would drop posted records), M4 (before/after values in `MEDICINE_UPDATED` / `SUPPLIER_UPDATED` change logs).
+ - Launch scope (Owner decision 11 Dec 2026): Pakistan only. R2-B (AED/SAR) is removed from the roadmap and its PR #28 is to be closed unmerged. R2-C (EXCLUSIVE tax mode) and R3 move to after launch; R3 is not defined anywhere in this repo yet.
+-- Keygen: the Owner says a keygen exists outside this repo; its compatibility with `docs/ENTITLEMENT_CONTRACT.md` is not yet checked (roadmap item 5).
++- Keygen: the offline HTML vendor console (outside this repo, password-protected key file) replaces the Rust `trezqora-keygen`; the vendor public key is embedded in `license.rs` (11 Dec 2026). Its compatibility with `docs/ENTITLEMENT_CONTRACT.md` is not yet checked (roadmap item 5).
+ - On hold / awaiting the Owner: LD-4 migration of existing installs' receipt language (plan named in `DECISIONS.md`; that file is not in this repo), CI actions pinned to commit SHAs before first release (open item).
+ 
+ ## Working rules until launch
+diff --git a/DECISIONS.md b/DECISIONS.md
+index f8a12e3..e512578 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -160,3 +160,4 @@
+ - 2026-12 (launch scope, Owner decision 11 Dec 2026; replaces the 10 Dec R2-B/R2-C order): TREZQORA launches for Pakistan only. R2-B (AED/SAR currencies, including the proposed 0.05 rounding) is removed from the roadmap and PR #28 is to be closed unmerged; R2-C (EXCLUSIVE tax mode) and R3 move to after launch (R3 is not defined anywhere in this repo). Added before launch: the start-up tax-mode consistency check ("C2", `src-tauri/core/tests/r2b0_pkr_baseline.rs`), vendor PUBLIC key and keygen compatibility with `docs/ENTITLEMENT_CONTRACT.md` (no private key is ever created or requested), and the FBR integration decision. No code changed by this decision.
+ - 2026-12 (CI installer smoke check): after the NSIS installer is built on windows-latest, CI installs it silently (`/S`), checks the app and uninstaller exist, starts the app, requires it still running after 30 s, closes it, uninstalls silently and requires the app binary `trezqora-app.exe` (the installed binary keeps the Cargo package name; the first CI run showed this), `uninstall.exe` and the uninstall registry entry to be gone (script `.github/scripts/installer-smoke.ps1`). A self-test first proves the check fails when the app is missing or exits early. `workflow_dispatch` can now run the installer job on any branch; pull requests still skip it; only a `v*` tag passes a release tag and the token to tauri-action, so a branch run never creates a release. Not proven: licence setup, printing, LAN, restore, a real user's PC. The shop data folder `%LOCALAPPDATA%\TREZQORA\Data` sits inside the default install folder and is kept on uninstall by design.
+ - FBR optional module, safety gates only (Owner decision 11 Dec 2026; changes the 7 Dec 2026 Stage 6 FBR switch): `tv::set_compliance` refuses FBR OFF to ON unless the licence has the `FBR` module AND an FBR connector exists. No connector exists, so every build refuses today; connector availability is a compile-time `false` outside tests (`test_seams::fbr_connector_available`), not a setting, database value or environment variable. FBR ON to OFF and DRAP/SRB saves are never blocked. A database already ON stays ON (no migration): sales keep being marked FBR PENDING and queued, nothing is sent, the Owner can turn it OFF, and once OFF it cannot be turned ON again. TV01 shows the switch as "Not available" with an English reason. No connector, HTTP client, dependency or migration.
++- 2026-12 (vendor public key, Owner decision 11 Dec 2026): the offline HTML vendor console (kept outside this repo, private key in a password-protected key file held by the Owner) replaces the Rust `trezqora-keygen`; the vendor PUBLIC key `fb39343fb602e9bae6be14e7181877ef88fd4f9144edff5ef833b35f5e5894f5` is now embedded as `VENDOR_PUBLIC_KEY_HEX` in `license.rs` (supersedes the zero placeholder in the Stage 1 line). No private key was created, requested or read; console compatibility with `docs/ENTITLEMENT_CONTRACT.md` is still unchecked.
+diff --git a/audit/LAST_RUN.md b/audit/LAST_RUN.md
+index 865eb09..83d50c6 100644
+--- a/audit/LAST_RUN.md
++++ b/audit/LAST_RUN.md
+@@ -1,33 +1,29 @@
+-# LAST RUN: FBR as an optional module, safety gates only (11 Dec 2026)
++# LAST RUN: embed the vendor PUBLIC key (11 Dec 2026)
+ 
+-Branch `claude/jolly-noether-dwbcwf` (session branch, reset to main 5f0db8f). Owner decision 11 Dec 2026; changes the 7 Dec 2026 Stage 6 FBR switch behaviour.
++Branch `claude/blissful-curie-0iz0ea` from main `baaf4a8`. Owner instruction 11 Dec 2026. Only the public key below was used; the earlier keys the Owner mentioned were never used on this branch.
+ 
+ ## Code read first
+-- `src-tauri/core/src/tv.rs:365` `set_compliance` (before this change) wrote all three switches with no FBR check; `tv.rs:392` `fbr_on_sale` queues a job when the switch is ON; `tv.rs:421-432` `FbrTransport` with the only impl `NotConfigured` (always fails); `tv.rs:360` `fbr_transport_configured: false`.
+-- `src-tauri/core/src/entitlement.rs:45,56,83` `Module::Fbr` exists and is in `LEGACY_MODULES`; `app.rs:680` `ensure_module` was never called for FBR.
+-- `docs/ENTITLEMENT_CONTRACT.md` section 3 said FBR is "defined, not gated yet".
+-- `src/screens/Tv01.tsx:122` FBR row was a plain ON/OFF button; `src/lib/mock.ts:719-720` accepted any switch change; `src/screens/Settings.tsx:151-158` only stores the FBR POS ID (unchanged).
++- `src-tauri/core/src/license.rs:9-11` (before): `VENDOR_PUBLIC_KEY_HEX` was the all-zero placeholder, doc comment pointed to `trezqora-keygen init-keys`.
++- `license.rs:57-64` `parse_public_key` refuses all-zero / bad hex with `VendorKeyNotConfigured`; `license.rs:67-73` `vendor_public_key` (debug builds may still override with `TREZQORA_DEV_PUBKEY_HEX`, unchanged).
++- Callers of `vendor_public_key()`: `src-tauri/src/commands.rs:102,137,378,387,398,412`, `src-tauri/src/state.rs:81`, `src-tauri/src/tv_cmd.rs:518` (unchanged).
++- `src-tauri/core/src/tests.rs:178-194` `license_plan_limits_and_unconfigured_vendor_key` asserted the shipped key was unconfigured.
+ 
+ ## What changed
+-- `tv.rs`: new `fbr_enable_blocked(ctx)`; `set_compliance` refuses FBR OFF to ON (inside the Owner-PIN transaction, so nothing is written, no `COMPLIANCE_SET` row) unless the licence has `FBR` AND `test_seams::fbr_connector_available()` is true. ON to OFF, ON to ON and the DRAP/SRB switches are never blocked. `ComplianceView` gains `fbr_can_enable` and `fbr_unavailable_reason`.
+-- `test_seams.rs`: `fbr_connector_available()` is a compile-time `false` in every non-test build (no setting, DB value or environment variable is read); under `cfg(test)` a per-thread flag set by `set_fbr_connector_for_test`.
+-- UI: `Tv01.tsx` shows "Not available" plus the English reason instead of the ON button while FBR is OFF (no icon, no amber); if ON from an older database the ON button stays so it can be turned OFF. `tv.ts` type, `mock.ts` refuses OFF to ON like Rust.
+-- Docs: `ENTITLEMENT_CONTRACT.md` section 3, `entitlement.rs` module doc line, `DECISIONS.md` (one line), `CLAUDE.md` roadmap item 6.
++- `license.rs`: `VENDOR_PUBLIC_KEY_HEX = fb39343fb602e9bae6be14e7181877ef88fd4f9144edff5ef833b35f5e5894f5`; doc comment says it comes from the offline vendor console outside this repo.
++- `tests.rs` (Owner-approved change to this one test): the refusal check now uses a literal 64-zero string; new assertions: the constant equals the key above, it parses, it differs from the test key, and a licence signed with the test key is refused with `BadSignature`. All earlier assertions kept.
++- `DECISIONS.md`: one line (offline HTML vendor console replaces Rust `trezqora-keygen`; public key embedded). `CLAUDE.md` Status keygen line updated.
++- No dependency, schema, UI or migration change. No private key created, requested or read.
+ 
+-## Tests
+-- New `core/src/tests_fbr_gate.rs` (6 tests) and `src/lib/fbrgate.build.test.ts` (4 tests). Before the fix: Rust first failed to compile (no seam, no view fields); with the seam and view fields but no enforcement, 3 of 6 failed (refusal tests: set_compliance accepted ON); vitest 3 of 4 failed (no fields, mock accepted ON, TV01 had no reason). After the fix all pass.
+-- Existing test changed (setup only, every assertion kept): `tests_stage6::fbr_switch_queue_never_sends_and_receipt_shows_pending_only` now injects the test connector around its `set_compliance` call. No other existing test changed.
++## Test first
++- Before the `license.rs` change the test failed at `tests.rs:196`: left `000...000`, right `fb39...94f5` (expected reason). After: passes.
+ 
+ ## Gates (Linux container, final tree)
+-- `cargo fmt --all -- --check`: 0. `cargo clippy --all-targets -- -D warnings` (whole workspace, GTK/WebKit dev libraries installed in the container only, not in the repo): 0. `cargo test` (whole workspace): 0 (core 268 passed, 8 ignored; app 7 passed; r2b0 baseline 8 passed, 4 ignored).
++- `cargo fmt --all -- --check`: 0. `cargo clippy --all-targets -- -D warnings` (workspace; GTK/WebKit dev libraries installed in the container only): 0. `cargo test` (workspace): 0 (core 268 passed, 8 ignored; app 7 passed; r2b0 baseline 8 passed, 4 ignored).
+ - `npm run lint`: 0. `npm test`: 0 (28 files, 131 tests). `npm run build`: 0.
+-- `pkr_golden.txt`: unchanged (git diff against main is empty).
+-- NOT run: Windows CI (runs on the PR), installer job, a real Windows PC.
+-
+-## A database that already has the switch ON
+-No migration. It stays ON: new sales are still marked FBR PENDING and queued, receipts still print "FBR PENDING", nothing is sent. Saving DRAP/SRB keeps it ON. The Owner can turn it OFF in TV01; once OFF it cannot be turned ON again in this build. A restored older backup or a LAN secondary receiving ON from such a primary behaves the same way.
++- `pkr_golden.txt`: unchanged (no diff against main).
++- NOT run: Windows CI (runs on the PR), installer job, a real licence issued by the vendor console (no such licence was available), Windows PC.
+ 
+ ## Risks / notes
+-- A refused switch-on is not audit-logged (the whole transaction rolls back, as for other refused Owner-PIN writes).
+-- The existing FBR queue pill in TV01 (`bg-warn`) and the Settings "FBR not connected" notice are unchanged (not new surfaces).
+-- Entitlement is deterrence, not DRM: a patched binary can bypass the gate.
++- Release builds now accept licences signed by the matching private key; anyone holding that key file can issue licences, so the Owner must keep it offline and backed up. If it is lost, every future licence needs a new build with a new public key.
++- Vendor console output format against `docs/ENTITLEMENT_CONTRACT.md` is still unchecked (roadmap item 5): a real console-issued licence should be tested next.
++- `CLAUDE.md` non-negotiable "`trezqora-keygen` and the vendor private key never enter this repo" and older `DECISIONS.md` lines (Stage 1, R2-A) were left as history; the new line supersedes them.
+diff --git a/src-tauri/core/src/license.rs b/src-tauri/core/src/license.rs
+index 722cb40..2f53f6d 100644
+--- a/src-tauri/core/src/license.rs
++++ b/src-tauri/core/src/license.rs
+@@ -6,9 +6,10 @@ use ed25519_dalek::VerifyingKey;
+ use serde::{Deserialize, Serialize};
+ use std::fmt;
+ 
+-/// Vendor public key (64 hex chars). All zeros means "not configured": run
+-/// `trezqora-keygen init-keys` (vendor machine), then paste the printed public key here.
+-pub const VENDOR_PUBLIC_KEY_HEX: &str = "0000000000000000000000000000000000000000000000000000000000000000";
++/// Vendor Ed25519 public key (64 hex chars). It comes from the offline vendor console kept
++/// outside this repo; the matching private key never enters this repo or any client build.
++/// An all-zero key would mean "not configured" and refuse every licence.
++pub const VENDOR_PUBLIC_KEY_HEX: &str = "fb39343fb602e9bae6be14e7181877ef88fd4f9144edff5ef833b35f5e5894f5";
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum LicenseError {
+diff --git a/src-tauri/core/src/tests.rs b/src-tauri/core/src/tests.rs
+index e917e44..6bf1af2 100644
+--- a/src-tauri/core/src/tests.rs
++++ b/src-tauri/core/src/tests.rs
+@@ -186,11 +186,23 @@ fn license_plan_limits_and_unconfigured_vendor_key() {
+     );
+     let ok_trial = license_for(&f.sk, &m, "TRIAL_7D", "2026-12-01", "2026-12-08");
+     assert!(license::verify_license(&f.pk, &ok_trial, &m, "2026-12-02").is_ok());
+-    // the shipped placeholder key must refuse everything until the vendor key is pasted in
++    // an all-zero (unconfigured) key must refuse everything
+     assert_eq!(
+-        license::parse_public_key(license::VENDOR_PUBLIC_KEY_HEX).unwrap_err(),
++        license::parse_public_key("0000000000000000000000000000000000000000000000000000000000000000").unwrap_err(),
+         license::LicenseError::VendorKeyNotConfigured
+     );
++    // the embedded vendor public key is the Owner's key, parses, is not the test key,
++    // and refuses a licence signed with the test key
++    assert_eq!(
++        license::VENDOR_PUBLIC_KEY_HEX,
++        "fb39343fb602e9bae6be14e7181877ef88fd4f9144edff5ef833b35f5e5894f5"
++    );
++    let vendor_pk = license::parse_public_key(license::VENDOR_PUBLIC_KEY_HEX).expect("vendor public key must parse");
++    assert_ne!(vendor_pk.to_bytes(), f.pk.to_bytes());
++    assert_eq!(
++        license::verify_license(&vendor_pk, &ok_trial, &m, "2026-12-02").unwrap_err(),
++        license::LicenseError::BadSignature
++    );
+ }
+ 
+ // ------------------------------------------------------------ machine id
+-- 
+2.43.0
+
