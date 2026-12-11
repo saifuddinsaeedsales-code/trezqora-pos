@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { message } from "../lib/api";
 import {
-  DOSAGE_FORMS, LIQUID_FORMS, STORAGE_TEMPS, bpToPercent, emptyMedicine, formatPaisa, medicineProblems, percentToBp, saveTextFile, td,
+  DOSAGE_FORMS, LIQUID_FORMS, STORAGE_TEMPS, bpToPercent, dotJoin, emptyMedicine, formatPaisa, medicineProblems, percentToBp, saveTextFile, td,
   type DiscountRule, type Kit, type Medicine, type MedicineHit, type MedicineInput, type Preview, type SaltPair,
 } from "../lib/td";
 import { useEscLayer, useUnsaved } from "../lib/guard";
@@ -70,7 +70,7 @@ function Medicines({ isOwner, startNew, onError }: { isOwner: boolean; startNew:
           {hits.map((h) => (
             <li key={h.id} onClick={() => void open(h.id)} className={`cursor-pointer p-2 hover:bg-raised ${sel?.id === h.id ? "bg-raised" : ""} ${h.isActive ? "" : "opacity-50"}`}>
               <div className="flex justify-between"><b>{h.brandName} {h.strength}{!h.isActive && " (INACTIVE)"}</b><span className={mono}>{h.productCode}</span></div>
-              <div className="text-xs text-muted">{h.genericFormula} · {h.dosageForm} · {h.packLabel} · {h.manufacturer} {h.isControlledDrug ? "· CONTROLLED" : ""} {h.rackLocation && `· ${h.rackLocation}`}</div>
+              <div className="text-xs text-muted">{dotJoin([h.genericFormula, h.dosageForm, h.packLabel, h.manufacturer, h.isControlledDrug ? "CONTROLLED" : "", h.rackLocation])}</div>
             </li>
           ))}
         </ul>
@@ -110,10 +110,10 @@ function MedicineForm({ initial, onSaved, onError }: { initial?: Medicine; onSav
     }
   }
   const text = (k: keyof MedicineInput, label: string) => (
-    <label className="flex flex-col text-xs">{label}<input autoFocus={!initial && k === "brandName"} className={input} value={String(m[k] ?? "")} onChange={(e) => set(k, e.target.value as never)} /></label>
+    <label className="flex flex-col gap-1.5 text-xs">{label}<input autoFocus={!initial && k === "brandName"} className={input} value={String(m[k] ?? "")} onChange={(e) => set(k, e.target.value as never)} /></label>
   );
   const num = (k: "stripsPerBox" | "eaPerStrip" | "mlPerBottle" | "minStockEa", label: string) => (
-    <label className="flex flex-col text-xs">{label}<input className={`${input} ${mono}`} inputMode="numeric" value={Number.isNaN(m[k]) ? "" : String(m[k])} onChange={(e) => set(k, int(e.target.value))} /></label>
+    <label className="flex flex-col gap-1.5 text-xs">{label}<input className={`${input} ${mono}`} inputMode="numeric" value={Number.isNaN(m[k]) ? "" : String(m[k])} onChange={(e) => set(k, int(e.target.value))} /></label>
   );
   return (
     <form className="space-y-3 tz-section" onSubmit={(e) => { e.preventDefault(); void save(); }}
@@ -124,10 +124,10 @@ function MedicineForm({ initial, onSaved, onError }: { initial?: Medicine; onSav
         {text("genericFormula", "Generic formula (salts joined by +)")}
         {text("strength", "Strength")}
         {text("manufacturer", "Company")}
-        <label className="flex flex-col text-xs">Dosage form
+        <label className="flex flex-col gap-1.5 text-xs">Dosage form
           <select className={input} value={m.dosageForm} onChange={(e) => set("dosageForm", e.target.value)}>{DOSAGE_FORMS.map((f) => <option key={f}>{f}</option>)}</select>
         </label>
-        <label className="flex flex-col text-xs">Storage
+        <label className="flex flex-col gap-1.5 text-xs">Storage
           <select className={input} value={m.storageTemp} onChange={(e) => set("storageTemp", e.target.value)}>{STORAGE_TEMPS.map((f) => <option key={f}>{f}</option>)}</select>
         </label>
         {text("packLabel", "Pack label")}
@@ -136,9 +136,9 @@ function MedicineForm({ initial, onSaved, onError }: { initial?: Medicine; onSav
         {LIQUID_FORMS.includes(m.dosageForm) || m.mlPerBottle > 0 ? num("mlPerBottle", "ml per bottle") : <span />}
         {text("rackLocation", "Rack")}
         {num("minStockEa", "Low-stock threshold (EA)")}
-        <label className="flex flex-col text-xs">Tax %<input className={`${input} ${mono}`} value={tax} onChange={(e) => setTax(e.target.value)} /></label>
+        <label className="flex flex-col gap-1.5 text-xs">Tax %<input className={`${input} ${mono}`} value={tax} onChange={(e) => setTax(e.target.value)} /></label>
         <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={m.isControlledDrug} onChange={(e) => set("isControlledDrug", e.target.checked)} />Controlled drug</label>
-        {!initial && <label className="flex flex-col text-xs">Unit barcode (optional)<input className={`${input} ${mono}`} value={barcode} onChange={(e) => setBarcode(e.target.value)} /></label>}
+        {!initial && <label className="flex flex-col gap-1.5 text-xs">Unit barcode (optional)<input className={`${input} ${mono}`} value={barcode} onChange={(e) => setBarcode(e.target.value)} /></label>}
       </div>
       <p className={`text-xs ${mono}`}>1 box = {Number.isInteger(m.stripsPerBox * m.eaPerStrip) ? m.stripsPerBox * m.eaPerStrip : "?"} EA</p>
       {problems.length > 0 && <ul className="text-xs text-danger">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
@@ -165,7 +165,7 @@ function MedicineDetail({ med, isOwner, onChanged, onError }: { med: Medicine; i
           </div>
         )}
       </div>
-      <p>{med.genericFormula} · {med.dosageForm} · {med.storageTemp} · {med.manufacturer}</p>
+      <p>{dotJoin([med.genericFormula, med.dosageForm, med.storageTemp, med.manufacturer])}</p>
       <p className={mono}>Pack {med.packLabel}: {med.stripsPerBox} strip(s) × {med.eaPerStrip} EA = {med.eaPerBox} EA/box{med.mlPerBottle > 0 ? ` · ${med.mlPerBottle} ml/bottle` : ""}</p>
       <p className={mono}>Rack {med.rackLocation || "—"} · Low stock {med.minStockEa} EA · Tax {bpToPercent(med.taxBp)}% {med.isControlledDrug ? "· CONTROLLED" : ""} {med.isActive ? "" : "· INACTIVE"}</p>
       <div>

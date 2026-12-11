@@ -30,7 +30,9 @@ export default function Login() {
   }
 
   return (
-    <form onSubmit={submit} className="tz-card mx-auto mt-[10vh] w-96 max-w-[92vw] p-7 shadow-lg">
+    // Padding, not a top margin: the margin collapsed through #root onto <body> (height 100%) and added a scrollbar.
+    <div className="pt-[10vh]">
+    <form onSubmit={submit} className="tz-card mx-auto w-96 max-w-[92vw] p-7 shadow-lg">
       <div className="mb-4 flex justify-center"><TrezqoraLogo size="lg" /></div>
       <h1 className="mb-4 text-center text-xl font-bold">Sign in</h1>
       <label htmlFor="login-user" className="mb-1 block text-sm font-semibold">Username</label>
@@ -43,5 +45,6 @@ export default function Login() {
       {forgot && <div className="mt-3 border-t border-border pt-3"><ResetOwnerPin /></div>}
       {clockLocked && <div className="mt-3 border-t border-border pt-3 text-sm"><UnlockClock /></div>}
     </form>
+    </div>
   );
 }

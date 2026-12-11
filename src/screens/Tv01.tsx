@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { message, type Permissions } from "../lib/api";
 import {
-  PERMISSION_KEYS, issueSummary, pdfNote, secondsLeft, tv, validAddress,
+  PERMISSION_KEYS, issueSummary, pdfNote, pinResetProblem, secondsLeft, tv, validAddress,
   type BackupFile, type ComplianceView, type FbrJob, type LanStatus, type CounterRow, type NarcoticsRow, type QuarantineRow, type RecallRow, type Report,
   type RestoreReport, type UserRow, type VerifierReport,
 } from "../lib/tv";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
 import { clockText } from "../lib/deck";
-import { Confirm, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
+import { Confirm, Dialog, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 import { COPY_MAX, loadCopy, resetCopy, saveCopy, type HomeCopy } from "../lib/copy";
 import SettingsTab from "./Settings";
 import { MONTH_HINT, fmtShop } from "../lib/shopday";
@@ -51,6 +51,7 @@ function Rights({ onError, onOk }: P) {
   const [edit, setEdit] = useState<Record<number, Permissions>>({});
   const [pin, setPin] = useState("");
   const [nu, setNu] = useState({ username: "", fullName: "", pin: "" });
+  const [resetFor, setResetFor] = useState<UserRow | null>(null);
   const load = useCallback(() => { tv.users().then((u) => { setUsers(u); setEdit({}); }).catch((e) => onError(message(e))); }, [onError]);
   useEffect(load, [load]);
   const run = (f: () => Promise<unknown>, done: string) => f().then(() => { onOk(done); load(); void refreshStatus(); }).catch((e) => onError(message(e)));
@@ -75,12 +76,13 @@ function Rights({ onError, onOk }: P) {
               <td className="space-x-1 whitespace-nowrap">
                 {u.role === "CASHIER" && edit[u.id] && <button className={btn} onClick={() => void run(() => tv.setPermissions(pin, u.id, edit[u.id]), `Rights saved for ${u.username}`)}>Save</button>}
                 {u.role === "CASHIER" && <button className={btnLight} onClick={() => void run(() => tv.setActive(pin, u.id, !u.isActive), u.isActive ? "User deactivated" : "User activated")}>{u.isActive ? "Deactivate" : "Activate"}</button>}
-                {u.role === "CASHIER" && <button className={btnLight} onClick={() => { const p = window.prompt(`New 4-6 digit PIN for ${u.username}`); if (p) void run(() => tv.resetPin(pin, u.id, p), "PIN reset"); }}>Reset PIN</button>}
+                {u.role === "CASHIER" && <button className={btnLight} onClick={() => setResetFor(u)}>Reset PIN</button>}
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      {resetFor && <ResetPinDialog user={resetFor} onClose={() => setResetFor(null)} onSave={(p) => void run(() => tv.resetPin(pin, resetFor.id, p), "PIN reset")} />}
       <p className="text-xs text-muted">Cost, profit and blind-closing figures stay hidden from cashiers whatever is ticked. Changes apply to an open session at once.</p>
       <form className="flex flex-wrap items-end gap-2 tz-section text-sm" onSubmit={(e) => { e.preventDefault(); void run(() => tv.createUser(pin, { ...nu, permissions: { pos_sale: true } }), "Cashier created"); setNu({ username: "", fullName: "", pin: "" }); }}>
         <b className="w-full">New cashier</b>
@@ -92,6 +94,35 @@ function Rights({ onError, onOk }: P) {
     </div>
   );
 }
+
+/** Cashier PIN reset: two masked boxes in the themed dialog (no browser prompt box). The core still checks the PIN rules and the Owner PIN. */
+function ResetPinDialog({ user, onClose, onSave }: { user: UserRow; onClose: () => void; onSave: (pin: string) => void }) {
+  const [pin, setPin] = useState("");
+  const [again, setAgain] = useState("");
+  const [err, setErr] = useState("");
+  const close = () => { setPin(""); setAgain(""); setErr(""); onClose(); };
+  const digits = (v: string) => v.replace(/\D/g, "");
+  const save = () => {
+    const problem = pinResetProblem(pin, again);
+    if (problem) return setErr(problem);
+    const p = pin;
+    close();
+    onSave(p);
+  };
+  return (
+    <Dialog title={`Reset PIN for ${user.username}`} onClose={close}>
+      <form className="space-y-2 text-sm" onSubmit={(e) => { e.preventDefault(); save(); }}>
+        <label className="flex flex-col gap-1.5">New PIN (4-6 digits)<input autoFocus type="password" inputMode="numeric" autoComplete="off" maxLength={6} className={input} value={pin} onChange={(e) => { setErr(""); setPin(digits(e.target.value)); }} /></label>
+        <label className="flex flex-col gap-1.5">Repeat new PIN<input type="password" inputMode="numeric" autoComplete="off" maxLength={6} className={input} value={again} onChange={(e) => { setErr(""); setAgain(digits(e.target.value)); }} /></label>
+        {err && <p role="alert" className="tz-error">{err}</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" className={btnLight} onClick={close}>Cancel (Esc)</button>
+          <button className={btn}>Reset PIN</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+} // end ResetPinDialog
 
 // ------------------------------------------------------------------ Compliance
 

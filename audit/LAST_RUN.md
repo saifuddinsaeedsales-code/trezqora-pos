@@ -1,29 +1,40 @@
-# LAST RUN: embed the vendor PUBLIC key (11 Dec 2026)
+# LAST RUN: Windows PC fixes (11 Dec 2026)
 
-Branch `claude/blissful-curie-0iz0ea` from main `baaf4a8`. Owner instruction 11 Dec 2026. Only the public key below was used; the earlier keys the Owner mentioned were never used on this branch.
+Branch `claude/determined-bohr-sl4ird` (new, from latest) main `ee5ba61`. Five issues found on a real Windows PC; only these were changed.
 
-## Code read first
-- `src-tauri/core/src/license.rs:9-11` (before): `VENDOR_PUBLIC_KEY_HEX` was the all-zero placeholder, doc comment pointed to `trezqora-keygen init-keys`.
-- `license.rs:57-64` `parse_public_key` refuses all-zero / bad hex with `VendorKeyNotConfigured`; `license.rs:67-73` `vendor_public_key` (debug builds may still override with `TREZQORA_DEV_PUBKEY_HEX`, unchanged).
-- Callers of `vendor_public_key()`: `src-tauri/src/commands.rs:102,137,378,387,398,412`, `src-tauri/src/state.rs:81`, `src-tauri/src/tv_cmd.rs:518` (unchanged).
-- `src-tauri/core/src/tests.rs:178-194` `license_plan_limits_and_unconfigured_vendor_key` asserted the shipped key was unconfigured.
+## Code read first (main `ee5ba61`)
+1. Single instance: `src-tauri/src/lib.rs:14-23` `run()` built Tauri at once; `setup` resolved paths (`state.rs:54-68`, `%LOCALAPPDATA%\TREZQORA`), managed `AppState` and started the LAN and backup workers. Nothing stopped a second process.
+2. Reset PIN: `src/screens/Tv01.tsx:78` used `window.prompt` (PIN in clear text). Themed `Dialog` at `src/screens/ui.tsx:94-124`, masked `PinBox` at `ui.tsx:149-151`. Server check: `src-tauri/core/src/tv.rs:295-307` (`auth::validate_pin`, `auth.rs:113`, Owner PIN, audit `CASHIER_PIN_RESET`).
+3. TD01 focus ring: `src/screens/Td01.tsx:113,116,127,130,139,141` labels `flex flex-col` with no gap; `src/index.css:71` ring is 3px + 2px offset, so it covered the bottom ~4 px of every label in the form ("Generic formula" at `Td01.tsx:124`).
+4. TD01 trailing "·": `Td01.tsx:168` detail line and `Td01.tsx:73` search list joined `manufacturer` with a fixed " · ".
+5. Login scrollbar: `src/screens/Login.tsx:33` form `mt-[10vh]`; `src/index.css:60` makes html/body/#root 100% high, and the top margin collapsed through `#root` onto `<body>`, adding 10vh of scroll in the desktop build (no DEMO label above the form there).
 
 ## What changed
-- `license.rs`: `VENDOR_PUBLIC_KEY_HEX = fb39343fb602e9bae6be14e7181877ef88fd4f9144edff5ef833b35f5e5894f5`; doc comment says it comes from the offline vendor console outside this repo.
-- `tests.rs` (Owner-approved change to this one test): the refusal check now uses a literal 64-zero string; new assertions: the constant equals the key above, it parses, it differs from the test key, and a licence signed with the test key is refused with `BadSignature`. All earlier assertions kept.
-- `DECISIONS.md`: one line (offline HTML vendor console replaces Rust `trezqora-keygen`; public key embedded). `CLAUDE.md` Status keygen line updated.
-- No dependency, schema, UI or migration change. No private key created, requested or read.
+1. New `src-tauri/src/single_instance.rs`: `acquire(dir)` creates the folder, opens `instance.lock`, `File::try_lock()`; `WouldBlock` = second instance, any other error = open normally. Holder writes its pid to `instance.pid`. `focus_existing(pid)` (Windows only) finds the pid's visible unowned top-level window, restores it if minimised and calls `SetForegroundWindow`. `lib.rs` `run()` does this before `tauri::Builder`, and on a second instance returns before the database, `AppState` or any worker. `Cargo.toml`: `[target.'cfg(windows)'.dependencies] windows = 0.62` (Blueprint 1.10 approved crate, already in `Cargo.lock` as a Tauri dependency; the lock gains one edge, no new package). `DECISIONS.md`: one line.
+2. `Tv01.tsx`: `ResetPinDialog` in the themed `Dialog`, two fields (New PIN, Repeat), `type=password`, `inputMode=numeric`, `autoComplete=off`, digits only, max 6; both cleared on Cancel, Esc and after Save. New `pinResetProblem` (`src/lib/tv.ts`) only checks "filled and equal"; the 4-6 digit rule, Owner PIN and audit stay in Rust, unchanged. Owner PIN still comes from the existing box at the top.
+3. `Td01.tsx` MedicineForm: the six field labels get `gap-1.5`, so the ring clears the label (whole form, so the grid rows stay aligned).
+4. New `dotJoin` (`src/lib/td.ts`) skips empty parts; used at `Td01.tsx:73` and `:168`. Text is unchanged when every part is filled.
+5. `Login.tsx`: the form sits in a wrapper with `pt-[10vh]` (padding does not collapse); the form's position is unchanged.
 
-## Test first
-- Before the `license.rs` change the test failed at `tests.rs:196`: left `000...000`, right `fb39...94f5` (expected reason). After: passes.
+## Tests first (each run and seen failing for the expected reason)
+- Rust `single_instance::tests::second_start_sees_the_lock_and_the_holder_pid` failed at "the first start must take the lock" (stub returned Unchecked); now passes. `a_lock_problem_never_blocks_the_shop` and `missing_or_garbled_pid_file_gives_no_pid` guard the other paths.
+- Vitest: `td.test.ts` dotJoin (failed: not a function), `td01.build.test.ts` (failed: manufacturer joined by hand; labels without gap), `tv.test.ts` pinResetProblem (failed: not a function), `resetPin.build.test.ts` (failed: `window.prompt` present, no dialog). All pass now.
+
+## Browser preview checks (Playwright on `npm run dev`, Chromium)
+- TD01 New medicine, Generic formula focused: ring top minus label text bottom was +4.03 px (overlap) at 1366x768, +3.55 at 1920x1080, +4.03 at 1280x720; after: -1.95, -4.88, -1.58, and -0.88 at 1024x768 (clear).
+- Login (DEMO label removed to match the desktop build): page scroll height 845 vs window 768 (scrollbar) at 1366x768, same +10vh at 1920x1080, 1280x720, 1024x768; after: equal at all four, form bottom unchanged.
+- TD01 medicine saved with empty Company: detail "Paracetamol · TABLET · ROOM_15_25C", list "Paracetamol · TABLET · 1x10" (no trailing dot).
+- TV01 Reset PIN: dialog opens, both fields password / numeric / autocomplete off, first focused, letters dropped, mismatch shows "The two PINs do not match", Esc closes, reopening shows both fields empty, Save closes the dialog and calls the backend (preview mock answers "nothing is saved").
 
 ## Gates (Linux container, final tree)
-- `cargo fmt --all -- --check`: 0. `cargo clippy --all-targets -- -D warnings` (workspace; GTK/WebKit dev libraries installed in the container only): 0. `cargo test` (workspace): 0 (core 268 passed, 8 ignored; app 7 passed; r2b0 baseline 8 passed, 4 ignored).
-- `npm run lint`: 0. `npm test`: 0 (28 files, 131 tests). `npm run build`: 0.
+- `cargo fmt --check`: 0. `cargo clippy --all-targets -- -D warnings` (workspace; GTK/WebKit dev libraries installed in the container only): 0. `cargo test` (workspace): 0 (app 10 passed; core 268 passed, 8 ignored; r2b0 baseline 8 passed, 4 ignored).
+- Windows-only code: `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings` on a scratch crate holding `single_instance.rs`: 0 (compile/lint only, not run).
+- `npm run lint`: 0. `npm test`: 0 (30 files, 139 tests). `npm run build`: 0.
 - `pkr_golden.txt`: unchanged (no diff against main).
-- NOT run: Windows CI (runs on the PR), installer job, a real licence issued by the vendor console (no such licence was available), Windows PC.
+- NOT run: Windows CI (runs on the PR), installer job, two real starts on Windows, Windows PC test.
 
 ## Risks / notes
-- Release builds now accept licences signed by the matching private key; anyone holding that key file can issue licences, so the Owner must keep it offline and backed up. If it is lost, every future licence needs a new build with a new public key.
-- Vendor console output format against `docs/ENTITLEMENT_CONTRACT.md` is still unchecked (roadmap item 5): a real console-issued licence should be tested next.
-- `CLAUDE.md` non-negotiable "`trezqora-keygen` and the vendor private key never enter this repo" and older `DECISIONS.md` lines (Stage 1, R2-A) were left as history; the new line supersedes them.
+- Window focus is best effort: Windows can refuse `SetForegroundWindow` and only flash the taskbar button; a second start during the first one's start-up (no window yet) just exits. If two starts race, the second may read a stale `instance.pid`; it then focuses nothing or, very rarely, another program's window. It never opens the database.
+- The lock is per Windows user (`%LOCALAPPDATA%`); each Windows user already has a separate data folder.
+- `instance.lock` and `instance.pid` stay in `%LOCALAPPDATA%\TREZQORA` after uninstall (like `Data`); the installer smoke check only requires the program files to be gone.
+- Not proven here: the Windows-only focus code was compiled and clippy-checked for `x86_64-pc-windows-msvc` in a scratch crate (same file, same `windows` 0.62.2 features) but never run; the PR's Windows CI and a real Windows PC test are still needed.

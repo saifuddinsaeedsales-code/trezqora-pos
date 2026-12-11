@@ -4272,6 +4272,7 @@ dependencies = [
  "tauri-build",
  "tokio",
  "trezqora-core",
+ "windows",
 ]
 
 [[package]]

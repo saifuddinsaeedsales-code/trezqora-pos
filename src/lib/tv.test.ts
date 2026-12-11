@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PERMISSION_KEYS, issueSummary, secondsLeft, validAddress, validPairingCode } from "./tv";
+import { PERMISSION_KEYS, issueSummary, pinResetProblem, secondsLeft, validAddress, validPairingCode } from "./tv";
 
 describe("TV01 helpers", () => {
   it("lists the eight granular rights", () => {
@@ -24,5 +24,15 @@ describe("TV01 helpers", () => {
   });
   it("summarises tamper issues by kind", () => {
     expect(issueSummary([{ kind: "CHAIN", detail: "a" }, { kind: "STOCK", detail: "b" }, { kind: "CHAIN", detail: "c" }])).toBe("CHAIN: 2, STOCK: 1");
+  });
+});
+
+describe("Reset PIN dialog check (Windows PC fix)", () => {
+  it("needs a new PIN and the same PIN twice; format stays the core's job", () => {
+    expect(pinResetProblem("", "")).toBe("Type the new PIN");
+    expect(pinResetProblem("1234", "")).toBe("Type the new PIN again");
+    expect(pinResetProblem("1234", "1243")).toBe("The two PINs do not match");
+    expect(pinResetProblem("1234", "1234")).toBe("");
+    expect(pinResetProblem("12", "12")).toBe("");
   });
 });

@@ -102,6 +102,13 @@ export function validPairingCode(s: string): boolean {
   return /^\d{6}$/.test(s.trim());
 }
 
+/** Reset PIN dialog: both boxes filled and equal. The 4-6 digit rule stays in the core (auth::validate_pin). */
+export function pinResetProblem(pin: string, again: string): string {
+  if (!pin) return "Type the new PIN";
+  if (!again) return "Type the new PIN again";
+  return pin === again ? "" : "The two PINs do not match";
+}
+
 /** Seconds left on a pairing code (UTC "YYYY-MM-DD HH:MM:SS"), never negative. */
 export function secondsLeft(expiresAtUtc: string, now: Date = new Date()): number {
   const t = Date.parse(expiresAtUtc.replace(" ", "T") + "Z");

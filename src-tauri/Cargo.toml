@@ -26,6 +26,10 @@ trezqora-core = { path = "core" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
 
+# Blueprint 1.10 approved crate; here only to bring the already-open window forward (single instance).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
