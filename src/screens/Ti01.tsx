@@ -10,7 +10,7 @@ import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
 import type { Column } from "../lib/table";
 import DataTable from "./DataTable";
-import { MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
+import { MedPicker, Why, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 
 const TABS = ["Stock", "Expiry radar", "Blocked / recalled", "Dead stock", "Discrepancies", "Cycle count"] as const;
 const MAX_SHOWN = 500;
@@ -193,6 +193,7 @@ function Count({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
             <>
               <PinBox pin={pin} setPin={setPin} />
               <button className={btn} disabled={pin.length < 6} onClick={() => ti.approve(cc.id, pin).then((r) => { setPin(""); setNote(`${r.countNumber} approved: ${r.adjustments} adjustment(s), net ${r.netVarianceEa} EA.`); return ti.getCount(cc.id); }).then((c) => { setCc(c); void load(); }).catch((e) => { setPin(""); onError(message(e)); })}>Approve &amp; lock</button>
+              <Why text={pin.length < 6 ? "Enter the 6-digit Owner PIN to approve." : ""} />
               <button className={btnLight} onClick={() => ti.refresh(cc.id).then(open).catch((e) => onError(message(e)))}>Refresh moved lines</button>
             </>
           )}

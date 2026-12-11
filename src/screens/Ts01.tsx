@@ -15,7 +15,8 @@ import { useApp } from "../store/app";
 import { goHome, openTcode } from "../store/nav";
 import { findTcode } from "../lib/tcodes";
 import ReceiptPreview from "./ReceiptPreview";
-import { AlertBar, FKeyBar, ListState, NoRight, PinBox, StatusPill, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
+import { whyBlocked } from "../lib/blocked";
+import { AlertBar, Why, FKeyBar, ListState, NoRight, PinBox, StatusPill, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 import { CHANGE_MOMENT_AUTO_CLOSE_MS, changeMomentKey } from "../lib/changeMoment";
 import { draftQueue, resumedText, toDraft } from "../lib/draft";
 import { FlowButton } from "./DocFlow";
@@ -256,7 +257,8 @@ function Sale({ onError }: ErrProps) {
   }, [quoteKey]);
 
   const post = useCallback(async () => {
-    if (busy.current || !cart.length) return;
+    if (busy.current) return;
+    if (!cart.length) { onError("Add at least one medicine before posting."); return; }
     if (!payments) { setFocusPart("payment"); onError("Payment: card/bank/credit amounts are more than the bill"); return; }
     busy.current = true;
     try {
@@ -548,6 +550,7 @@ function Sale({ onError }: ErrProps) {
           <div className="row"><span>Cash leg</span><b>{formatPaisa(cashLeg)}</b></div>
           <div className="row"><span>Cash given</span><b>{tenderedPaisa === null ? "-" : formatPaisa(tenderedPaisa)}</b></div>
           <div className="row" aria-live="polite"><span>Change</span>{change === null ? <b className="short">SHORT</b> : <b>{formatPaisa(change)}</b>}</div>
+          <Why text={whyBlocked([[!cart.length, "Add at least one medicine to post."], [!quote, "Wait for the bill total, or fix the line marked in red."]])} />
           <button className="pos-post mt-3" disabled={!cart.length || !quote} onClick={() => void post()}>
             <span>Post &amp; print</span><small>Ctrl+S</small>
           </button>
@@ -662,10 +665,16 @@ function CustomerReturn({ needsPin: basePin, onError }: { needsPin: boolean } & 
   const needsPin = basePin || (me?.role !== "OWNER" && mode === "CASH" && !!inv && inv.cashierId === me?.id);
   const lines = inv?.items.map((it) => ({ it, n: Number(qty[it.salesItemId] || 0) })).filter((x) => x.n > 0) ?? [];
   const ok = lines.length > 0 && lines.every((x) => Number.isInteger(x.n) && x.n <= x.it.soldEa - x.it.returnedEa) && (!needsPin || pin !== "");
+  const why = ok ? "" : whyBlocked([
+    [!inv, "Find the bill first."],
+    [lines.length === 0, "Enter a return quantity on at least one line."],
+    [!lines.every((x) => Number.isInteger(x.n) && x.n <= x.it.soldEa - x.it.returnedEa), "A return quantity is not a whole number or is more than is left to return."],
+    [needsPin && pin === "", "Enter the Owner PIN."],
+  ]);
   const estimate = lines.reduce((a, x) => a + refundEstimate(x.it, x.n), 0);
   useUnsaved("customer return", !!inv && Object.values(qty).some((v) => v.trim() !== ""));
   async function post() {
-    if (!inv || !ok) return;
+    if (!inv || !ok) { onError(why); return; }
     try {
       const r = await ts.postReturn({ invoiceRef: inv.invoiceNumber, lines: lines.map((x) => ({ salesItemId: x.it.salesItemId, returnedEa: x.n })), refundMode: mode, ownerPin: pin });
       setNote(`${r.returnNumber}: refund PKR ${formatPaisa(r.refundAmountPaisa)} by ${r.refundMode}${r.fullReturn ? " (invoice fully returned)" : ""}.`);
@@ -726,6 +735,7 @@ function CustomerReturn({ needsPin: basePin, onError }: { needsPin: boolean } & 
               {needsPin && <div className="text-ink"><PinBox pin={pin} setPin={setPin} /></div>}
             </div>
           )}
+          <Why text={why} />
           <button className="pos-post mt-3" disabled={!ok} onClick={() => void post()}>Post return <small>Ctrl+S</small></button>
         </section>
       </div>

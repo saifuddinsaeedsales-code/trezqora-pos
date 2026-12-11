@@ -43,6 +43,12 @@ export function Card({ title, children, className = "", actions }: { title?: Rea
 }
 
 /** Error line for a module or form: announced to screen readers, words only. */
+/** SAP-grade item 6: why the post button next to it is disabled (nothing when it is enabled). */
+export function Why({ text }: { text: string }) {
+  if (!text) return null;
+  return <p role="status" className="text-xs font-semibold text-danger">{text}</p>;
+}
+
 export function ErrorBar({ text }: { text: string }) {
   if (!text) return null;
   return <p role="alert" className="tz-error mb-2">{text}</p>;
