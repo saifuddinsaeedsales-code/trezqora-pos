@@ -19,7 +19,7 @@ Audit base: `main` at `cfb0e2f`. Read-only. Every command below was run by me in
 | 11 | `TZ_PERF_FULL=1 cargo test --release -p trezqora-core --lib perf_scale -- --nocapture --test-threads=1` | **0** | 2 passed; 100,000 medicines / 200,000 batches / 100,000 invoices; timings in `ARCHITECTURE_AND_DATABASE_AUDIT.md` section 9 |
 | 12 | `cargo test --release -p trezqora-core --lib -- --ignored perf_section0_targets perf_fts_prefix_search_50k_skus perf_index_lookup_under_half_millisecond` | **0** | 3 passed; Blueprint section 0 benchmarks; numbers in the Architecture file section 9 |
 
-**External evidence (not run by me).** GitHub check runs for `cfb0e2f` (read through the GitHub API): "Verify (lint, test, frontend build)" on `windows-latest` = **success**; "Dependency audit" = **success**; "Build Windows installer (NSIS)" = in progress when read. Previous main commits show success.
+**External evidence (not run by me).** GitHub check runs for `cfb0e2f` (read through the GitHub API): "Verify (lint, test, frontend build)" on `windows-latest` = **success**; "Dependency audit" = **success**; "Build Windows installer (NSIS)", which includes the install-run-uninstall smoke check, = **success** (read again after my runs). Previous main commits show success.
 
 **Not run:** the 14 tests inside the Tauri app crate (`src-tauri/src/lan_net.rs` 6, `single_instance.rs` 4, `state.rs` 3, `tv_cmd.rs` 1) because the crate does not build here; `cargo audit`; coverage; mutation testing; any Windows, printer, USB or two-PC test.
 
