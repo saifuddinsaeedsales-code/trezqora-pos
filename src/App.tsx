@@ -8,6 +8,8 @@ import Blocked from "./screens/Blocked";
 import DraftPrompt from "./screens/DraftPrompt";
 import StartScreen from "./screens/StartScreen";
 import { isPreview } from "./lib/invoke";
+import { ACTIVITY_EVENTS, idleTimer } from "./lib/idle";
+import { draftQueue } from "./lib/draft";
 
 export default function App() {
   const { status, refresh, lock, error } = useApp();
@@ -27,6 +29,17 @@ export default function App() {
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [lock]);
+
+  // SAP-grade item 8: 5 idle minutes lock the screen with the same lock as Ctrl+L. The open bill stays in memory under
+  // the Lock Shield, and its CP-30 draft is flushed to disk first, so nothing is lost.
+  const signedIn = !!status?.user;
+  const locked = !!status?.locked;
+  useEffect(() => {
+    if (!signedIn || locked) return;
+    const t = idleTimer(() => { void draftQueue.flush().catch(() => undefined).then(() => lock()).catch(() => undefined); });
+    for (const ev of ACTIVITY_EVENTS) window.addEventListener(ev, t.reset, { passive: true });
+    return () => { t.stop(); for (const ev of ACTIVITY_EVENTS) window.removeEventListener(ev, t.reset); };
+  }, [signedIn, locked, lock]);
 
   // Constant-false in a Tauri build, so this label is not in the production bundle.
   const banner = __TREZQORA_PREVIEW__ && isPreview() && (
