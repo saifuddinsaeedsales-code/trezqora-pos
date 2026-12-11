@@ -254,3 +254,87 @@ fn a3_tf04_tax_per_shop_day_equals_the_tax_of_that_days_invoices_in_both_tax_mod
         assert_eq!(rep.total.tax_paisa, total);
     }
 }
+
+// ------------------------------------------------------------------ A4: each document has exactly its movements
+
+/// Lists every (document, batch) whose document quantity differs from its stock movements, in both directions (a
+/// missing movement and a movement with no document line both show).
+fn documents_vs_movements(f: &Fx) -> Vec<String> {
+    let checks = [
+        (
+            "INV",
+            "SALE_OUT",
+            "SELECT i.invoice_number, s.batch_id, -SUM(s.sold_ea) FROM sales_items s
+             JOIN sales_invoices i ON i.id = s.invoice_id GROUP BY i.id, s.batch_id",
+        ),
+        (
+            "GRN",
+            "GRN_IN",
+            "SELECT g.grn_number, b.id, CASE b.is_foc WHEN 1 THEN gi.received_foc_ea ELSE gi.received_ea END
+             FROM stock_batches b JOIN grn_items gi ON gi.id = b.grn_item_id JOIN grns g ON g.id = gi.grn_id",
+        ),
+        (
+            "RET-INV",
+            "CUSTOMER_RETURN_IN",
+            "SELECT r.return_number, ri.batch_id, SUM(ri.returned_ea) FROM customer_return_items ri
+             JOIN customer_returns r ON r.id = ri.return_id GROUP BY r.id, ri.batch_id",
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (ref_type, kind, sql) in checks {
+        let mut docs: std::collections::BTreeMap<(String, i64), i64> = std::collections::BTreeMap::new();
+        let mut st = f.ctx.conn.prepare(sql).unwrap();
+        for r in st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))
+            .unwrap()
+        {
+            let (n, b, ea) = r.unwrap();
+            *docs.entry((n, b)).or_default() += ea;
+        }
+        let mut moves: std::collections::BTreeMap<(String, i64), i64> = std::collections::BTreeMap::new();
+        let mut st = f
+            .ctx
+            .conn
+            .prepare(
+                "SELECT ref_number, batch_id, SUM(qty_ea) FROM stock_movements
+                 WHERE ref_type = ?1 OR movement_type = ?2 GROUP BY ref_number, batch_id",
+            )
+            .unwrap();
+        for r in st
+            .query_map(params![ref_type, kind], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            })
+            .unwrap()
+        {
+            let (n, b, ea) = r.unwrap();
+            moves.insert((n, b), ea);
+        }
+        if docs.is_empty() {
+            bad.push(format!("{ref_type}: the seed has no documents"));
+        }
+        if docs != moves {
+            bad.push(format!("{ref_type}/{kind}: documents {docs:?} <> movements {moves:?}"));
+        }
+    }
+    bad
+}
+
+#[test]
+fn a4_every_invoice_grn_and_return_has_exactly_its_stock_movements() {
+    let f = fx();
+    seed_week(&f, true);
+    assert!(
+        q(&f, "SELECT count(*) FROM stock_batches WHERE is_foc = 1") > 0,
+        "the seed must hold FOC batches"
+    );
+    let bad = documents_vs_movements(&f);
+    assert!(bad.is_empty(), "{bad:#?}");
+    // Every movement is one of the document kinds above or opening stock (none in this seed).
+    assert_eq!(
+        q(
+            &f,
+            "SELECT count(*) FROM stock_movements WHERE movement_type NOT IN ('SALE_OUT', 'GRN_IN', 'CUSTOMER_RETURN_IN')"
+        ),
+        0
+    );
+}
