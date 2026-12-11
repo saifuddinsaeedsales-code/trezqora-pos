@@ -9,8 +9,8 @@
 //!
 //!    then commit `src-tauri/core/testdata/pkr_golden.txt`. (PowerShell: `$env:R2B_WRITE_GOLDEN=1; cargo test ...`.)
 //! 2. PROPERTIES: always-on invariants of the PKR money maths (integer paisa, whole-rupee rounding, half-up division).
-//! 3. TARGETS: what R2-B4 / C2 / R2-C4 must make true. They are `#[ignore]` with the reason (those gates are ON HOLD)
-//!    and are expected to FAIL today. Run them with `cargo test -p trezqora-core --test r2b0_pkr_baseline -- --ignored`.
+//! 3. TARGETS: what R2-B4 / C2 / R2-C4 must make true. The R2-B4 / R2-C4 ones are `#[ignore]` with the reason (those
+//!    gates are ON HOLD) and are expected to FAIL today; the C2 one runs always since F5 built the check. Run them with `cargo test -p trezqora-core --test r2b0_pkr_baseline -- --ignored`.
 //!
 //! Synthetic data only. Public API only, so it cannot touch production code.
 use ed25519_dalek::{Signer, SigningKey};
@@ -635,11 +635,10 @@ fn target_exclusive_licence_is_accepted_and_the_install_prices_tax_added() {
     assert_eq!(inclusive, 0, "an EXCLUSIVE licence means prices exclude tax");
 }
 
-/// C2 start-up consistency check: the Owner asked for it explicitly (D10). The audit event name is a PROPOSAL.
+/// C2 start-up consistency check: the Owner asked for it explicitly (D10). Built as F5 (PRINCIPLES_GAP_REPORT section c).
 const MISMATCH_EVENT: &str = "PRICING_REFUSED_TAX_MODE_MISMATCH";
 
 #[test]
-#[ignore = "plan item C2 (start-up tax-mode consistency check) is not built yet; red today by design (pricing silently follows app_settings)"]
 fn target_tax_mode_mismatch_refuses_to_price_and_writes_an_audit_event() {
     let s = shop();
     let m = medicine(&s, "MIS-Med", 1700);

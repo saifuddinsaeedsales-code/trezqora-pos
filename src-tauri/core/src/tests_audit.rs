@@ -212,6 +212,9 @@ fn b1_no_posting_path_bypasses_the_guard() {
         // writes only backup_logs + a chained audit row, never a posting, and must keep working under a clock rollback.
         ("verifier.rs", "record"),
         ("backup.rs", "finish"),
+        // F5 (C2): one audit-only row when the stored tax mode disagrees with the licence (at start-up or after a sync
+        // round); it refuses pricing, never posts, and must be recorded even under a clock rollback.
+        ("app.rs", "check_tax_mode"),
     ];
     const ALLOWED_TX: &[&str] = &["app.rs", "migrations.rs", "restore.rs"];
     // R0 follow-up: financial posting and protected workflows may NEVER be on the allowlist, whatever a future change

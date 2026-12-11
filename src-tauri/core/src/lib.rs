@@ -72,6 +72,8 @@ mod tests_drafts;
 #[cfg(test)]
 mod tests_e2e;
 #[cfg(test)]
+mod tests_f5_tax_mode;
+#[cfg(test)]
 mod tests_fbr_gate;
 #[cfg(test)]
 mod tests_localtime;

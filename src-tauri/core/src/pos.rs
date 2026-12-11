@@ -581,6 +581,7 @@ fn require_pos(u: &AuthUser) -> Result<()> {
 /// Live totals for the TS01 screen (no write). Batch numbers, expiries and costs are not returned.
 pub fn quote(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> Result<Quote> {
     require_pos(u)?;
+    ctx.ensure_tax_mode_consistent()?;
     let today = local_today(&ctx.conn, now)?;
     Ok(price(&ctx.conn, input, &today)?.quote)
 }
@@ -622,6 +623,7 @@ pub fn post_sale(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) 
     require_pos(u)?;
     ctx.ensure_module(crate::entitlement::Module::Pos)?;
     ctx.ensure_posting_allowed()?;
+    ctx.ensure_tax_mode_consistent()?;
     crate::db::posting(&ctx.conn, &ctx.env, now, |_| false, || post_inner(ctx, u, input, now))
 }
 
