@@ -10,6 +10,7 @@ import {
   type CloseResult, type ShiftReport, type ShiftSummary, type Statement, type Voucher, type VoucherInput,
 } from "../lib/tf";
 import { recovery } from "../lib/reports";
+import { FlowButton } from "./DocFlow";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
 import { NoRight, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
@@ -195,10 +196,10 @@ function VoucherForm({ kind, isOwner, onError }: { kind: "CRV" | "SPV" | "EXPENS
         {last && <p className="tz-alert tz-alert-ok">Posted <b className={mono}>{last.voucherNumber}</b> PKR {formatPaisa(last.amountPaisa)}.</p>}
       </div>
       <table className="tz-table tz-card overflow-hidden">
-        <thead><tr className="text-left"><th>No.</th><th>Party / category</th><th>Channel</th><th className="text-right">Amount</th><th>At</th></tr></thead>
+        <thead><tr className="text-left"><th>No.</th><th>Party / category</th><th>Channel</th><th className="text-right">Amount</th><th>At</th><th /></tr></thead>
         <tbody>
           {list.filter((v) => v.voucherType === type).map((v) => (
-            <tr key={v.id} className="border-t"><td className={mono}>{v.voucherNumber}</td><td>{v.partyName || v.expenseCategory}</td><td>{v.paymentChannel}</td><td className={`text-right ${mono}`}>{formatPaisa(v.amountPaisa)}</td><td className={mono}>{fmtShop(v.createdAt)}</td></tr>
+            <tr key={v.id} className="border-t"><td className={mono}>{v.voucherNumber}</td><td>{v.partyName || v.expenseCategory}</td><td>{v.paymentChannel}</td><td className={`text-right ${mono}`}>{formatPaisa(v.amountPaisa)}</td><td className={mono}>{fmtShop(v.createdAt)}</td><td className="text-right"><FlowButton kind="PAYMENT" number={v.voucherNumber} /></td></tr>
           ))}
         </tbody>
       </table>

@@ -8,6 +8,7 @@ import {
 } from "../lib/tp";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
+import { FlowButton } from "./DocFlow";
 import { NoRight, MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar, StatusPill, AlertBar } from "./ui";
 
 const TABS = ["Receive (GRN)", "Urgent receive", "Return to supplier", "Claims", "Write-off", "Recall"] as const;
@@ -265,7 +266,7 @@ function ReturnOut({ onError }: ErrProps) {
       </div>
       {grn && (
         <>
-          <p className="mt-2"><b className={mono}>{grn.grnNumber}</b> · {grn.supplierName} · {grn.poNumber} · {fmtShop(grn.createdAt).slice(0, 10)}</p>
+          <p className="mt-2"><b className={mono}>{grn.grnNumber}</b> · {grn.supplierName} · {grn.poNumber} · {fmtShop(grn.createdAt).slice(0, 10)} <FlowButton kind="GRN" number={grn.grnNumber} /></p>
           <table className="tz-table mt-2">
             <thead><tr><th>Item</th><th>Batch</th><th>Expiry</th><th>Type</th><th>Remaining</th><th>Return EA</th></tr></thead>
             <tbody>
@@ -320,12 +321,13 @@ function Claims({ onError }: ErrProps) {
       <div className="col-span-3">
         <label className="mb-2 flex items-center gap-2"><input type="checkbox" checked={pendingOnly} onChange={(e) => setPendingOnly(e.target.checked)} /> Pending only</label>
         <table className="tz-table tz-card overflow-hidden">
-          <thead><tr><th className="p-2">Gate pass</th><th>Supplier</th><th className="text-right">Paid cost</th><th>Status</th><th className="text-right">Credit</th></tr></thead>
+          <thead><tr><th className="p-2">Gate pass</th><th>Supplier</th><th className="text-right">Paid cost</th><th>Status</th><th className="text-right">Credit</th><th /></tr></thead>
           <tbody>
             {claims.map((c) => (
               <tr key={c.returnId} onClick={() => { setSel(c); setAmount(formatPaisa(c.totalPaidCostPaisa)); }} className={`cursor-pointer border-t hover:bg-raised ${sel?.returnId === c.returnId ? "bg-raised" : ""}`}>
                 <td className={`p-2 ${mono}`}>{c.gatePassNumber}</td><td>{c.supplierName}</td><td className={`${mono} text-right`}>{formatPaisa(c.totalPaidCostPaisa)}</td>
                 <td>{c.claimStatus}</td><td className={`${mono} text-right`}>{c.settledCreditPaisa ? formatPaisa(c.settledCreditPaisa) : "—"}</td>
+                <td className="text-right"><FlowButton kind="SUPPLIER_RETURN" number={c.gatePassNumber} /></td>
               </tr>
             ))}
           </tbody>

@@ -8,6 +8,7 @@ import { hasRight } from "../lib/tcodes";
 import { useApp } from "../store/app";
 import { goHome } from "../store/nav";
 import ReceiptPreview from "./ReceiptPreview";
+import { FlowButton } from "./DocFlow";
 import { ErrorBar, FKeyBar, ListState, NoRight, btn, btnLight, input, mono, pickTab, type EntryProps } from "./ui";
 
 const TABS = ["Invoices", "Sales report"] as const;
@@ -68,7 +69,7 @@ function Invoices({ onError }: { onError: (m: string) => void }) {
                     <td>{r.cashierName}</td><td>{r.customerName || "Walk-in"}</td><td>{r.paymentMode}</td>
                     <td className="num">{r.itemsEa}</td><td className="num font-bold">{formatPaisa(r.grandTotalPaisa)}</td>
                     <td className="text-xs">{r.returnedEa > 0 ? (r.returnedEa >= r.itemsEa ? "Fully returned" : `Returned ${r.returnedEa} EA`) : "Sold"}{r.reprints > 0 && ` · reprinted ${r.reprints}x`}</td>
-                    <td className="text-right"><button className={btnLight} onClick={() => void reprint(r.invoiceNumber)}>Reprint</button></td>
+                    <td className="text-right"><FlowButton kind="INVOICE" number={r.invoiceNumber} /> <button className={btnLight} onClick={() => void reprint(r.invoiceNumber)}>Reprint</button></td>
                   </tr>
                 ))}
               </tbody>

@@ -18,6 +18,7 @@ import ReceiptPreview from "./ReceiptPreview";
 import { AlertBar, FKeyBar, ListState, NoRight, PinBox, StatusPill, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 import { CHANGE_MOMENT_AUTO_CLOSE_MS, changeMomentKey } from "../lib/changeMoment";
 import { draftQueue, resumedText, toDraft } from "../lib/draft";
+import { FlowButton } from "./DocFlow";
 
 const TABS = ["Counter sale", "Customer return"] as const;
 let keySeq = 1;
@@ -684,7 +685,7 @@ function CustomerReturn({ needsPin: basePin, onError }: { needsPin: boolean } & 
           <div className="pos-lines">
             {!inv ? <p className="tz-empty">Find a bill to return items from it.</p> : (
               <>
-                <p className="py-2"><b className={mono}>{inv.invoiceNumber}</b> · {fmtShop(inv.createdAt)} · {inv.paymentMode} · PKR <span className={mono}>{formatPaisa(inv.grandTotalPaisa)}</span>{inv.customerName && ` · ${inv.customerName}`}</p>
+                <p className="py-2"><b className={mono}>{inv.invoiceNumber}</b> · {fmtShop(inv.createdAt)} · {inv.paymentMode} · PKR <span className={mono}>{formatPaisa(inv.grandTotalPaisa)}</span>{inv.customerName && ` · ${inv.customerName}`} <FlowButton kind="INVOICE" number={inv.invoiceNumber} /></p>
                 <table className="tz-table">
                   <thead><tr><th>Item</th><th className="text-right">Sold</th><th className="text-right">Returned</th><th className="text-right">Line total</th><th>Return qty</th><th className="text-right">Amount</th></tr></thead>
                   <tbody>

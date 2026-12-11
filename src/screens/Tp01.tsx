@@ -5,6 +5,7 @@ import { formatPaisa, td } from "../lib/td";
 import { eaLabel, rupeesToPaisa, toEa, tp, type PendingShare, type Po, type PoInput, type Supplier, type SupplierInput } from "../lib/tp";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
+import { FlowButton } from "./DocFlow";
 import { MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 
 const TABS = ["Purchase Orders", "Suppliers", "Share queue"] as const;
@@ -189,6 +190,7 @@ function PoDetail({ po, isOwner, onChanged, onEdit, onError }: { po: Po; isOwner
         <b className={mono}>{po.poNumber}</b>
         <span className={`rounded px-2 text-xs ${statusTone[po.status] ?? ""}`}>{po.status}</span>
         <span className="ml-auto text-xs text-muted">{po.supplierName} · {po.poType}</span>
+        <FlowButton kind="PO" number={po.poNumber} />
       </div>
       {po.cancelReason && <p className="mt-1 text-xs text-danger">Cancelled: {po.cancelReason}</p>}
       <table className="tz-table mt-2">

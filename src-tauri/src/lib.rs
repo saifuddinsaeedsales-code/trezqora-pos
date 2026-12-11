@@ -91,6 +91,7 @@ pub fn run() {
             commands::grn_post,
             commands::grn_post_urgent,
             commands::grn_get,
+            commands::doc_flow,
             commands::ret_post,
             commands::claims_list,
             commands::claim_settle,

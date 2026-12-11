@@ -172,7 +172,7 @@ const shiftView = (s: Shift | null) => (s ? { id: s.id, cashierId: s.cashierId, 
 interface InvItem { salesItemId: number; medicineId: number; label: string; soldEa: number; returnedEa: number; lineTotalPaisa: number; refundedPaisa: number; picks: { batchId: number; qty: number }[] }
 interface Invoice { invoiceId: number; invoiceNumber: string; createdAt: string; customerId: number | null; customerName: string; paymentMode: string; grandTotalPaisa: number; roundingDiffPaisa: number; items: InvItem[]; payments: { channel: string; amountPaisa: number }[]; shiftId: number; cashier: string; returned: { mode: string; amount: number }[] }
 const INVOICES: Invoice[] = [];
-interface Return { id: number; number: string; shiftId: number; mode: string; amount: number; createdAt?: string }
+interface Return { id: number; number: string; shiftId: number; mode: string; amount: number; createdAt?: string; invoiceNumber?: string }
 const RETURNS: Return[] = [];
 const HELD: { id: number; holdCode: string; customerId: number | null; cartJson: string; createdAt: string; counter: number }[] = [];
 
@@ -287,7 +287,7 @@ function postReturn(a: Args) {
   inv.returned.push({ mode, amount: total });
   const n = next("ret");
   const number = `RET-INV-DEMO-${pad(n)}`;
-  RETURNS.push({ id: n, number, shiftId: shift.id, mode, amount: total, createdAt: nowText() });
+  RETURNS.push({ id: n, number, shiftId: shift.id, mode, amount: total, createdAt: nowText(), invoiceNumber: inv.invoiceNumber });
   if (mode === "CREDIT_ADJUST" && inv.customerId) {
     const c = CUSTOMERS.find((x) => x.id === inv.customerId);
     if (c) { c.currentBalancePaisa -= total; ledger("CUSTOMER", c.id, "RETURN", number, 0, total); }
@@ -862,6 +862,38 @@ Object.assign(handlers, {
     if (!Number.isSafeInteger(v) || v < 0) fail("credit limit must be 0 or more");
     c.creditLimitPaisa = v;
     return { ...c };
+  },
+});
+
+// SAP-grade item 4 (preview only): document flow over the demo invoices, returns, POs and GRNs. Rust is the real rule.
+Object.assign(handlers, {
+  doc_flow: (a: Args) => {
+    const kind = String(a.kind ?? ""), number = String(a.number ?? "").trim();
+    type N = { kind: string; number: string; createdAt: string; party: string; amountPaisa: number | null; detail: string; isStart: boolean };
+    const nodes: N[] = [], links: { from: string; to: string }[] = [];
+    const inv = (i: Invoice, start: boolean): N => ({ kind: "INVOICE", number: i.invoiceNumber, createdAt: i.createdAt, party: i.customerName, amountPaisa: i.grandTotalPaisa, detail: i.paymentMode, isStart: start });
+    const ret = (r: Return, start: boolean): N => ({ kind: "CUSTOMER_RETURN", number: r.number, createdAt: r.createdAt ?? "", party: "", amountPaisa: r.amount, detail: r.mode, isStart: start });
+    if (kind === "INVOICE" || kind === "CUSTOMER_RETURN") {
+      if (!viewSales()) fail("you may not view this document");
+      const r0 = kind === "CUSTOMER_RETURN" ? RETURNS.find((r) => r.number === number) ?? fail(`not found: ${kind} ${number}`) : null;
+      const i = INVOICES.find((x) => x.invoiceNumber === (r0 ? r0.invoiceNumber : number)) ?? fail(`not found: ${kind} ${number}`);
+      nodes.push(inv(i, !r0));
+      for (const r of RETURNS.filter((x) => x.invoiceNumber === i.invoiceNumber)) {
+        nodes.push(ret(r, r === r0));
+        links.push({ from: `INVOICE:${i.invoiceNumber}`, to: `CUSTOMER_RETURN:${r.number}` });
+      }
+    } else if (kind === "PO" || kind === "GRN") {
+      need("tp_create_po", "tm_grn");
+      const g0 = kind === "GRN" ? GRNS.find((g) => g.grnNumber === number) ?? fail(`not found: ${kind} ${number}`) : null;
+      const p = POS.find((x) => x.poNumber === (g0 ? g0.poNumber : number)) ?? fail(`not found: ${kind} ${number}`);
+      const sup = SUPPLIERS.find((x) => x.id === p.supplierId)?.name ?? "";
+      nodes.push({ kind: "PO", number: p.poNumber, createdAt: p.createdAt, party: sup, amountPaisa: null, detail: p.status, isStart: !g0 });
+      for (const g of GRNS.filter((x) => x.poNumber === p.poNumber)) {
+        nodes.push({ kind: "GRN", number: g.grnNumber, createdAt: g.createdAt, party: sup, amountPaisa: g.totalCostPaisa, detail: "", isStart: g === g0 });
+        links.push({ from: `PO:${p.poNumber}`, to: `GRN:${g.grnNumber}` });
+      }
+    } else fail(`not found: ${kind} ${number}`);
+    return { nodes, links, hidden: 0, truncated: false };
   },
 });
 
