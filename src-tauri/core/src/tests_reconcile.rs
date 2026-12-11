@@ -518,3 +518,64 @@ fn a6_each_closed_shift_keeps_the_expected_totals_recomputed_from_its_rows() {
     let bad = closed_shifts_vs_recomputed(&f);
     assert!(bad.is_empty(), "{bad:?}");
 }
+
+// ------------------------------------------------------------------ A7: GRN total = supplier ledger = Σ lines
+
+#[test]
+fn a7_each_grn_total_equals_its_supplier_ledger_credit_and_its_paid_lines_at_cost() {
+    let f = fx();
+    seed_week(&f, true);
+    let m = medicine(&f, "Urgentfen", "TABLET", 0, false);
+    let sup = q(&f, "SELECT id FROM suppliers WHERE name = 'Dist'");
+    crate::grn::post_urgent(
+        &f.ctx,
+        &f.owner,
+        &crate::grn::UrgentInput {
+            supplier_id: sup,
+            supplier_invoice_no: "LOCAL-1".into(),
+            lines: vec![crate::grn::UrgentLineInput {
+                medicine_id: m,
+                batch_number: "UR-1".into(),
+                expiry: "12/28".into(),
+                drap_serial: String::new(),
+                received_ea: 7,
+                received_foc_ea: 2,
+                cost_per_ea_paisa: 1_234,
+                mrp_per_ea_paisa: 2_000,
+            }],
+        },
+        &f.now(),
+    )
+    .unwrap();
+    let mut st = f
+        .ctx
+        .conn
+        .prepare(
+            "SELECT g.grn_number, g.total_cost_paisa,
+                (SELECT COALESCE(SUM(gi.received_ea * gi.cost_per_ea_paisa), 0) FROM grn_items gi WHERE gi.grn_id = g.id),
+                (SELECT COALESCE(SUM(e.credit_paisa - e.debit_paisa), 0) FROM party_ledger_entries e
+                  WHERE e.party_type = 'SUPPLIER' AND e.party_id = g.supplier_id AND e.ref_type = 'GRN' AND e.ref_number = g.grn_number),
+                (SELECT count(*) FROM party_ledger_entries e WHERE e.ref_type = 'GRN' AND e.ref_number = g.grn_number)
+             FROM grns g ORDER BY g.id",
+        )
+        .unwrap();
+    let rows: Vec<(String, i64, i64, i64, i64)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .unwrap()
+        .map(|x| x.unwrap())
+        .collect();
+    assert_eq!(rows.len(), 5, "four seeded GRNs and one urgent GRN");
+    for (n, total, lines, ledger, entries) in &rows {
+        assert!(*total > 0, "{n}");
+        assert_eq!(
+            (*total, *total, *entries),
+            (*lines, *ledger, 1),
+            "{n}: total {total}, lines {lines}, ledger {ledger}"
+        );
+    }
+    // FOC costs nothing: the urgent GRN is 7 x 12.34, not 9 x 12.34.
+    assert!(rows.iter().any(|r| r.1 == 7 * 1_234));
+    // And the supplier's balance is exactly the GRN credits (no payment or return in this seed).
+    let all: i64 = rows.iter().map(|r| r.1).sum();
+    assert_eq!(q(&f, &format!("SELECT current_balance_paisa FROM suppliers WHERE id = {sup}")), all);
+}
