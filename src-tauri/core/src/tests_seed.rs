@@ -662,7 +662,8 @@ fn wf_h_returns_on_cash_and_credit_invoices_follow_the_refund_rules() {
                     returned_ea: n,
                 }],
                 refund_mode: mode.into(),
-                owner_pin: String::new(),
+                // F1: a cash refund on the cashier's own bill needs the Owner PIN (ignored when self-approved).
+                owner_pin: OWNER_PIN.into(),
             },
             &f.now(),
         )

@@ -72,6 +72,8 @@ mod tests_drafts;
 #[cfg(test)]
 mod tests_e2e;
 #[cfg(test)]
+mod tests_f1_self_return;
+#[cfg(test)]
 mod tests_f2_urgent;
 #[cfg(test)]
 mod tests_f3_reprint;

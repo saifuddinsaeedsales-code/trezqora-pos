@@ -234,6 +234,7 @@ function receipt(number: string) {
 const invView = (inv: Invoice) => ({
   invoiceId: inv.invoiceId, invoiceNumber: inv.invoiceNumber, createdAt: inv.createdAt, customerId: inv.customerId, customerName: inv.customerName,
   paymentMode: inv.paymentMode, grandTotalPaisa: inv.grandTotalPaisa, roundingDiffPaisa: inv.roundingDiffPaisa,
+  cashierId: USERS.find((u) => u.fullName === inv.cashier)?.id ?? 0,
   items: inv.items.map(({ picks: _p, ...it }) => it),
 });
 const findInv = (ref: unknown) => {
@@ -249,7 +250,9 @@ function postReturn(a: Args) {
   const mode = String(input.refundMode).toUpperCase();
   if (!["CASH", "BANK_ONLINE", "CREDIT_ADJUST"].includes(mode)) fail("refund by CASH, BANK_ONLINE or CREDIT_ADJUST");
   const inv = findInv(input.invoiceRef);
-  if (!(me().role !== "OWNER" && me().permissions.pos_return)) checkPin(input.ownerPin);
+  // F1: same rule as Rust: a non-Owner's CASH refund on their own bill always needs the Owner PIN.
+  const ownCash = me().role !== "OWNER" && mode === "CASH" && inv.cashier === me().fullName;
+  if (!(me().role !== "OWNER" && me().permissions.pos_return) || ownCash) checkPin(input.ownerPin);
   if (!input.lines.length) fail("choose at least one item to return");
   const planR = input.lines.map((l) => {
     const it = inv.items.find((x) => x.salesItemId === l.salesItemId) ?? fail("item is not on this invoice");

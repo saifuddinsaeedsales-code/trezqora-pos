@@ -642,7 +642,8 @@ function refundEstimate(it: InvoiceView["items"][number], n: number): number {
   return Math.floor((2 * it.lineTotalPaisa * n + it.soldEa) / (2 * it.soldEa));
 }
 
-function CustomerReturn({ needsPin, onError }: { needsPin: boolean } & ErrProps) {
+function CustomerReturn({ needsPin: basePin, onError }: { needsPin: boolean } & ErrProps) {
+  const me = useApp((s) => s.status?.user);
   const [ref, setRef] = useState("");
   const [inv, setInv] = useState<InvoiceView | null>(null);
   const [qty, setQty] = useState<Record<number, string>>({});
@@ -656,6 +657,8 @@ function CustomerReturn({ needsPin, onError }: { needsPin: boolean } & ErrProps)
       setMode(refundModesFor(v)[0]);
     } catch (e) { setInv(null); onError(message(e)); }
   }
+  // F1: a non-Owner's cash refund on a bill they made needs the Owner PIN (Rust checks it again).
+  const needsPin = basePin || (me?.role !== "OWNER" && mode === "CASH" && !!inv && inv.cashierId === me?.id);
   const lines = inv?.items.map((it) => ({ it, n: Number(qty[it.salesItemId] || 0) })).filter((x) => x.n > 0) ?? [];
   const ok = lines.length > 0 && lines.every((x) => Number.isInteger(x.n) && x.n <= x.it.soldEa - x.it.returnedEa) && (!needsPin || pin !== "");
   const estimate = lines.reduce((a, x) => a + refundEstimate(x.it, x.n), 0);
