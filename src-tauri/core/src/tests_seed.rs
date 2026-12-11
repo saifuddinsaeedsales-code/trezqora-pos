@@ -719,6 +719,7 @@ fn wf_i_j_k_supplier_return_claim_expired_write_off_and_blind_count() {
             batch_id: batch,
             returned_ea: 10,
         }],
+        "",
         &f.now(),
     )
     .unwrap();
@@ -984,7 +985,7 @@ fn wf_q_cashier_is_refused_every_owner_only_action() {
     );
     forbidden(
         "TM supplier return",
-        returns::post_supplier_return(&f.ctx, c, "GRN-000001", &[], &now),
+        returns::post_supplier_return(&f.ctx, c, "GRN-000001", &[], "", &now),
     );
     forbidden(
         "TM05 claim",

@@ -35,6 +35,14 @@ pub async fn settings_set_fbr_pos_id(state: State<'_, AppState>, owner_pin: Stri
     settings::set_fbr_pos_id(ctx, &u, &owner_pin, &id, &now_of(&g)).map_err(err)
 }
 
+/// F4: supplier-return Owner PIN limit in paisa (Owner + Owner PIN, audit-logged in the core; this counter only).
+#[tauri::command]
+pub async fn settings_set_supplier_return_limit(state: State<'_, AppState>, owner_pin: String, paisa: i64) -> Cmd<SettingsView> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    settings::set_supplier_return_pin_limit(ctx, &u, &owner_pin, paisa, &now_of(&g)).map_err(err)
+}
+
 /// Shop timezone (Owner + Owner PIN + primary counter; every attempt is audit-logged in the core).
 #[tauri::command]
 pub async fn settings_set_timezone(state: State<'_, AppState>, owner_pin: String, timezone: String) -> Cmd<SettingsView> {

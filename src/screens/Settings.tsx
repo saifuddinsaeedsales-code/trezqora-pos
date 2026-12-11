@@ -6,6 +6,8 @@ import {
   type BackupSettings, type BackupStatus, type HardwareSettings, type Probe, type SettingsView,
 } from "../lib/settings";
 import { useUnsaved } from "../lib/guard";
+import { rupeesToPaisa } from "../lib/tp";
+import { formatPaisa } from "../lib/td";
 import { AlertBar, PinBox, btn, btnLight, input } from "./ui";
 
 type P = { onError: (m: string) => void; onOk: (m: string) => void };
@@ -21,22 +23,23 @@ export default function SettingsTab({ onError, onOk }: P) {
   const [fbr, setFbr] = useState("");
   const [tzv, setTzv] = useState("");
   const [tzAck, setTzAck] = useState(false);
+  const [retLimit, setRetLimit] = useState("");
   const [pin, setPin] = useState("");
   const [probes, setProbes] = useState<Probe[]>([]);
   const [busy, setBusy] = useState("");
   const ent = useApp((x) => x.status?.entitlements ?? null);
 
   const load = useCallback(() => {
-    settingsApi.get().then((v) => { setView(v); setHw(v.hardware); setBk(v.backup); setFbr(v.fbrPosId); setTzv(v.timezone); }).catch((e) => onError(message(e)));
+    settingsApi.get().then((v) => { setView(v); setHw(v.hardware); setBk(v.backup); setFbr(v.fbrPosId); setTzv(v.timezone); setRetLimit(formatPaisa(v.supplierReturnPinAbovePaisa)); }).catch((e) => onError(message(e)));
     settingsApi.backupStatus().then(setStatus).catch(() => setStatus(null));
   }, [onError]);
   useEffect(load, [load]);
 
-  const dirty = !!view && !!hw && !!bk && (JSON.stringify(hw) !== JSON.stringify(view.hardware) || JSON.stringify(bk) !== JSON.stringify(view.backup) || fbr !== view.fbrPosId || tzv !== view.timezone);
+  const dirty = !!view && !!hw && !!bk && (JSON.stringify(hw) !== JSON.stringify(view.hardware) || JSON.stringify(bk) !== JSON.stringify(view.backup) || fbr !== view.fbrPosId || tzv !== view.timezone || rupeesToPaisa(retLimit) !== view.supplierReturnPinAbovePaisa);
   useUnsaved("settings", dirty);
   if (!view || !hw || !bk) return null;
 
-  const saved = (v: SettingsView, what: string) => { void useApp.getState().refresh(); setView(v); setHw(v.hardware); setBk(v.backup); setFbr(v.fbrPosId); setTzv(v.timezone); setTzAck(false); setPin(""); onOk(`${what} saved and audit-logged`); };
+  const saved = (v: SettingsView, what: string) => { void useApp.getState().refresh(); setView(v); setHw(v.hardware); setBk(v.backup); setFbr(v.fbrPosId); setTzv(v.timezone); setRetLimit(formatPaisa(v.supplierReturnPinAbovePaisa)); setTzAck(false); setPin(""); onOk(`${what} saved and audit-logged`); };
   const act = async (name: string, f: () => Promise<void>) => {
     setBusy(name);
     try { await f(); } catch (e) { onError(message(e)); } finally { setBusy(""); }
@@ -46,6 +49,7 @@ export default function SettingsTab({ onError, onOk }: P) {
   const bkProblem = folderProblem("Local folder", bk.localDir) || folderProblem("USB folder", bk.usbDrive) || folderProblem("Synced folder", bk.syncFolder);
   const fbrProblem = fbrPosIdProblem(fbr);
   const needPin = pin.trim() === "";
+  const retPaisa = rupeesToPaisa(retLimit);
 
   return (
     <div className="space-y-4 text-sm">
@@ -146,6 +150,15 @@ export default function SettingsTab({ onError, onOk }: P) {
           </div>
         ) : <p className="text-xs text-muted">Saved invoices and records keep their original times. Only the way days are cut changes. Close every open shift before changing it.</p>}
         <button className={btn} disabled={busy !== "" || needPin || !view || tzv === view.timezone || !tzAck} onClick={() => void act("tz", async () => saved(await settingsApi.setTimezone(pin, tzv), "Timezone"))}>Save timezone</button>
+      </div>
+
+      <div className="space-y-2 tz-section">
+        <b>Supplier returns</b>
+        <label className="block max-w-xs"><span className={lbl}>Owner PIN needed when a staff return is above (PKR)</span>
+          <input className={`${input} w-full`} inputMode="decimal" value={retLimit} onChange={(e) => setRetLimit(e.target.value)} /></label>
+        <p className="text-xs text-muted">Counts paid stock only (free goods are not counted). Applies to this counter. 0 means every paid return by staff needs the Owner PIN.</p>
+        {retPaisa === null && <p role="alert" className="text-xs text-danger">Enter an amount like 5000 or 5000.00</p>}
+        <button className={btn} disabled={busy !== "" || retPaisa === null || needPin || retPaisa === view.supplierReturnPinAbovePaisa} onClick={() => void act("ret", async () => saved(await settingsApi.setSupplierReturnLimit(pin, retPaisa ?? 0), "Supplier return limit"))}>Save limit</button>
       </div>
 
       <div className="space-y-2 tz-section">

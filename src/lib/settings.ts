@@ -7,6 +7,8 @@ export interface SettingsView {
   hardware: HardwareSettings; backup: BackupSettings; fbrPosId: string; fbrPosEnabled: boolean;
   /** Always false in this build: invoices are queued locally and never sent to FBR. */
   fbrConnected: boolean; counterCode: string; timezone: string; supportedTimezones: string[]; defaultBackupDir: string; dataDir: string;
+  /** F4: a non-Owner's supplier return above this paid value (paisa) needs the Owner PIN. This counter only. */
+  supplierReturnPinAbovePaisa: number;
 }
 export interface Probe { layer: string; dir: string; ok: boolean; error: string }
 export interface BackupStatus {
@@ -21,6 +23,7 @@ export const settingsApi = {
   setHardware: (ownerPin: string, input: HardwareSettings) => invoke<SettingsView>("settings_set_hardware", { ownerPin, input }),
   setBackup: (ownerPin: string, input: BackupSettings) => invoke<SettingsView>("settings_set_backup", { ownerPin, input }),
   setFbrPosId: (ownerPin: string, id: string) => invoke<SettingsView>("settings_set_fbr_pos_id", { ownerPin, id }),
+  setSupplierReturnLimit: (ownerPin: string, paisa: number) => invoke<SettingsView>("settings_set_supplier_return_limit", { ownerPin, paisa }),
   setTimezone: (ownerPin: string, timezone: string) => invoke<SettingsView>("settings_set_timezone", { ownerPin, timezone }),
   testBackup: () => invoke<Probe[]>("settings_test_backup"),
   testPrint: () => invoke<string>("settings_test_print"),

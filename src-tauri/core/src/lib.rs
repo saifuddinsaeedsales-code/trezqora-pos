@@ -78,6 +78,8 @@ mod tests_f2_urgent;
 #[cfg(test)]
 mod tests_f3_reprint;
 #[cfg(test)]
+mod tests_f4_supplier_return;
+#[cfg(test)]
 mod tests_f5_tax_mode;
 #[cfg(test)]
 mod tests_f8_triggers;

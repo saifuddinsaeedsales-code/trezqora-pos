@@ -240,6 +240,8 @@ function ReturnOut({ onError }: ErrProps) {
   const [grn, setGrn] = useState<GrnView | null>(null);
   const [qty, setQty] = useState<Record<number, string>>({});
   const [note, setNote] = useState("");
+  const [pin, setPin] = useState("");
+  const isOwner = useApp((s) => s.status?.user?.role === "OWNER");
   async function find() {
     try { setGrn(await tm.get(number.trim().toUpperCase())); setQty({}); setNote(""); onError(""); } catch (e) { setGrn(null); onError(message(e)); }
   }
@@ -249,7 +251,8 @@ function ReturnOut({ onError }: ErrProps) {
   async function post() {
     if (!grn) return;
     try {
-      const r = await tm.returnToSupplier(grn.grnNumber, lines.map((x) => ({ batchId: x.b.batchId, returnedEa: x.n })));
+      const r = await tm.returnToSupplier(grn.grnNumber, lines.map((x) => ({ batchId: x.b.batchId, returnedEa: x.n })), isOwner ? "" : pin);
+      setPin("");
       setNote(`Gate pass ${r.gatePassNumber}: ${r.paidEa} paid EA + ${r.focEa} FOC EA returned. Claim value PKR ${formatPaisa(r.totalPaidCostPaisa)} is pending settlement by the Owner.`);
       setGrn(await tm.get(grn.grnNumber)); setQty({}); onError("");
     } catch (e) { onError(message(e)); }
@@ -280,7 +283,10 @@ function ReturnOut({ onError }: ErrProps) {
               })}
             </tbody>
           </table>
-          <button className={`${btn} mt-2`} disabled={!ok} onClick={() => void post()}>Post return (RET-GP)</button>
+          <div className="mt-2 flex items-center gap-2">
+            {!isOwner && <><PinBox pin={pin} setPin={setPin} /><span className="text-xs text-muted">Owner PIN is needed when the return is above the Owner's limit.</span></>}
+            <button className={btn} disabled={!ok} onClick={() => void post()}>Post return (RET-GP)</button>
+          </div>
         </>
       )}
       {note && <p className="mt-2 tz-alert tz-alert-ok">{note}</p>}

@@ -62,13 +62,40 @@ pub struct ReturnResult {
     pub foc_ea: i64,
 }
 
+/// F4: above this paid value (integer paisa, free goods excluded) a non-Owner's supplier return needs the Owner PIN.
+pub fn pin_limit_paisa(conn: &Connection) -> Result<i64> {
+    Ok(
+        conn.query_row("SELECT supplier_return_pin_above_paisa FROM app_settings WHERE id = 1", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+/// Paid value of the lines as entered (quantity x batch cost, FOC excluded); the full checks run in the posting.
+fn paid_value(conn: &Connection, lines: &[ReturnLineInput]) -> Result<i64> {
+    let mut total = 0i64;
+    for l in lines {
+        let b = batch(conn, l.batch_id)?;
+        if !b.is_foc && l.returned_ea > 0 {
+            total = money::add(
+                total,
+                money::mul(l.returned_ea, b.cost_per_ea_paisa, "return value")?,
+                "return value",
+            )?;
+        }
+    }
+    Ok(total)
+}
+
 /// RET-GP by GRN number: each quantity <= what remains of that GRN's batch; Paid vs FOC split; immediate
-/// `SUPPLIER_RETURN_OUT`; creates a pending claim. Needs `tm_supplier_return`.
+/// `SUPPLIER_RETURN_OUT`; creates a pending claim. Needs `tm_supplier_return`. F4: when the user is not the Owner and
+/// the paid value is above the Owner's limit, the Owner PIN is needed (own step, `OWNER_APPROVAL`, failed attempts kept).
 pub fn post_supplier_return(
     ctx: &CoreContext,
     u: &AuthUser,
     grn_number: &str,
     lines: &[ReturnLineInput],
+    owner_pin: &str,
     now: &str,
 ) -> Result<ReturnResult> {
     perms::write_in(
@@ -80,6 +107,28 @@ pub fn post_supplier_return(
     )?;
     let conn = &ctx.conn;
     let env = &ctx.env;
+    let mut approved = u.is_owner();
+    if !approved && paid_value(conn, lines)? > pin_limit_paisa(conn)? {
+        if owner_pin.is_empty() {
+            return Err(CoreError::Invalid(format!(
+                "Owner PIN is required: this return is above Rs {}",
+                money::format_paisa(pin_limit_paisa(conn)?)
+            )));
+        }
+        let owner = auth::first_owner_id(conn)?.ok_or_else(|| CoreError::Invalid("no active Owner".into()))?;
+        // Fail fast before the PIN step; db::posting re-checks inside the transaction.
+        crate::guard::check(conn, now)?;
+        auth::approve_with_owner_pin(
+            conn,
+            env,
+            owner,
+            owner_pin,
+            "SUPPLIER_RETURN",
+            &format!("RET-GP {}", grn_number.trim().to_ascii_uppercase()),
+            now,
+        )?;
+        approved = true;
+    }
     crate::db::posting(
         conn,
         &ctx.env,
@@ -130,6 +179,9 @@ pub fn post_supplier_return(
                     total = money::add(total, money::mul(*qty, b.cost_per_ea_paisa, "return value")?, "return value")?;
                 }
                 rows.push((b, *qty));
+            }
+            if !approved && total > pin_limit_paisa(conn)? {
+                return Err(CoreError::Invalid("Owner PIN is required for this return".into()));
             }
             let number = next_doc_number(conn, env.counter_id, &env.counter_code, "RET-GP")?;
             let return_id = next_id(conn, "supplier_returns", env.counter_id)?;

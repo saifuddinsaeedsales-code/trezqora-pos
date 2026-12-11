@@ -438,6 +438,7 @@ const demoSettings = {
   backup: { localDir: "", usbDrive: "", syncFolder: "" },
   fbrPosId: "",
   timezone: "Asia/Karachi",
+  supplierReturnPinAbovePaisa: 500_000,
 };
 const demoZones = DEMO_ZONES;
 /** The browser preview reaches no folder: a configured USB / synced folder is always "not found" here (like an unplugged drive). */
@@ -448,6 +449,7 @@ const demoMissingFolders = () => [
 const settingsView = () => ({
   hardware: { ...demoSettings.hardware }, backup: { ...demoSettings.backup }, fbrPosId: demoSettings.fbrPosId, fbrPosEnabled: false, fbrConnected: false,
   counterCode: "C1", timezone: demoSettings.timezone, supportedTimezones: demoZones, defaultBackupDir: "C:\\DEMO\\Backups", dataDir: "C:\\DEMO\\Data",
+  supplierReturnPinAbovePaisa: demoSettings.supplierReturnPinAbovePaisa,
 });
 
 const LEGACY_MODULES = ["POS", "INVENTORY", "PURCHASING", "FINANCE", "MULTI_COUNTER", "CONTROLLED_DRUGS", "FBR"];
@@ -768,6 +770,12 @@ const handlers: Record<string, (a: Args) => unknown> = {
   settings_set_hardware: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.hardware = { ...(a.input as typeof demoSettings.hardware) }; return settingsView(); },
   settings_set_backup: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.backup = { ...(a.input as typeof demoSettings.backup) }; return settingsView(); },
   settings_set_timezone: (a) => { ownerOnly(); checkPin(a.ownerPin); if (!demoZones.includes(String(a.timezone))) throw new Error("timezone must be one of the supported IANA names"); demoSettings.timezone = String(a.timezone); return settingsView(); },
+  settings_set_supplier_return_limit: (a) => {
+    ownerOnly(); checkPin(a.ownerPin);
+    const p = Number(a.paisa);
+    if (!Number.isSafeInteger(p) || p < 0) fail("the supplier return limit cannot be below 0");
+    demoSettings.supplierReturnPinAbovePaisa = p; return settingsView();
+  },
   settings_set_fbr_pos_id: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.fbrPosId = String(a.id ?? ""); return settingsView(); },
   settings_test_backup: () => { ownerOnly(); return [{ layer: "L2_LOCAL", dir: "C:\\DEMO\\Backups", ok: true, error: "" }, ...demoMissingFolders().map((m) => ({ layer: m.layer, dir: m.dir, ok: false, error: "folder not found" }))]; },
   settings_test_print: () => { ownerOnly(); return "DEMO DATA preview: no printer is contacted"; },

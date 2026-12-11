@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
     is_initialized INTEGER NOT NULL DEFAULT 0 CHECK (is_initialized IN (0,1)),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- (v5.2.8, migration src-tauri/core/migrations/0009_supplier_return_pin_limit.sql, adds app_settings.supplier_return_pin_above_paisa:
+--  F4 Owner PIN limit for a non-Owner's supplier return, integer paisa, default 500000 = Rs 5,000, this counter only.)
 
 -- 2. Offline hardware-locked license & anti-clock-tamper state
 CREATE TABLE IF NOT EXISTS license_state (

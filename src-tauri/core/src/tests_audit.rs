@@ -826,7 +826,7 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
     let applied = crate::migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
     assert_eq!(
         applied,
-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7"]
+        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
     );
     assert!(has_table(&fresh, "lan_sync_quarantine") && has_table(&fresh, "chain_heads"));
 
@@ -841,10 +841,10 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
     })
     .unwrap();
     assert!(called.get());
-    assert_eq!(applied, vec!["5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7"]);
+    assert_eq!(applied, vec!["5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]);
     assert_eq!(
         versions(&old),
-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7"]
+        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
     );
     let head = |c: &rusqlite::Connection, counter: i64| -> (i64, String) {
         c.query_row(

@@ -18,6 +18,7 @@ const M0005: &str = include_str!("../migrations/0005_pos_drafts.sql");
 const M0006: &str = include_str!("../migrations/0006_perf_indexes.sql");
 const M0007: &str = include_str!("../migrations/0007_entitlements.sql");
 const M0008: &str = include_str!("../migrations/0008_immutability_guards.sql");
+const M0009: &str = include_str!("../migrations/0009_supplier_return_pin_limit.sql");
 
 pub fn all() -> Vec<Migration> {
     let baseline: String = BASELINE
@@ -65,6 +66,11 @@ pub fn all() -> Vec<Migration> {
             version: "5.2.7",
             description: "F8: database guards for approved POs, completed cycle counts and recalls",
             sql: M0008.to_string(),
+        },
+        Migration {
+            version: "5.2.8",
+            description: "F4: Owner PIN limit for supplier returns (app_settings column)",
+            sql: M0009.to_string(),
         },
     ]
 }

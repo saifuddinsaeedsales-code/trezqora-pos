@@ -51,6 +51,8 @@ pub struct SettingsView {
     /// The folder a backup uses when `local_dir` is empty or its drive is missing.
     pub default_backup_dir: String,
     pub data_dir: String,
+    /// F4: a non-Owner's supplier return above this paid value (paisa) needs the Owner PIN. This counter only.
+    pub supplier_return_pin_above_paisa: i64,
 }
 
 fn keep_auth(e: &CoreError) -> bool {
@@ -195,7 +197,8 @@ pub fn get(ctx: &CoreContext, u: &AuthUser) -> Result<SettingsView> {
     perms::owner(u, "settings")?;
     let v = ctx.conn.query_row(
         "SELECT printer_name, printer_connection, printer_address, paper_width_mm, backup_local_dir, backup_usb_drive,
-                backup_sync_folder, fbr_pos_id, fbr_pos_enabled, timezone FROM app_settings WHERE id = 1",
+                backup_sync_folder, fbr_pos_id, fbr_pos_enabled, timezone, supplier_return_pin_above_paisa
+         FROM app_settings WHERE id = 1",
         [],
         |r| {
             Ok(SettingsView {
@@ -218,6 +221,7 @@ pub fn get(ctx: &CoreContext, u: &AuthUser) -> Result<SettingsView> {
                 supported_timezones: crate::expiry::FIXED_ZONES.iter().map(|(n, _)| (*n).to_string()).collect(),
                 default_backup_dir: String::new(),
                 data_dir: String::new(),
+                supplier_return_pin_above_paisa: r.get(10)?,
             })
         },
     )?;
@@ -284,6 +288,32 @@ pub fn set_fbr_pos_id(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, id: &str
             Some(u.id),
             &ctx.env.counter_code,
             &id,
+            now,
+        )?;
+        Ok(())
+    })?;
+    get(ctx, u)
+}
+
+/// F4: the supplier-return value above which a non-Owner needs the Owner PIN. Owner + Owner PIN, audit-logged with the
+/// old and new value; whole paisa, 0 or more (0 = every paid return by a non-Owner needs the PIN).
+pub fn set_supplier_return_pin_limit(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, paisa: i64, now: &str) -> Result<SettingsView> {
+    if paisa < 0 {
+        return Err(bad("the supplier return limit cannot be below 0"));
+    }
+    owner_pin_local(ctx, u, owner_pin, "SETTINGS_SUPPLIER_RETURN_PIN_LIMIT_SET", now, || {
+        let old = crate::returns::pin_limit_paisa(&ctx.conn)?;
+        ctx.conn.execute(
+            "UPDATE app_settings SET supplier_return_pin_above_paisa = ?1 WHERE id = 1",
+            params![paisa],
+        )?;
+        audit::log(
+            &ctx.conn,
+            &ctx.env,
+            "SETTINGS_SUPPLIER_RETURN_PIN_LIMIT_SET",
+            Some(u.id),
+            &ctx.env.counter_code,
+            &format!("{old} -> {paisa} paisa"),
             now,
         )?;
         Ok(())

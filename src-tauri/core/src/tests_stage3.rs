@@ -445,7 +445,7 @@ fn supplier_return_never_exceeds_remaining_and_splits_paid_and_foc() {
     let p = approved_po(&f, sup, vec![line(a, 100, 10, 150)]);
     let g = receive(&f, p.id, vec![rx(p.items[0].id, "R1", 100, 10, 150, 200)]).unwrap();
     let (paid_b, foc_b) = (g.batch_ids[0], g.batch_ids[1]);
-    let ret = |lines: Vec<ReturnLineInput>| returns::post_supplier_return(&f.ctx, &f.owner, &g.grn_number, &lines, &f.now());
+    let ret = |lines: Vec<ReturnLineInput>| returns::post_supplier_return(&f.ctx, &f.owner, &g.grn_number, &lines, "", &f.now());
     let rl = |b: i64, n: i64| ReturnLineInput {
         batch_id: b,
         returned_ea: n,
@@ -457,7 +457,7 @@ fn supplier_return_never_exceeds_remaining_and_splits_paid_and_foc() {
     assert!(ret(vec![rl(paid_b, 60), rl(paid_b, 41)]).is_err(), "lines for one batch add up");
     assert!(ret(vec![rl(paid_b, 0)]).is_err());
     assert!(matches!(
-        returns::post_supplier_return(&f.ctx, &f.cashier, &g.grn_number, &[rl(paid_b, 1)], &f.now()),
+        returns::post_supplier_return(&f.ctx, &f.cashier, &g.grn_number, &[rl(paid_b, 1)], "", &f.now()),
         Err(CoreError::Forbidden(_))
     ));
     let r = ret(vec![rl(paid_b, 30), rl(foc_b, 4)]).unwrap();
@@ -500,6 +500,7 @@ fn claims_settle_once_with_credit_note_or_replacement() {
             batch_id: g.batch_ids[0],
             returned_ea: 20,
         }],
+        "",
         &f.now(),
     )
     .unwrap();
@@ -572,6 +573,7 @@ fn opening_stock_cannot_be_returned_to_a_supplier() {
             batch_id: bid,
             returned_ea: 1,
         }],
+        "",
         "2026-12-07 10:00:00",
     );
     assert!(e.unwrap_err().to_string().contains("write-off"));

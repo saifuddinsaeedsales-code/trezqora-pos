@@ -310,7 +310,7 @@ fn schema_loads_with_guards_fts_and_immutability() {
     let applied = migrations::run(&mut c, &|| Ok(())).unwrap();
     assert_eq!(
         applied,
-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7"]
+        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
     );
     assert!(migrations::run(&mut c, &|| Ok(())).unwrap().is_empty()); // idempotent
     c.execute(
@@ -355,7 +355,7 @@ fn migration_runner_takes_safety_backup_first() {
         .unwrap();
     assert_eq!(secrets, 0, "a failed safety backup must leave the database untouched");
     let done = migrations::run(&mut c, &|| Ok(())).unwrap();
-    assert_eq!(done, vec!["5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7"]);
+    assert_eq!(done, vec!["5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]);
 }
 
 // ---------------------------------------------------------------------- ids
