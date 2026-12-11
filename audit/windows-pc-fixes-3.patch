@@ -1,0 +1,462 @@
+From 97d0df7b9297b64955349bd4a2f011d0bd86016a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 11:57:40 +0000
+Subject: [PATCH 1/4] single instance: bring forward only the real main window,
+ never the tao helper window
+
+tao 0.38 creates a visible, ownerless 'Tao Thread Event Target' window with
+WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE in the same process; the second start
+could pick it instead of the TREZQORA window. Selection rule is now the pure
+function is_main_window (tested on every platform).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVrcF1ZR1eJHLm6xqpa
+---
+ src-tauri/src/single_instance.rs | 52 ++++++++++++++++++++++++++++++--
+ 1 file changed, 49 insertions(+), 3 deletions(-)
+
+diff --git a/src-tauri/src/single_instance.rs b/src-tauri/src/single_instance.rs
+index 57bd830..4e08d86 100644
+--- a/src-tauri/src/single_instance.rs
++++ b/src-tauri/src/single_instance.rs
+@@ -54,15 +54,32 @@ pub fn holder_pid(dir: &Path) -> Option<u32> {
+     std::fs::read_to_string(dir.join(PID_FILE)).ok()?.trim().parse().ok()
+ }
+ 
+-/// Restores and brings forward the visible top-level window of process `pid`. Best effort: Windows may only
++/// Extended window styles the selection rule looks at. Same values as the Win32 `WS_EX_*` constants (checked at
++/// compile time on Windows below), kept here so the rule is a pure function that is tested on every platform.
++#[cfg(any(windows, test))]
++pub const EX_TOOLWINDOW: u32 = 0x0000_0080;
++#[cfg(any(windows, test))]
++pub const EX_NOACTIVATE: u32 = 0x0800_0000;
++
++/// Is this top-level window of the holder process the one to bring forward? Only a visible, ownerless window
++/// that can be activated. tao 0.38 also creates a "Tao Thread Event Target" helper window that is visible,
++/// ownerless and in the same process, but carries WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE: it must never be chosen.
++#[cfg(any(windows, test))]
++pub fn is_main_window(visible: bool, has_owner: bool, ex_style: u32) -> bool {
++    visible && !has_owner && ex_style & (EX_TOOLWINDOW | EX_NOACTIVATE) == 0
++}
++
++/// Restores and brings forward the main top-level window of process `pid` (see `is_main_window`). Best effort: Windows may only
+ /// flash the taskbar button if it refuses to change the foreground window.
+ #[cfg(windows)]
+ pub fn focus_existing(pid: u32) {
+     use windows::core::BOOL;
+     use windows::Win32::Foundation::{HWND, LPARAM};
+     use windows::Win32::UI::WindowsAndMessaging::{
+-        EnumWindows, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE,
++        EnumWindows, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
++        GWL_EXSTYLE, GW_OWNER, SW_RESTORE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+     };
++    const _: () = assert!(EX_TOOLWINDOW == WS_EX_TOOLWINDOW.0 && EX_NOACTIVATE == WS_EX_NOACTIVATE.0);
+ 
+     struct Search {
+         pid: u32,
+@@ -75,7 +92,13 @@ pub fn focus_existing(pid: u32) {
+         // SAFETY: plain Win32 queries on a window handle supplied by `EnumWindows`.
+         unsafe {
+             GetWindowThreadProcessId(hwnd, Some(&mut owner_pid));
+-            if owner_pid == search.pid && IsWindowVisible(hwnd).as_bool() && GetWindow(hwnd, GW_OWNER).is_err() {
++            if owner_pid == search.pid
++                && is_main_window(
++                    IsWindowVisible(hwnd).as_bool(),
++                    GetWindow(hwnd, GW_OWNER).is_ok(),
++                    GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
++                )
++            {
+                 search.found = Some(hwnd);
+                 return BOOL(0);
+             }
+@@ -137,6 +160,29 @@ mod tests {
+         let _ = std::fs::remove_dir_all(&base);
+     }
+ 
++    #[test]
++    fn only_the_real_main_window_is_brought_forward() {
++        // tao 0.38 helper window: WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW.
++        let tao_helper = EX_NOACTIVATE | 0x0000_0020 | 0x0008_0000 | EX_TOOLWINDOW;
++        assert!(
++            !is_main_window(true, false, tao_helper),
++            "the tao event-target window must be skipped"
++        );
++        assert!(
++            !is_main_window(true, false, EX_TOOLWINDOW),
++            "a tool window is never the main window"
++        );
++        assert!(
++            !is_main_window(true, false, EX_NOACTIVATE),
++            "a window that cannot be activated is skipped"
++        );
++        // A normal app window (WS_EX_APPWINDOW | WS_EX_WINDOWEDGE), or no extended style at all.
++        assert!(is_main_window(true, false, 0x0004_0000 | 0x0000_0100));
++        assert!(is_main_window(true, false, 0));
++        assert!(!is_main_window(false, false, 0), "a hidden window is skipped");
++        assert!(!is_main_window(true, true, 0), "an owned window (dialog) is skipped");
++    }
++
+     #[test]
+     fn missing_or_garbled_pid_file_gives_no_pid() {
+         let dir = fresh("pid");
+-- 
+2.43.0
+
+
+From f0210f37b7736557d8a3ffd6bdb3886d7a531ab5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 11:58:42 +0000
+Subject: [PATCH 2/4] boot: run the hardware probe once per boot and reuse it
+ in memory
+
+ensure_boot probed (PowerShell on Windows) and open_app probed again, so every
+start waited for two probes. ensure_boot now probes once and hands open_app the
+same parts through FixedProbe; licence and machine-binding checks are the same
+code on the same identity. Restore, rehost and activation probes are unchanged.
+Nothing is written to disk.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVrcF1ZR1eJHLm6xqpa
+---
+ src-tauri/core/src/machine.rs |  2 +-
+ src-tauri/src/state.rs        | 77 +++++++++++++++++++++++++++++++++--
+ 2 files changed, 75 insertions(+), 4 deletions(-)
+
+diff --git a/src-tauri/core/src/machine.rs b/src-tauri/core/src/machine.rs
+index ef14b32..a0fab44 100644
+--- a/src-tauri/core/src/machine.rs
++++ b/src-tauri/core/src/machine.rs
+@@ -16,7 +16,7 @@ pub trait HardwareProbe: Send + Sync {
+     fn probe(&self) -> MachineParts;
+ }
+ 
+-/// Fixed identity for tests and tools.
++/// Fixed identity for tests and tools, and for reusing one boot's probe result in memory (`state::ensure_boot`).
+ pub struct FixedProbe(pub MachineParts);
+ impl HardwareProbe for FixedProbe {
+     fn probe(&self) -> MachineParts {
+diff --git a/src-tauri/src/state.rs b/src-tauri/src/state.rs
+index 56904fb..e4e2555 100644
+--- a/src-tauri/src/state.rs
++++ b/src-tauri/src/state.rs
+@@ -4,7 +4,7 @@ use tauri::{AppHandle, Manager};
+ use trezqora_core::app::{self, AppPaths, CoreContext};
+ use trezqora_core::lan::PairingSession;
+ use trezqora_core::license;
+-use trezqora_core::machine::{HardwareProbe, MachineId, SystemProbe};
++use trezqora_core::machine::{FixedProbe, HardwareProbe, MachineId, SystemProbe};
+ use trezqora_core::session::Session;
+ use trezqora_core::util::SystemClock;
+ use trezqora_core::CoreError;
+@@ -69,11 +69,18 @@ pub fn resolve_paths(app: &AppHandle) -> Result<AppPaths, Box<dyn std::error::Er
+ 
+ /// Opens the installation once (lazily, off the UI thread because commands are async). Safe to call repeatedly.
+ pub fn ensure_boot(g: &mut Inner) {
++    ensure_boot_with(g, &SystemProbe)
++}
++
++fn ensure_boot_with(g: &mut Inner, probe: &dyn HardwareProbe) {
+     if g.boot != Boot::NotBooted {
+         return;
+     }
+-    let probe = SystemProbe;
+-    g.machine = Some(MachineId::from_parts(&probe.probe()));
++    // The probe is slow on Windows (one PowerShell call), so it runs once per boot; `open_app` gets the same parts
++    // from memory and applies the same licence and machine-binding checks to them. Nothing is written to disk.
++    let parts = probe.probe();
++    g.machine = Some(MachineId::from_parts(&parts));
++    let probe = FixedProbe(parts);
+     if !app::is_initialized(&g.paths) {
+         g.boot = Boot::NotSetup;
+         return;
+@@ -94,3 +101,67 @@ pub fn ensure_boot(g: &mut Inner) {
+         Err(e) => g.boot = Boot::Failed(e.to_string()),
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::{AtomicUsize, Ordering};
++    use trezqora_core::machine::MachineParts;
++
++    /// Counts how often the (slow, PowerShell on Windows) hardware probe runs.
++    struct CountingProbe(AtomicUsize);
++    impl HardwareProbe for CountingProbe {
++        fn probe(&self) -> MachineParts {
++            self.0.fetch_add(1, Ordering::SeqCst);
++            MachineParts {
++                board: Some("BOARD-UUID-1".into()),
++                cpu: Some("CPU-ID-1".into()),
++                disk: Some("DISK-SERIAL-1".into()),
++            }
++        }
++    }
++
++    fn inner(name: &str) -> (PathBuf, Inner) {
++        let base = std::env::temp_dir().join(format!("trezqora-boot-{name}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&base);
++        let paths = AppPaths {
++            data_dir: base.join("Data"),
++            anchor_dir: base.join("Anchor"),
++            fallback_backup_dir: base.join("Backups"),
++        };
++        let g = AppState::new(paths).0.into_inner().unwrap();
++        (base, g)
++    }
++
++    #[test]
++    fn one_boot_probes_the_hardware_exactly_once() {
++        // A set-up installation (keyring and database present) goes on to `open_app`, which needs the machine id
++        // too. The files are not a real installation, so the boot fails after the probe; only the count matters.
++        let (base, mut g) = inner("setup");
++        std::fs::create_dir_all(&g.paths.data_dir).unwrap();
++        std::fs::write(g.paths.keyring_path(), b"{}").unwrap();
++        std::fs::write(g.paths.db_path(), b"").unwrap();
++        let probe = CountingProbe(AtomicUsize::new(0));
++        ensure_boot_with(&mut g, &probe);
++        assert_eq!(probe.0.load(Ordering::SeqCst), 1, "one boot must run the hardware probe once");
++        assert!(matches!(g.boot, Boot::Failed(_)));
++        assert_eq!(g.machine, Some(MachineId::from_parts(&probe.probe())));
++        // Calling again in the same boot never probes again.
++        let before = probe.0.load(Ordering::SeqCst);
++        ensure_boot_with(&mut g, &probe);
++        assert_eq!(probe.0.load(Ordering::SeqCst), before);
++        let _ = std::fs::remove_dir_all(&base);
++    }
++
++    #[test]
++    fn a_computer_not_set_up_probes_once_too() {
++        let (base, mut g) = inner("fresh");
++        let probe = CountingProbe(AtomicUsize::new(0));
++        ensure_boot_with(&mut g, &probe);
++        ensure_boot_with(&mut g, &probe);
++        assert_eq!(probe.0.load(Ordering::SeqCst), 1);
++        assert_eq!(g.boot, Boot::NotSetup);
++        assert!(g.machine.is_some());
++        let _ = std::fs::remove_dir_all(&base);
++    }
++}
+-- 
+2.43.0
+
+
+From 8185bbc6f6614ec269d6d735cf9017b53955c891 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 11:59:39 +0000
+Subject: [PATCH 3/4] =?UTF-8?q?AlertBar:=20long=20text=20wraps=20beside=20?=
+ =?UTF-8?q?the=20label,=20never=20below=20a=20lone=20'Backup=20=C2=B7'?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The text item could not shrink, so flex-wrap moved the whole text under the
+label. .tz-alert-text (flex 1 1 0%, min-width 0, overflow-wrap anywhere) keeps
+it on the label's line and wraps inside it. Only AlertBar's text span gets the
+class; other .tz-alert uses are unchanged. Test is structural (node, no layout
+engine); the wrap was measured once in Chromium.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVrcF1ZR1eJHLm6xqpa
+---
+ src/index.css                  |  2 ++
+ src/lib/alertbar.build.test.ts | 23 +++++++++++++++++++++++
+ src/screens/ui.tsx             |  2 +-
+ 3 files changed, 26 insertions(+), 1 deletion(-)
+ create mode 100644 src/lib/alertbar.build.test.ts
+
+diff --git a/src/index.css b/src/index.css
+index 92fa820..c47c253 100644
+--- a/src/index.css
++++ b/src/index.css
+@@ -108,6 +108,8 @@ select.tz-input { padding-right: 2rem; }
+ .tz-pill-outline { border: 1px solid var(--color-ink); background: var(--color-card); color: var(--color-ink); font-weight: 600; }
+ .tz-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; border-radius: 999px; padding: 0.55rem 1.1rem; font-size: 0.85rem; font-weight: 700; }
+ .tz-alert b { letter-spacing: 0.03em; }
++/* AlertBar text: may shrink to zero, so a long text wraps inside itself beside the label instead of dropping below "Label ·". */
++.tz-alert-text { flex: 1 1 0%; min-width: 0; overflow-wrap: anywhere; }
+ .tz-alert-danger { background: var(--color-danger); color: #fff; }
+ .tz-alert-cold { background: var(--color-cold); color: #fff; }
+ .tz-alert-warn { background: var(--color-warn); color: var(--color-warn-ink); }
+diff --git a/src/lib/alertbar.build.test.ts b/src/lib/alertbar.build.test.ts
+new file mode 100644
+index 0000000..493a1fc
+--- /dev/null
++++ b/src/lib/alertbar.build.test.ts
+@@ -0,0 +1,23 @@
++import { describe, expect, it } from "vitest";
++import { readFileSync } from "node:fs";
++
++const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
++
++// Structural check only: vitest runs in node with no layout engine, so it pins the markup and CSS that keep the
++// label on the first line. The real wrap was checked once in Chromium (audit/LAST_RUN.md).
++describe("AlertBar keeps label and long text together", () => {
++  const ui = read("../screens/ui.tsx");
++  const css = read("../index.css");
++  it("renders the text in its own .tz-alert-text item", () => {
++    const fn = ui.slice(ui.indexOf("export function AlertBar"), ui.indexOf("export type PillKind"));
++    expect(fn).toMatch(/<span className="tz-alert-text font-semibold">\{children\}<\/span>/);
++  });
++  it(".tz-alert-text may shrink to zero width and wraps inside itself, so it never drops below the label", () => {
++    const m = /\.tz-alert-text\s*\{([^}]*)\}/.exec(css);
++    expect(m, "rule missing").not.toBeNull();
++    const body = m![1];
++    expect(body).toMatch(/flex:\s*1 1 0%/);
++    expect(body).toMatch(/min-width:\s*0/);
++    expect(body).toMatch(/overflow-wrap:\s*anywhere/);
++  });
++});
+diff --git a/src/screens/ui.tsx b/src/screens/ui.tsx
+index dab44a8..36261ad 100644
+--- a/src/screens/ui.tsx
++++ b/src/screens/ui.tsx
+@@ -53,7 +53,7 @@ export type Tone = "danger" | "cold" | "warn" | "info" | "ok" | "notice";
+ export function AlertBar({ tone, label, children, role }: { tone: Tone; label?: string; children: ReactNode; role?: "alert" | "status" }) {
+   return (
+     <div role={role ?? (tone === "danger" ? "alert" : "status")} className={`tz-alert tz-alert-${tone}`}>
+-      {label && <b>{label}</b>}{label && <span aria-hidden="true">·</span>}<span className="font-semibold">{children}</span>
++      {label && <b>{label}</b>}{label && <span aria-hidden="true">·</span>}<span className="tz-alert-text font-semibold">{children}</span>
+     </div>
+   );
+ }
+-- 
+2.43.0
+
+
+From d15d03522896b8dea2e63f1886523c2686c93530 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 12:03:19 +0000
+Subject: [PATCH 4/4] audit: DECISIONS line and LAST_RUN for Windows PC fixes
+ round 3
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVrcF1ZR1eJHLm6xqpa
+---
+ DECISIONS.md      |  1 +
+ audit/LAST_RUN.md | 99 +++++++++++------------------------------------
+ 2 files changed, 23 insertions(+), 77 deletions(-)
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index da72f25..acc4b6d 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -164,3 +164,4 @@
+ - 2026-12 (Windows PC fixes, single instance): before the Tauri builder runs, the app takes an exclusive std `File::try_lock` on `%LOCALAPPDATA%\TREZQORA\instance.lock` (the holder also writes its process id to `instance.pid`). A second start that finds the lock held brings the running window forward (approved `windows` crate, Blueprint 1.10, Windows-only dependency, feature `Win32_UI_WindowsAndMessaging`) and exits without opening the database or starting workers; any other lock error, or no `LOCALAPPDATA`, opens the app normally so the shop is never blocked. The OS frees the lock on exit or crash. Per Windows user, not per PC; the two small files stay in the install folder after uninstall, like the Data folder.
+ - 2026-12 (Windows PC fixes, follow-up; Owner approved): one focus ring rule for every `.tz-input` (`outline: 3px solid var(--color-cold); outline-offset: -3px`, drawn inside the field edge, so it never covers the label above); this replaces the TD01-only label gap. The GlobeCross mark draws the mint plus first, scaled into the globe (`translate(50 50) scale(0.78) translate(-50 -52)`), then the globe lines on top in navy `#0b1f3a` (`var(--color-ink)`), full opacity, stroke 2.4; `public/favicon.svg` and the five existing `src-tauri/icons` files (regenerated with the installed Tauri CLI `tauri icon`, extra outputs discarded; `icon.ico` now holds 16/24/32/48/64/256, Windows scales 128 from 256) add a solid white circle behind the globe. The top backup banner is hidden when the only issue is that every copy is on this PC's data drive; a failed backup, no backup, a last good backup older than 24 h, or an unreachable USB/synced folder still shows it; `backupSummary` texts and the Settings screen keep that reminder.
+ - 2026-12 (unreachable backup folder; Owner approved, found on a real PC): a configured USB or synced folder that does not exist is still skipped by a backup (never created), but is no longer dropped silently: Back up now and Test backup folders list it as "folder not found", and the backup status carries `missingFolders` (checked off the application lock, because an offline share can be slow), shown on the Settings screen and in the top banner. It is not logged as a failed backup (no `backup_logs` FAILED row, no `BACKUP_FAILED` audit row, no retry back-off), so the local backup, sales and shift close are never blocked; `has_off_disk_copy` (configured, not reachable) is unchanged. No schema change. TS01: the new Customer Credit customer form has its own labelled Name field, prefilled from the search text.
++- 2026-12 (Windows PC fixes, round 3; found on a real PC): (1) a second start brings forward only a visible, ownerless top-level window of the holder process without `WS_EX_TOOLWINDOW` or `WS_EX_NOACTIVATE` (`single_instance::is_main_window`), because tao 0.38's visible "Tao Thread Event Target" helper window was picked instead of the main window. (2) Each boot (`state::ensure_boot`) runs the hardware probe once and gives `open_app` the same parts in memory (`FixedProbe`); nothing is stored on disk, licence and machine-binding checks are unchanged, and restore, rehost, activation and LAN join keep their own probe. (3) AlertBar text wraps beside its label (`.tz-alert-text`), never below a lone "Label ·"; other `.tz-alert` uses are unchanged.
+diff --git a/audit/LAST_RUN.md b/audit/LAST_RUN.md
+index e40b5c8..6fcd6c9 100644
+--- a/audit/LAST_RUN.md
++++ b/audit/LAST_RUN.md
+@@ -1,84 +1,29 @@
+-# LAST RUN: Windows PC fixes, follow-ups 1 and 2 (11 Dec 2026)
++# LAST RUN: Windows PC fixes, round 3 (11 Dec 2026)
+ 
+-Same branch `claude/determined-bohr-sl4ird` and draft PR #32 (Owner instruction). Earlier run of this PR is kept below.
++Branch `claude/funny-hamilton-62qcae`, new from `origin/main` a9719ab. One commit per fix, then this audit commit and the patch commit. The previous run's report is in git history (`git show a9719ab:audit/LAST_RUN.md`).
+ 
+ ## Code read first
+-- Focus ring: `src/index.css:71` `:focus-visible { outline: 3px; outline-offset: 2px }` (5 px outside every field); `.tz-input` `src/index.css:88`; TD01-only fix `src/screens/Td01.tsx:113,116,127,130,139,141` (`gap-1.5`); TV09 "Synced folder" label `src/screens/Settings.tsx:126`.
+-- Logo: `src/brand/TrezqoraLogo.tsx:2-15` (globe first, muted, opacity 0.65, stroke 1.8; plus on top, larger than the globe). Used at `Shell.tsx:153,164` (white header), `Tx01.tsx:86` (hero), `Login.tsx:36`, `Wizard.tsx:40,61` (white cards). `public/favicon.svg`, `src-tauri/icons/*` (5 files, `tauri.conf.json:30`).
+-- Banner: `src/screens/BackupBanner.tsx:26-27` showed any non-ok `backupSummary` (`src/lib/settings.ts:71-80`), so "all copies on this PC's data drive" was a permanent top banner.
+-- Missing folder: `src-tauri/core/src/backup.rs:141-155` `backup_targets` drops a USB/sync folder that does not exist; used by `BackupJob::execute` and `probe_dirs` (`backup.rs:480`); `run_backup_now` `src-tauri/src/commands.rs:310`; `has_off_disk_copy` `core/src/backup_sched.rs:98` counts a configured folder; `backup_status` command `commands.rs:340`; Settings Back up now / Test backup folders `Settings.tsx:70-82`.
+-- TS01: `src/screens/Ts01.tsx:617-625` `CustomerPicker`: the name came from the search box `q`, Add disabled while `q` empty, nothing said so.
++- Fix 1: `src-tauri/src/single_instance.rs:60-98` (before) chose the first window of the holder PID that was visible with no owner. tao 0.38.0 `src/platform_impl/windows/event_loop.rs:626-687` `create_event_target_window` (crate downloaded from crates.io into scratch and read): class "Tao Thread Event Target", ex style `WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW`, no parent/owner, then `SetWindowLongPtrW(GWL_STYLE, WS_VISIBLE | WS_POPUP)`. Confirmed: it matches the old rule. `Cargo.lock` pins tao 0.38.0. `tauri.conf.json:13-22` main window sets no skipTaskbar/focusable, so it has neither style.
++- Fix 2: `src-tauri/src/state.rs:75-76` probed in `ensure_boot`; `core/src/app.rs:472` `open_app` probed again. `SystemProbe` `core/src/machine.rs:121-126`. Other probes left as they are: `commands.rs:138` (setup), `:422` (rehost), `tv_cmd.rs:245,270,293,312` (restore), `:526` (LAN join).
++- Fix 3: `src/screens/ui.tsx:53-58` AlertBar = `<b>label</b><span>·</span><span>text</span>` in `.tz-alert` (`src/index.css:109`, `display:flex; flex-wrap:wrap`). A long text item cannot shrink, so it wraps as a whole under "Backup ·". TV09 use: `src/screens/Settings.tsx:69`.
+ 
+ ## What changed
+-1. `index.css`: `.tz-input:focus-visible { outline: 3px solid var(--color-cold); outline-offset: -3px }` (inside the field edge). TD01 `gap-1.5` removed (replaced, as the Owner asked).
+-2. `TrezqoraLogo.tsx` GlobeCross: both plus paths first inside `<g transform="translate(50 50) scale(0.78) translate(-50 -52)">`, then globe lines `stroke="var(--color-ink)"` stroke 2.4, full opacity. Every use is on a white or light background.
+-3. `public/favicon.svg`: same drawing in fixed colours plus a white circle (r 47) behind. `npx tauri icon public/favicon.svg -o <scratch>`; only the five existing files copied back (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, `icon.ico`); no new file. `icon.ico` now has 6 sizes (16, 24, 32, 48, 64, 256; the old one also had 128).
+-4. `settings.ts` new `backupBanner(s)` (null when the only issue is the data-drive reminder); `BackupBanner.tsx` uses it. Existing `backupSummary` texts unchanged.
+-5. Core `backup.rs`: `FOLDER_NOT_FOUND`, `missing_dirs`, `BackupJob::not_found()` (not passed to `finish`, so no FAILED log row / `BACKUP_FAILED` audit / retry back-off); `probe_dirs` appends not-found rows. `backup_sched.rs`: `BackupStatus.missing_folders` + `missing_folders(dirs)`; `status()` itself makes no file-system call. `commands.rs`: `run_backup_now` appends `job.not_found()` after the lock is released; `backup_status` fills `missing_folders` in `spawn_blocking` after the lock is released.
+-6. UI: `backupSummary` gains one branch (after failure / no backup / > 24 h) "Not found: ..."; Settings Back up now says "Backup saved to N place(s). Not saved to: ..."; Test backup folders says "NOT found: plug in the USB drive or check the folder". Preview mock treats every configured USB/synced folder as not found (a browser reaches no folder).
+-7. `Ts01.tsx` CustomerPicker: own `name` state, visible label "New customer name" with `aria-label="Name of the new customer"`, prefilled from the search text when "New customer" is opened; Add uses and requires `name.trim()`.
+-8. `DECISIONS.md`: two lines (follow-up 1, follow-up 2). No schema, migration or dependency change.
++1. `single_instance.rs`: pure `is_main_window(visible, has_owner, ex_style)` = visible, no owner, and neither `WS_EX_TOOLWINDOW` nor `WS_EX_NOACTIVATE`; local constants checked equal to the `windows` crate constants at compile time on Windows; `focus_existing` reads `GWL_EXSTYLE` with `GetWindowLongW` (works on 32- and 64-bit). No new crate or feature.
++2. `state.rs`: `ensure_boot` calls `ensure_boot_with(g, &SystemProbe)`; it probes once, stores `g.machine` as before, and passes `FixedProbe(parts)` to `open_app`. Memory only. `machine.rs`: doc comment of `FixedProbe` only.
++3. `ui.tsx`: AlertBar text span gets `tz-alert-text`; `index.css`: `.tz-alert-text { flex: 1 1 0%; min-width: 0; overflow-wrap: anywhere; }`. Other direct `.tz-alert` users (ErrorBoundary, Ti01, Tm01, Tx01, Td01, Tv01, Wizard) unchanged.
++4. `DECISIONS.md`: one line.
+ 
+ ## Tests first (seen failing for the expected reason, then passing)
+-- Rust `tests_backup_missing.rs` (new): with stubs it failed at `assert_eq!(nf.len(), 2)` (missing folders not reported); now passes; second test guards reachable / unset / empty folders.
+-- Vitest `backupFolders.test.ts` (new): failed with `backupBanner is not a function` and summary tone `ok`; mock case failed (no `missingFolders`). `pcfix2.build.test.ts` (new): failed on missing `.tz-input:focus-visible`, old logo order/colours, favicon without white circle, TD01 `gap-1.5`, no Name field, Settings without "Not saved to" / "not found", banner not using `backupBanner`.
+-- Changed existing test (Owner-directed replacement, not weakened): `td01.build.test.ts` "leaves room for the focus ring" asserted the TD01 gap; it now asserts the MedicineForm fields use `.tz-input` and the global rule keeps the ring at offset <= 0.
+-
+-## Browser preview checks (Playwright, Chromium, `npm run dev`)
+-- Focus ring gap (ring top minus label text bottom; positive = clear): TD01 Generic formula and TV09 Synced folder: +0.97 px at 1366x768 and 1280x720, +1.45 at 1920x1080, +1.00 at 1024x768 (before: about -4 px, overlap). Ring is 3 px, `:focus-visible` matched.
+-- Logo checked in the home header and hero; icons checked at 16, 24, 32, 48, 128, 256 on light and dark backgrounds: plus inside the globe, navy lines visible at 16 px.
+-- TV09 with USB folder `E:\TrezqoraBackups` saved: top banner "Backup reminder: ... Not found: USB folder E:\TrezqoraBackups ..."; Settings bar the same; Test backup folders lists L2_LOCAL writable and L2_USB NOT found; Back up now "Backup saved to 1 place(s). Not saved to: L2_USB ... (folder not found)". Default preview (only data-drive issue): no top banner.
+-- TS01 (shift opened): search "Ahmed Raza" (invented), New customer: Name prefilled, Add disabled until phone typed, Add creates the Credit Account.
+-
+-## Gates (Linux container, final tree)
+-- `cargo fmt --all -- --check` 0; `cargo clippy --all-targets -- -D warnings` 0; `cargo test` 0 (core 270 passed, 8 ignored; app 10 passed; r2b0 baseline 8 passed, 4 ignored).
+-- `npm run lint` 0; `npm test` 0 (32 files, 153 tests); `npm run build` 0. `pkr_golden.txt` unchanged.
+-- NOT run: Windows CI (runs on the PR), installer job, a real USB unplug / offline network share on Windows, Windows PC test, icon look in the real Windows taskbar.
+-
+-## Risks / notes
+-- "Test backup folders" still probes under the application lock (unchanged, Owner-initiated); an offline network share there can pause the counter for seconds. Status and Back up now no longer touch folders under the lock.
+-- `only_on_data_disk` still counts a configured but unreachable folder as off-disk; the new not-found warning covers that case.
+-- A last good backup older than 24 h shows its own warning first; the not-found line then shows on the Test backup folders list.
+-
+----
+-
+-# LAST RUN: Windows PC fixes (11 Dec 2026)
+-
+-Branch `claude/determined-bohr-sl4ird` (new, from latest) main `ee5ba61`. Five issues found on a real Windows PC; only these were changed.
+-
+-## Code read first (main `ee5ba61`)
+-1. Single instance: `src-tauri/src/lib.rs:14-23` `run()` built Tauri at once; `setup` resolved paths (`state.rs:54-68`, `%LOCALAPPDATA%\TREZQORA`), managed `AppState` and started the LAN and backup workers. Nothing stopped a second process.
+-2. Reset PIN: `src/screens/Tv01.tsx:78` used `window.prompt` (PIN in clear text). Themed `Dialog` at `src/screens/ui.tsx:94-124`, masked `PinBox` at `ui.tsx:149-151`. Server check: `src-tauri/core/src/tv.rs:295-307` (`auth::validate_pin`, `auth.rs:113`, Owner PIN, audit `CASHIER_PIN_RESET`).
+-3. TD01 focus ring: `src/screens/Td01.tsx:113,116,127,130,139,141` labels `flex flex-col` with no gap; `src/index.css:71` ring is 3px + 2px offset, so it covered the bottom ~4 px of every label in the form ("Generic formula" at `Td01.tsx:124`).
+-4. TD01 trailing "·": `Td01.tsx:168` detail line and `Td01.tsx:73` search list joined `manufacturer` with a fixed " · ".
+-5. Login scrollbar: `src/screens/Login.tsx:33` form `mt-[10vh]`; `src/index.css:60` makes html/body/#root 100% high, and the top margin collapsed through `#root` onto `<body>`, adding 10vh of scroll in the desktop build (no DEMO label above the form there).
+-
+-## What changed
+-1. New `src-tauri/src/single_instance.rs`: `acquire(dir)` creates the folder, opens `instance.lock`, `File::try_lock()`; `WouldBlock` = second instance, any other error = open normally. Holder writes its pid to `instance.pid`. `focus_existing(pid)` (Windows only) finds the pid's visible unowned top-level window, restores it if minimised and calls `SetForegroundWindow`. `lib.rs` `run()` does this before `tauri::Builder`, and on a second instance returns before the database, `AppState` or any worker. `Cargo.toml`: `[target.'cfg(windows)'.dependencies] windows = 0.62` (Blueprint 1.10 approved crate, already in `Cargo.lock` as a Tauri dependency; the lock gains one edge, no new package). `DECISIONS.md`: one line.
+-2. `Tv01.tsx`: `ResetPinDialog` in the themed `Dialog`, two fields (New PIN, Repeat), `type=password`, `inputMode=numeric`, `autoComplete=off`, digits only, max 6; both cleared on Cancel, Esc and after Save. New `pinResetProblem` (`src/lib/tv.ts`) only checks "filled and equal"; the 4-6 digit rule, Owner PIN and audit stay in Rust, unchanged. Owner PIN still comes from the existing box at the top.
+-3. `Td01.tsx` MedicineForm: the six field labels get `gap-1.5`, so the ring clears the label (whole form, so the grid rows stay aligned).
+-4. New `dotJoin` (`src/lib/td.ts`) skips empty parts; used at `Td01.tsx:73` and `:168`. Text is unchanged when every part is filled.
+-5. `Login.tsx`: the form sits in a wrapper with `pt-[10vh]` (padding does not collapse); the form's position is unchanged.
+-
+-## Tests first (each run and seen failing for the expected reason)
+-- Rust `single_instance::tests::second_start_sees_the_lock_and_the_holder_pid` failed at "the first start must take the lock" (stub returned Unchecked); now passes. `a_lock_problem_never_blocks_the_shop` and `missing_or_garbled_pid_file_gives_no_pid` guard the other paths.
+-- Vitest: `td.test.ts` dotJoin (failed: not a function), `td01.build.test.ts` (failed: manufacturer joined by hand; labels without gap), `tv.test.ts` pinResetProblem (failed: not a function), `resetPin.build.test.ts` (failed: `window.prompt` present, no dialog). All pass now.
+-
+-## Browser preview checks (Playwright on `npm run dev`, Chromium)
+-- TD01 New medicine, Generic formula focused: ring top minus label text bottom was +4.03 px (overlap) at 1366x768, +3.55 at 1920x1080, +4.03 at 1280x720; after: -1.95, -4.88, -1.58, and -0.88 at 1024x768 (clear).
+-- Login (DEMO label removed to match the desktop build): page scroll height 845 vs window 768 (scrollbar) at 1366x768, same +10vh at 1920x1080, 1280x720, 1024x768; after: equal at all four, form bottom unchanged.
+-- TD01 medicine saved with empty Company: detail "Paracetamol · TABLET · ROOM_15_25C", list "Paracetamol · TABLET · 1x10" (no trailing dot).
+-- TV01 Reset PIN: dialog opens, both fields password / numeric / autocomplete off, first focused, letters dropped, mismatch shows "The two PINs do not match", Esc closes, reopening shows both fields empty, Save closes the dialog and calls the backend (preview mock answers "nothing is saved").
+-
+-## Gates (Linux container, final tree)
+-- `cargo fmt --check`: 0. `cargo clippy --all-targets -- -D warnings` (workspace; GTK/WebKit dev libraries installed in the container only): 0. `cargo test` (workspace): 0 (app 10 passed; core 268 passed, 8 ignored; r2b0 baseline 8 passed, 4 ignored).
+-- Windows-only code: `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings` on a scratch crate holding `single_instance.rs`: 0 (compile/lint only, not run).
+-- `npm run lint`: 0. `npm test`: 0 (30 files, 139 tests). `npm run build`: 0.
+-- `pkr_golden.txt`: unchanged (no diff against main).
+-- NOT run: Windows CI (runs on the PR), installer job, two real starts on Windows, Windows PC test.
+-
+-## Risks / notes
+-- Window focus is best effort: Windows can refuse `SetForegroundWindow` and only flash the taskbar button; a second start during the first one's start-up (no window yet) just exits. If two starts race, the second may read a stale `instance.pid`; it then focuses nothing or, very rarely, another program's window. It never opens the database.
+-- The lock is per Windows user (`%LOCALAPPDATA%`); each Windows user already has a separate data folder.
+-- `instance.lock` and `instance.pid` stay in `%LOCALAPPDATA%\TREZQORA` after uninstall (like `Data`); the installer smoke check only requires the program files to be gone.
+-- Not proven here: the Windows-only focus code was compiled and clippy-checked for `x86_64-pc-windows-msvc` in a scratch crate (same file, same `windows` 0.62.2 features) but never run; the PR's Windows CI and a real Windows PC test are still needed.
++- `single_instance::tests::only_the_real_main_window_is_brought_forward`: with the old rule it failed on "the tao event-target window must be skipped".
++- `state::tests::one_boot_probes_the_hardware_exactly_once`: failed `left: 2, right: 1`; now 1, and a repeat `ensure_boot` in the same boot adds no probe. `a_computer_not_set_up_probes_once_too` guards the not-set-up path. These use dummy files, so the boot ends Failed after the probe; a full successful boot cannot be built in the app crate without signing a licence, which needs the vendor-only feature (not enabled). The successful `open_app` path with a fixed probe is already covered by the core tests.
++- `src/lib/alertbar.build.test.ts` (new): failed (no `.tz-alert-text` markup / rule), now passes. Honest limit: vitest runs in node with no layout engine, so it is a structural test only.
++- Layout measured once in Chromium (Playwright, scratch script, not in CI), 600 px wide, real `.tz-alert` CSS: before, long text started at y 42 under the label (y 19); after, text at x 100 beside "Backup ·", 3 lines, no overflow; short text position unchanged.
++
++## Gates (final code, Linux container)
++- `cargo fmt --all --check` 0; `cargo clippy --workspace --all-targets -- -D warnings` 0 (first run failed: Windows-only helpers unused on Linux; fixed with `cfg(any(windows, test))`, all gates rerun); `cargo test --workspace` 0 (app 13, core 270 + 8 ignored, r2b0 8 + 4 ignored); `npm test` 0 (33 files, 155 tests); `npm run lint` 0; `npm run build` 0.
++- Windows-only code: `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings` and `--lib` on a scratch crate holding `single_instance.rs` with windows 0.62.2: 0 (compile/lint only, not run).
++- `pkr_golden.txt`: not in the diff.
++
++## NOT run
++- Windows CI (runs on the PR), installer job, any run on real Windows: the second-start focus, minimized-window restore, the start-up time saved by one probe, and the TV09 banner look on the shop PC are NOT proven.
++- `SetForegroundWindow` can still be refused by Windows (taskbar flash instead); unchanged.
+-- 
+2.43.0
+

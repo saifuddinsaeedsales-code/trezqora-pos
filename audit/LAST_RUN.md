@@ -27,3 +27,6 @@ Branch `claude/funny-hamilton-62qcae`, new from `origin/main` a9719ab. One commi
 ## NOT run
 - Windows CI (runs on the PR), installer job, any run on real Windows: the second-start focus, minimized-window restore, the start-up time saved by one probe, and the TV09 banner look on the shop PC are NOT proven.
 - `SetForegroundWindow` can still be refused by Windows (taskbar flash instead); unchanged.
+
+## Patch
+- `audit/windows-pc-fixes-3.patch` = `git format-patch --stdout a9719ab..d15d03522896b8dea2e63f1886523c2686c93530` (4 commits). SHA-256 `25dae23ba46d923d99032ff42efe92476b36a61e116665fa1c1a5d593632af78`.
