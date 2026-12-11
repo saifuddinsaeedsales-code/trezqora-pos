@@ -78,6 +78,8 @@ mod tests_f3_reprint;
 #[cfg(test)]
 mod tests_f5_tax_mode;
 #[cfg(test)]
+mod tests_f8_triggers;
+#[cfg(test)]
 mod tests_fbr_gate;
 #[cfg(test)]
 mod tests_localtime;
