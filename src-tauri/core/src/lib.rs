@@ -90,6 +90,8 @@ mod tests_r0;
 #[cfg(test)]
 mod tests_r2a;
 #[cfg(test)]
+mod tests_reconcile;
+#[cfg(test)]
 mod tests_seed;
 #[cfg(test)]
 mod tests_stage2;
