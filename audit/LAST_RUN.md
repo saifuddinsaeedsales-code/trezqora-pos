@@ -55,3 +55,12 @@ adds `app.rs check_tax_mode` (its own audit savepoint). No test deleted, skipped
 
 ## Patch
 - `audit/gap-report-c.patch` = `git format-patch --stdout 9070988..238fcae58a7a4097f292e6d480297beaff43eb0e` (18 commits). SHA-256 `148b709b383c8a36e294b5c2b1e438824d0d8ec5c946d03298aa1860d73180bd`.
+
+## Status after push (11 Dec 2026)
+- Done: every item above is committed and pushed on `claude/brave-tesla-q3586c`, which contains the latest `main`
+  (`9070988`, PR #33 merged); draft PR #34 is open with base `main`. Nothing is merged.
+- CI on PR #34 did NOT run: GitHub refused to start the jobs ("recent account payments have failed or your spending
+  limit needs to be increased"). This is a billing block, not a test failure; fixing it needs the Owner (spending).
+  The Windows installer job was skipped for the same reason.
+- Left: green CI on PR #34 after the billing is fixed; Owner decisions on A3 return share, F4 split-return risk, and
+  the four F9 questions; a real Windows PC test. The patch above covers the code; this status note is after it.
