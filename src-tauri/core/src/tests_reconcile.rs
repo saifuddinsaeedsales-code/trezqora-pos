@@ -431,3 +431,90 @@ fn a5_non_cash_vouchers_with_no_shift_are_listed_in_a_not_in_any_closing_total_p
         Err(crate::CoreError::Forbidden(_))
     ));
 }
+
+// ------------------------------------------------------------------ A6: closed shift expected_* = recomputed
+
+/// Every closed shift's stored `expected_*` equals `shift::expected_for` recomputed now from the immutable rows. A row
+/// added to a closed shift later (bypassing `guard_inv_shift` / `guard_cret_shift` / `guard_vch_shift`) breaks this.
+fn closed_shifts_vs_recomputed(f: &Fx) -> Vec<String> {
+    let mut st = f
+        .ctx
+        .conn
+        .prepare(
+            "SELECT id, expected_cash_paisa, expected_credit_paisa, expected_card_paisa, expected_bank_online_paisa
+             FROM shifts WHERE status = 'CLOSED_LOCKED' ORDER BY id",
+        )
+        .unwrap();
+    let rows: Vec<(i64, [i64; 4])> = st
+        .query_map([], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])))
+        .unwrap()
+        .map(|x| x.unwrap())
+        .collect();
+    let mut bad = Vec::new();
+    for (id, stored) in rows {
+        let e = crate::shift::expected_for(&f.ctx.conn, id).unwrap();
+        let now = [e.cash_paisa, e.credit_paisa, e.card_paisa, e.bank_online_paisa];
+        if stored != now {
+            bad.push(format!("shift {id}: stored {stored:?} <> recomputed {now:?}"));
+        }
+    }
+    bad
+}
+
+#[test]
+fn a6_each_closed_shift_keeps_the_expected_totals_recomputed_from_its_rows() {
+    let f = fx();
+    let numbers = seed_week(&f, true);
+    let m = medicine(&f, "Shiftfen", "TABLET", 0, false);
+    stock(&f, m, &[("SF-1", "12/28", 50, 0, 100, 2_000)]);
+    let mut split = sale(vec![line(m, 3)]);
+    split.payments = vec![
+        crate::pos::PaymentInput {
+            channel: "CARD".into(),
+            amount_paisa: 2_500,
+        },
+        crate::pos::PaymentInput {
+            channel: "BANK_ONLINE".into(),
+            amount_paisa: 3_500,
+        },
+    ];
+    crate::pos::post_sale(&f.ctx, &f.owner, &split, &f.now()).unwrap();
+    crate::finance::post_voucher(
+        &f.ctx,
+        &f.owner,
+        &crate::finance::VoucherInput {
+            kind: "EXPENSE".into(),
+            party_id: None,
+            expense_category: "Tea".into(),
+            payment_channel: "CASH".into(),
+            amount_paisa: 300,
+            notes: String::new(),
+            owner_pin: String::new(),
+        },
+        &f.now(),
+    )
+    .unwrap();
+    assert!(numbers.len() > 1);
+    let close = |u: &crate::auth::AuthUser| {
+        crate::shift::close(
+            &f.ctx,
+            u,
+            &crate::shift::CloseInput {
+                denominations: [("100".to_string(), 3)].into_iter().collect(),
+                ..Default::default()
+            },
+            &f.now(),
+        )
+        .unwrap()
+    };
+    close(&f.owner);
+    // A second shift, by a cashier, closed with nothing sold.
+    let cashier = crate::tests_stage4::staff(&f, "a6cash", r#"{"pos_sale":true}"#);
+    open(&f, &cashier);
+    sell(&f, &cashier, sale(vec![line(m, 1)])).unwrap();
+    close(&cashier);
+    assert_eq!(q(&f, "SELECT count(*) FROM shifts WHERE status = 'CLOSED_LOCKED'"), 2);
+    assert!(q(&f, "SELECT expected_card_paisa FROM shifts WHERE cashier_id = 1") > 0);
+    let bad = closed_shifts_vs_recomputed(&f);
+    assert!(bad.is_empty(), "{bad:?}");
+}
