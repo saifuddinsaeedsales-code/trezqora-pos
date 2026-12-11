@@ -1,0 +1,430 @@
+From ef8ce501fca1e4a4d0bb79e43540a26368a63ef9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 06:30:39 +0000
+Subject: [PATCH 1/3] CI installer smoke check; Pakistan-only launch roadmap
+
+- installer job: after the NSIS build, a self-test proves the smoke check
+  fails when the app is missing or exits early, then the real check
+  installs silently, requires the app running after 30 s, closes it,
+  uninstalls silently and requires the program files to be gone
+- workflow_dispatch can run the installer job on a branch; pull requests
+  still skip it; only v* tags pass a release tag and token to tauri-action
+- CLAUDE.md / DECISIONS.md: Owner decision 11 Dec 2026 (Pakistan only,
+  R2-B removed, R2-C and R3 after launch, C2 / public key + keygen / FBR
+  decision added before launch)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqWUiCvkTsUSuJKdCf
+---
+ .github/scripts/installer-smoke.ps1 | 159 ++++++++++++++++++++++++++++
+ .github/workflows/ci.yml            |  41 ++++++-
+ CLAUDE.md                           |  20 ++--
+ DECISIONS.md                        |   2 +
+ 4 files changed, 212 insertions(+), 10 deletions(-)
+ create mode 100644 .github/scripts/installer-smoke.ps1
+
+diff --git a/.github/scripts/installer-smoke.ps1 b/.github/scripts/installer-smoke.ps1
+new file mode 100644
+index 0000000..8c6f093
+--- /dev/null
++++ b/.github/scripts/installer-smoke.ps1
+@@ -0,0 +1,159 @@
++# TREZQORA installer smoke check (CI only, Windows runner).
++# Installs the NSIS installer silently, checks the app exists, starts it, checks it is still
++# running after -RunSeconds, closes it, uninstalls silently and checks the program files are gone.
++# Any failure exits 1 with a line starting "SMOKE FAIL:".
++#
++# -Fault is for the self-test only: it injects a known fault so CI can prove the check fails.
++#   MissingApp : deletes the installed app before the "app exists" check.
++#   ExitEarly  : replaces the installed app with hostname.exe (prints one line, exits at once).
++# The installed copy is always uninstalled at the end, even on failure.
++param(
++    [Parameter(Mandatory = $true)][string]$Installer,
++    [int]$RunSeconds = 30,
++    [ValidateSet('None', 'MissingApp', 'ExitEarly')][string]$Fault = 'None'
++)
++
++$ErrorActionPreference = 'Stop'
++$Product = 'TREZQORA'
++$ExeName = "$Product.exe"
++$DefaultDir = Join-Path $env:LOCALAPPDATA $Product
++$UninstallKeys = @(
++    "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
++    "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
++    "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$Product"
++)
++$LogDir = Join-Path $env:RUNNER_TEMP "trezqora-smoke-$Fault"
++New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
++
++function Step([string]$m) { Write-Host "SMOKE: $m" }
++function Fail([string]$m) { throw "SMOKE FAIL: $m" }
++
++function Get-UninstallEntry {
++    foreach ($k in $UninstallKeys) {
++        if (Test-Path $k) { return Get-ItemProperty $k }
++    }
++    return $null
++}
++
++function Get-InstallDir {
++    $e = Get-UninstallEntry
++    if ($e -and $e.PSObject.Properties['InstallLocation'] -and $e.InstallLocation) {
++        return $e.InstallLocation.Trim('"').TrimEnd('\')
++    }
++    if ($e -and $e.PSObject.Properties['UninstallString'] -and $e.UninstallString) {
++        return Split-Path ($e.UninstallString.Trim('"') -replace '"?\s+/.*$', '') -Parent
++    }
++    return $DefaultDir
++}
++
++function Stop-App {
++    Get-Process -Name $Product -ErrorAction SilentlyContinue | ForEach-Object {
++        [void]$_.CloseMainWindow()
++        if (-not $_.WaitForExit(10000)) { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
++    }
++}
++
++function Show-AppOutput([string]$dir) {
++    Write-Host '----- what the app wrote (stdout) -----'
++    Get-Content (Join-Path $LogDir 'app-stdout.txt') -ErrorAction SilentlyContinue | Write-Host
++    Write-Host '----- what the app wrote (stderr) -----'
++    Get-Content (Join-Path $LogDir 'app-stderr.txt') -ErrorAction SilentlyContinue | Write-Host
++    Write-Host "----- files under $dir -----"
++    Get-ChildItem -Path $dir -Recurse -Force -ErrorAction SilentlyContinue |
++        ForEach-Object { Write-Host "$($_.FullName) ($($_.Length) bytes)" }
++    Write-Host '----- Windows Application log: errors for this app (last 10 min) -----'
++    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2; StartTime = (Get-Date).AddMinutes(-10) } -ErrorAction SilentlyContinue |
++        Where-Object { $_.Message -match [regex]::Escape($ExeName) } |
++        Select-Object -First 5 | ForEach-Object { Write-Host $_.Message }
++    Write-Host '----- end -----'
++}
++
++function Invoke-Uninstall([string]$dir) {
++    $u = Join-Path $dir 'uninstall.exe'
++    if (-not (Test-Path $u)) { return $false }
++    Step "uninstalling silently: $u /S"
++    $p = Start-Process -FilePath $u -ArgumentList '/S' -PassThru -Wait
++    Step "uninstaller exit code: $($p.ExitCode)"
++    # The NSIS uninstaller re-launches itself from TEMP; wait for the files to go.
++    $deadline = (Get-Date).AddSeconds(120)
++    while ((Get-Date) -lt $deadline -and ((Test-Path (Join-Path $dir $ExeName)) -or (Test-Path $u))) {
++        Start-Sleep -Seconds 2
++    }
++    return $true
++}
++
++$installDir = $DefaultDir
++$installed = $false
++$code = 0
++try {
++    Step "fault injection: $Fault"
++    if (-not (Test-Path -LiteralPath $Installer -PathType Leaf)) { Fail "installer not found: $Installer" }
++    if ((Get-UninstallEntry) -or (Test-Path (Join-Path $DefaultDir $ExeName))) {
++        Fail "$Product is already installed before the test; the runner is not clean"
++    }
++
++    # 1. Silent install.
++    Step "installing silently: $Installer /S"
++    $p = Start-Process -FilePath $Installer -ArgumentList '/S' -PassThru -Wait
++    if ($p.ExitCode -ne 0) { Fail "installer exit code $($p.ExitCode) (expected 0)" }
++    $installed = $true
++    $installDir = Get-InstallDir
++    Step "install folder: $installDir"
++    if (-not (Get-UninstallEntry)) { Fail 'no uninstall entry in the registry after install' }
++
++    # 2. The installed app exists.
++    $exe = Join-Path $installDir $ExeName
++    if ($Fault -eq 'MissingApp') { Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue }
++    if ($Fault -eq 'ExitEarly') { Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\hostname.exe') -Destination $exe -Force }
++    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { Fail "app not found after install: $exe" }
++    if (-not (Test-Path -LiteralPath (Join-Path $installDir 'uninstall.exe') -PathType Leaf)) { Fail "uninstaller not found in $installDir" }
++    Step "app found: $exe ($((Get-Item $exe).Length) bytes)"
++
++    # 3. Start it and check it is still running after $RunSeconds.
++    Step "starting app, waiting $RunSeconds s"
++    $app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru `
++        -RedirectStandardOutput (Join-Path $LogDir 'app-stdout.txt') `
++        -RedirectStandardError (Join-Path $LogDir 'app-stderr.txt')
++    $exited = $app.WaitForExit($RunSeconds * 1000)
++    if ($exited) {
++        Show-AppOutput $installDir
++        Fail "app exited early with code $($app.ExitCode) (it must still be running after $RunSeconds s)"
++    }
++    $app.Refresh()
++    Step "app still running after $RunSeconds s (pid $($app.Id), window '$($app.MainWindowTitle)')"
++
++    # 4. Close it.
++    [void]$app.CloseMainWindow()
++    if (-not $app.WaitForExit(15000)) {
++        Step 'app did not close from its window within 15 s; stopping it'
++        Stop-Process -Id $app.Id -Force
++        $app.WaitForExit(15000) | Out-Null
++    }
++    Stop-App
++    if (Get-Process -Name $Product -ErrorAction SilentlyContinue) { Fail 'app is still running after close' }
++    Step 'app closed'
++
++    # 5. Silent uninstall, then the program files must be gone.
++    if (-not (Invoke-Uninstall $installDir)) { Fail "uninstaller missing in $installDir" }
++    $installed = $false
++    $left = @($ExeName, 'uninstall.exe') | Where-Object { Test-Path (Join-Path $installDir $_) }
++    if ($left) { Fail "program files still present after uninstall: $($left -join ', ')" }
++    if (Get-UninstallEntry) { Fail 'uninstall entry still in the registry after uninstall' }
++    if (Test-Path $installDir) {
++        # The shop's data lives in %LOCALAPPDATA%\TREZQORA\Data; the uninstaller keeps it by design.
++        Step "remaining (kept by design, not program files):"
++        Get-ChildItem -Path $installDir -Force | ForEach-Object { Write-Host "  $($_.Name)" }
++    }
++    Step 'PASS: install, app present, running after wait, closed, uninstalled, program files removed'
++}
++catch {
++    Write-Host $_.Exception.Message
++    $code = 1
++}
++finally {
++    Stop-App
++    if ($installed) {
++        try { [void](Invoke-Uninstall $installDir) } catch { Write-Host "cleanup uninstall failed: $($_.Exception.Message)" }
++    }
++}
++exit $code
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index bc8e10f..99bed3e 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -83,7 +83,11 @@ jobs:
+   installer:
+     name: Build Windows installer (NSIS)
+     needs: [verify, security]
+-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
++    # Runs on main, on v* tags, and on a manual run (workflow_dispatch) of any branch so the
++    # installer smoke check can be proven before merge. Pull requests never run it.
++    # Only a v* tag can create a (draft) release: on any other ref tagName is empty and the
++    # token below is blank, so tauri-action skips every release step.
++    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+     runs-on: windows-latest
+     timeout-minutes: 60
+     # Release upload needs write; plain main builds only need read.
+@@ -110,7 +114,8 @@ jobs:
+         id: tauri
+         uses: tauri-apps/tauri-action@v0
+         env:
+-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
++          # Only a v* tag gets the token; tauri-action needs it only to create/upload a release.
++          GITHUB_TOKEN: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.GITHUB_TOKEN || '' }}
+           PERL: C:\Strawberry\perl\bin\perl.exe
+           # Add when a code-signing certificate is purchased (needs Owner approval):
+           # TAURI_SIGNING_PRIVATE_KEY / certificate thumbprint settings
+@@ -135,3 +140,35 @@ jobs:
+             ${{ join(fromJSON(steps.tauri.outputs.artifactPaths), '
+             ') }}
+           if-no-files-found: error
++
++      # Installer smoke check. First prove the check FAILS on known faults (app missing, app exits
++      # early); then run it for real. Each run uninstalls what it installed.
++      - name: Find the NSIS installer
++        id: setup
++        shell: pwsh
++        run: |
++          $paths = '${{ steps.tauri.outputs.artifactPaths }}' | ConvertFrom-Json
++          $inst = @($paths | Where-Object { $_ -like '*-setup.exe' })
++          if ($inst.Count -ne 1) { Write-Host "SMOKE FAIL: expected exactly one *-setup.exe, found $($inst.Count): $($paths -join ', ')"; exit 1 }
++          "path=$($inst[0])" >> $env:GITHUB_OUTPUT
++
++      - name: Smoke self-test (must fail when the app is missing / exits early)
++        shell: pwsh
++        run: |
++          $cases = @(
++            @{ Fault = 'MissingApp'; Expect = 'SMOKE FAIL: app not found after install' },
++            @{ Fault = 'ExitEarly';  Expect = 'SMOKE FAIL: app exited early' }
++          )
++          foreach ($c in $cases) {
++            $log = Join-Path $env:RUNNER_TEMP "selftest-$($c.Fault).log"
++            & pwsh -NoProfile -File .github/scripts/installer-smoke.ps1 -Installer '${{ steps.setup.outputs.path }}' -RunSeconds 30 -Fault $c.Fault *> $log
++            $code = $LASTEXITCODE
++            Get-Content $log
++            if ($code -eq 0) { Write-Host "SELF-TEST FAIL: smoke check passed with fault $($c.Fault); it must fail"; exit 1 }
++            if (-not (Select-String -Path $log -SimpleMatch $c.Expect -Quiet)) { Write-Host "SELF-TEST FAIL: fault $($c.Fault) did not report '$($c.Expect)'"; exit 1 }
++            Write-Host "SELF-TEST OK: fault $($c.Fault) failed as expected (exit $code)"
++          }
++
++      - name: Installer smoke check (install, run 30 s, close, uninstall)
++        shell: pwsh
++        run: pwsh -NoProfile -File .github/scripts/installer-smoke.ps1 -Installer '${{ steps.setup.outputs.path }}' -RunSeconds 30
+diff --git a/CLAUDE.md b/CLAUDE.md
+index ba3d2ed..3f441ef 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -27,9 +27,9 @@ Stage 1 (foundation, licensing, security core), Stage 2 (TD01 Drug Master, kits,
+ After the stages (details and dates in `DECISIONS.md`):
+ - Done: UI Rounds 1-4, Capsule Round, Audit Fix Round (accepted 8 Dec 2026), CP-30 (draft bill resume), R0 (indexes, off-lock backup/verifier/Auto-PO, scheduled backup, retention), R1 (TV09 Settings, LD-4 English receipts for new installs, shop timezone), R2-A (signed entitlements; LD-3 approved for R2-A only), day-cut fix, shop-local time display.
+ - Done from `docs/PRINCIPLES_GAP_REPORT.md` section (c): M1 (cash expense: Owner PIN for non-Owner, drawer cap), M2 (in-session clock rollback: one WARNING + `CLOCK_WARNING`, no bill before shift open), M3 (restore refuses a backup that would drop posted records), M4 (before/after values in `MEDICINE_UPDATED` / `SUPPLIER_UPDATED` change logs).
+-- R2-B and R2-C: the Owner approved the order (R2-B, then R2-C) on 10 Dec 2026; each starts only after the Owner accepts its plan.
+-- Keygen: the Owner says a keygen exists outside this repo; its compatibility with `docs/ENTITLEMENT_CONTRACT.md` is not yet checked.
+-- On hold / awaiting the Owner: LD-4 migration of existing installs' receipt language (plan named in `DECISIONS.md`; that file is not in this repo), AED/SAR 0.05 rounding (proposed only), CI actions pinned to commit SHAs before first release (open item).
++- Launch scope (Owner decision 11 Dec 2026): Pakistan only. R2-B (AED/SAR) is removed from the roadmap and its PR #28 is to be closed unmerged. R2-C (EXCLUSIVE tax mode) and R3 move to after launch; R3 is not defined anywhere in this repo yet.
++- Keygen: the Owner says a keygen exists outside this repo; its compatibility with `docs/ENTITLEMENT_CONTRACT.md` is not yet checked (roadmap item 5).
++- On hold / awaiting the Owner: LD-4 migration of existing installs' receipt language (plan named in `DECISIONS.md`; that file is not in this repo), CI actions pinned to commit SHAs before first release (open item).
+ 
+ ## Working rules until launch
+ Role: expert lead developer (product, UI/UX, code, database,
+@@ -38,11 +38,15 @@ security, testing). The Owner is not a programmer.
+ Roadmap, one item at a time:
+ 1. Flaky lan_net test: DONE (PR #25). M1, M2, M3: DONE.
+ 2. M4 (docs/PRINCIPLES_GAP_REPORT.md): DONE.
+-3. R2-B, then R2-C, then R3 (plan first, wait for approval)
+-4. CI installer smoke check
+-5. Cashier and Owner manuals, Windows test checklist
+-6. Final full audit
+-7. Windows PC test, fixes, launch
++3. CI installer smoke check
++4. Start-up tax-mode consistency check ("C2"; target test in `src-tauri/core/tests/r2b0_pkr_baseline.rs`)
++5. Vendor PUBLIC key and keygen compatibility with `docs/ENTITLEMENT_CONTRACT.md` (public key only; never create or request a private key)
++6. FBR integration decision (the Owner decides)
++7. Cashier and Owner manuals, Windows test checklist
++8. Final full audit
++9. Windows PC test, fixes, Pakistan launch
++
++After launch (plan first, wait for approval): R2-C (EXCLUSIVE tax mode), then R3 (not defined in this repo; the Owner must define it). R2-B (AED/SAR) is removed.
+ 
+ For every task: read the code first and cite file:line; write a
+ failing test first, then the smallest fix; review your own change as
+diff --git a/DECISIONS.md b/DECISIONS.md
+index a98ed86..baf5056 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -157,3 +157,5 @@
+ - 2026-12 (M3, PRINCIPLES_GAP_REPORT section c): restore never removes posted records silently. Before switching, core `restore` compares the verified backup with the live database: every live chain head (each (counter, chained table) in `chain_heads`, plus each chained table's own tail) must be in the backup with the same chain_seq AND row_hash, so a higher chain_seq on another branch is a loss. In `audit_log` only rows a normal restore itself creates are ignored (`BACKUP_FAILED`, which `backup::finish` writes after the snapshot when a destination such as an unplugged USB fails, so even the newest backup lacks it; `LOGIN_OK`, `LOGIN_FAILED`, `LOGIN_USER_LOCKED`, `PIN_CHECK_FAILED`, `PIN_CHECK_USER_LOCKED`, and `OWNER_APPROVAL` with action `RESTORE_REQUESTED`). A loss is refused (check `rollback`, counts per table, never amounts) unless TV01 passes `accept_rollback` with the Owner role and Owner PIN (verified by the core on the live database, audit `OWNER_APPROVAL` action `RESTORE_ROLLBACK`); the restored database then gets one `RESTORE_ROLLBACK` audit row (Owner username, backup file, removed counts per table) and the `*.pre-restore-*` copy is kept as before. `restore_from_backup` (start screen) applies the same comparison when the live database opens and has no override; when it cannot be opened or compared it behaves as before and keeps the old files. A restore that loses nothing is unchanged apart from one passing `rollback` line in the checks. No migration, no new dependency.
+ - 2026-12 (R2-B/R2-C order, Owner decision 10 Dec 2026): the Owner approved the order R2-B, then R2-C; each starts only after the Owner accepts its plan.
+ - 2026-12 (M4, PRINCIPLES_GAP_REPORT section c): master-data change logs carry old and new values. `MEDICINE_UPDATED` keeps "version N -> N+1" and adds every changed column that `update_medicine` writes (all except the derived `dedup_signature`), and `SUPPLIER_UPDATED` (which held only the new name) now has the same format for name, whatsapp_phone, address and is_active: `field: old -> new`, joined by "; ". New values are compared as written (trimmed; phone normalised), so an unchanged field is never listed; text is quoted with escaping so ";" or "->" inside a value cannot look like another change; an empty default supplier shows as `none`. Details text only: no schema, migration, UI, dependency or new audit event; old rows are not rewritten.
++- 2026-12 (launch scope, Owner decision 11 Dec 2026; replaces the 10 Dec R2-B/R2-C order): TREZQORA launches for Pakistan only. R2-B (AED/SAR currencies, including the proposed 0.05 rounding) is removed from the roadmap and PR #28 is to be closed unmerged; R2-C (EXCLUSIVE tax mode) and R3 move to after launch (R3 is not defined anywhere in this repo). Added before launch: the start-up tax-mode consistency check ("C2", `src-tauri/core/tests/r2b0_pkr_baseline.rs`), vendor PUBLIC key and keygen compatibility with `docs/ENTITLEMENT_CONTRACT.md` (no private key is ever created or requested), and the FBR integration decision. No code changed by this decision.
++- 2026-12 (CI installer smoke check): after the NSIS installer is built on windows-latest, CI installs it silently (`/S`), checks the app and uninstaller exist, starts the app, requires it still running after 30 s, closes it, uninstalls silently and requires `TREZQORA.exe`, `uninstall.exe` and the uninstall registry entry to be gone (script `.github/scripts/installer-smoke.ps1`). A self-test first proves the check fails when the app is missing or exits early. `workflow_dispatch` can now run the installer job on any branch; pull requests still skip it; only a `v*` tag passes a release tag and the token to tauri-action, so a branch run never creates a release. Not proven: licence setup, printing, LAN, restore, a real user's PC. The shop data folder `%LOCALAPPDATA%\TREZQORA\Data` sits inside the default install folder and is kept on uninstall by design.
+-- 
+2.43.0
+
+
+From 97b555f7a2a3ef1b1e3806b1b8576d71e3856782 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 06:50:48 +0000
+Subject: [PATCH 2/3] CI smoke: check the real installed binary
+ (trezqora-app.exe); self-test step exit code
+
+Run 1 showed the installer puts trezqora-app.exe (Cargo package name),
+not TREZQORA.exe, so the MissingApp self-test failed for the wrong
+reason. The self-test step also inherited the child's deliberate exit 1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqWUiCvkTsUSuJKdCf
+---
+ .github/scripts/installer-smoke.ps1 | 8 +++++---
+ .github/workflows/ci.yml            | 2 ++
+ DECISIONS.md                        | 2 +-
+ 3 files changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/.github/scripts/installer-smoke.ps1 b/.github/scripts/installer-smoke.ps1
+index 8c6f093..49870a4 100644
+--- a/.github/scripts/installer-smoke.ps1
++++ b/.github/scripts/installer-smoke.ps1
+@@ -15,7 +15,9 @@ param(
+ 
+ $ErrorActionPreference = 'Stop'
+ $Product = 'TREZQORA'
+-$ExeName = "$Product.exe"
++# The installed binary keeps the Cargo package name (src-tauri/Cargo.toml: trezqora-app), not the product name.
++$ProcName = 'trezqora-app'
++$ExeName = "$ProcName.exe"
+ $DefaultDir = Join-Path $env:LOCALAPPDATA $Product
+ $UninstallKeys = @(
+     "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
+@@ -47,7 +49,7 @@ function Get-InstallDir {
+ }
+ 
+ function Stop-App {
+-    Get-Process -Name $Product -ErrorAction SilentlyContinue | ForEach-Object {
++    Get-Process -Name $ProcName -ErrorAction SilentlyContinue | ForEach-Object {
+         [void]$_.CloseMainWindow()
+         if (-not $_.WaitForExit(10000)) { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+     }
+@@ -130,7 +132,7 @@ try {
+         $app.WaitForExit(15000) | Out-Null
+     }
+     Stop-App
+-    if (Get-Process -Name $Product -ErrorAction SilentlyContinue) { Fail 'app is still running after close' }
++    if (Get-Process -Name $ProcName -ErrorAction SilentlyContinue) { Fail 'app is still running after close' }
+     Step 'app closed'
+ 
+     # 5. Silent uninstall, then the program files must be gone.
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 99bed3e..48ed5aa 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -168,6 +168,8 @@ jobs:
+             if (-not (Select-String -Path $log -SimpleMatch $c.Expect -Quiet)) { Write-Host "SELF-TEST FAIL: fault $($c.Fault) did not report '$($c.Expect)'"; exit 1 }
+             Write-Host "SELF-TEST OK: fault $($c.Fault) failed as expected (exit $code)"
+           }
++          # The child runs exited 1 on purpose; do not let that become this step's exit code.
++          exit 0
+ 
+       - name: Installer smoke check (install, run 30 s, close, uninstall)
+         shell: pwsh
+diff --git a/DECISIONS.md b/DECISIONS.md
+index baf5056..4452b3e 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -158,4 +158,4 @@
+ - 2026-12 (R2-B/R2-C order, Owner decision 10 Dec 2026): the Owner approved the order R2-B, then R2-C; each starts only after the Owner accepts its plan.
+ - 2026-12 (M4, PRINCIPLES_GAP_REPORT section c): master-data change logs carry old and new values. `MEDICINE_UPDATED` keeps "version N -> N+1" and adds every changed column that `update_medicine` writes (all except the derived `dedup_signature`), and `SUPPLIER_UPDATED` (which held only the new name) now has the same format for name, whatsapp_phone, address and is_active: `field: old -> new`, joined by "; ". New values are compared as written (trimmed; phone normalised), so an unchanged field is never listed; text is quoted with escaping so ";" or "->" inside a value cannot look like another change; an empty default supplier shows as `none`. Details text only: no schema, migration, UI, dependency or new audit event; old rows are not rewritten.
+ - 2026-12 (launch scope, Owner decision 11 Dec 2026; replaces the 10 Dec R2-B/R2-C order): TREZQORA launches for Pakistan only. R2-B (AED/SAR currencies, including the proposed 0.05 rounding) is removed from the roadmap and PR #28 is to be closed unmerged; R2-C (EXCLUSIVE tax mode) and R3 move to after launch (R3 is not defined anywhere in this repo). Added before launch: the start-up tax-mode consistency check ("C2", `src-tauri/core/tests/r2b0_pkr_baseline.rs`), vendor PUBLIC key and keygen compatibility with `docs/ENTITLEMENT_CONTRACT.md` (no private key is ever created or requested), and the FBR integration decision. No code changed by this decision.
+-- 2026-12 (CI installer smoke check): after the NSIS installer is built on windows-latest, CI installs it silently (`/S`), checks the app and uninstaller exist, starts the app, requires it still running after 30 s, closes it, uninstalls silently and requires `TREZQORA.exe`, `uninstall.exe` and the uninstall registry entry to be gone (script `.github/scripts/installer-smoke.ps1`). A self-test first proves the check fails when the app is missing or exits early. `workflow_dispatch` can now run the installer job on any branch; pull requests still skip it; only a `v*` tag passes a release tag and the token to tauri-action, so a branch run never creates a release. Not proven: licence setup, printing, LAN, restore, a real user's PC. The shop data folder `%LOCALAPPDATA%\TREZQORA\Data` sits inside the default install folder and is kept on uninstall by design.
++- 2026-12 (CI installer smoke check): after the NSIS installer is built on windows-latest, CI installs it silently (`/S`), checks the app and uninstaller exist, starts the app, requires it still running after 30 s, closes it, uninstalls silently and requires the app binary `trezqora-app.exe` (the installed binary keeps the Cargo package name; the first CI run showed this), `uninstall.exe` and the uninstall registry entry to be gone (script `.github/scripts/installer-smoke.ps1`). A self-test first proves the check fails when the app is missing or exits early. `workflow_dispatch` can now run the installer job on any branch; pull requests still skip it; only a `v*` tag passes a release tag and the token to tauri-action, so a branch run never creates a release. Not proven: licence setup, printing, LAN, restore, a real user's PC. The shop data folder `%LOCALAPPDATA%\TREZQORA\Data` sits inside the default install folder and is kept on uninstall by design.
+-- 
+2.43.0
+
+
+From 37d02dd2cc93b0262275c7447994303fb9cc3cec Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 07:09:48 +0000
+Subject: [PATCH 3/3] audit: LAST_RUN for CI installer smoke check
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqWUiCvkTsUSuJKdCf
+---
+ audit/LAST_RUN.md | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+ create mode 100644 audit/LAST_RUN.md
+
+diff --git a/audit/LAST_RUN.md b/audit/LAST_RUN.md
+new file mode 100644
+index 0000000..d62594b
+--- /dev/null
++++ b/audit/LAST_RUN.md
+@@ -0,0 +1,26 @@
++# LAST RUN: CI installer smoke check + Pakistan-only roadmap (11 Dec 2026)
++
++Branch `claude/affectionate-darwin-smhw51` (from main 38bfcc6), draft PR #29. No app code changed.
++
++## What changed
++- `.github/scripts/installer-smoke.ps1` (new): silent install (`/S`), app `trezqora-app.exe` + `uninstall.exe` + uninstall registry entry present, start app, still running after 30 s, close, silent uninstall, binary/uninstaller/registry entry gone. Failures print `SMOKE FAIL: ...` and exit 1; an early exit prints the app's stdout/stderr, files in the install folder and Application-log errors. `-Fault MissingApp|ExitEarly` is for the CI self-test only.
++- `.github/workflows/ci.yml` installer job: runs on `workflow_dispatch` of any branch (pull requests still skip it); `GITHUB_TOKEN` and tag/release name reach tauri-action only on `v*` tags; three new steps after the artifact upload (find installer, self-test, real check).
++- `CLAUDE.md`, `DECISIONS.md`: Owner decision 11 Dec 2026 (Pakistan only; R2-B removed, PR #28 to be closed unmerged; R2-C and R3 after launch, R3 undefined in repo; C2, vendor PUBLIC key + keygen compatibility, FBR decision before launch) and the smoke-check decision line.
++
++## CI runs (2 manual runs used of 3)
++- Run 1 https://github.com/saifuddinsaeedsales-code/trezqora-pos/actions/runs/48728882338 : FAILED (expected learning). The installed binary is `trezqora-app.exe`, not `TREZQORA.exe`, so the MissingApp self-test failed for the wrong reason, and the self-test step inherited the child's deliberate exit 1. Both fixed.
++- Run 2 https://github.com/saifuddinsaeedsales-code/trezqora-pos/actions/runs/48731517007 : SUCCESS. Self-test: MissingApp -> "app not found" (exit 1), ExitEarly -> "app exited early" with the stand-in's output printed (exit 1). Real check: installed, app running after 30 s (window "TREZQORA"), closed, uninstalled, PASS. tauri-action logged "No releaseId or tagName provided, skipping all uploads"; the repo has 0 releases.
++- PR runs (pull_request): https://github.com/saifuddinsaeedsales-code/trezqora-pos/actions/runs/48731525616 success; installer job skipped as intended.
++
++## Local gates (Linux container)
++- `cargo fmt --all -- --check`: 0. `npm test`: 0.
++- `cargo clippy --all-targets -- -D warnings` and `cargo test` for the whole workspace: NOT run locally (the Tauri shell needs GTK system libraries not present here); run for `-p trezqora-core`: clippy 0, test 0 (270 passed, 0 failed, 12 ignored). Full workspace gates ran on Windows in CI (Verify job: success in runs above).
++- PowerShell parse check of the script and the inline workflow blocks (pwsh 7.4.6 in scratch, not in repo): 0 errors.
++
++## NOT proven by the smoke check
++Licence setup/activation, printing, LAN pairing/sync, backup/restore, upgrade over an older version, a real user's PC (UAC, antivirus, SmartScreen on an unsigned installer, older Windows versions). The runner already has WebView2.
++
++## Risks / notes
++- Shop data folder `%LOCALAPPDATA%\TREZQORA\Data` is inside the default install folder; the uninstaller keeps it (not deleted). Untouched here.
++- `docs/ENTITLEMENT_CONTRACT.md:33` still mentions R2-B / R2-C; left unchanged (no unrelated edits).
++- Actions are still pinned by tag, not SHA (existing open item).
+-- 
+2.43.0
+
