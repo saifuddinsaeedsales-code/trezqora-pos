@@ -124,3 +124,8 @@ export function saveTextFile(name: string, text: string) {
   a.click();
   URL.revokeObjectURL(url);
 }
+
+/** Joins detail parts with " · ", skipping empty ones, so a blank Company never leaves a stray "·". */
+export function dotJoin(parts: string[]): string {
+  return parts.map((p) => p.trim()).filter((p) => p !== "").join(" · ");
+}

@@ -71,7 +71,8 @@ export default function SettingsTab({ onError, onOk }: P) {
           <button className={btn} disabled={busy !== ""} onClick={() => void act("backup", async () => {
             const r = await api.backupNow();
             const bad = r.filter((o) => !o.ok);
-            if (bad.length) onError(bad.map((o) => `${o.layer}: ${o.error}`).join("; ")); else onOk(`Backup saved to ${r.length} place(s)`);
+            const good = r.length - bad.length;
+            if (bad.length) onError(`${good ? `Backup saved to ${good} place(s). ` : ""}Not saved to: ${bad.map((o) => `${o.layer} ${o.path} (${o.error})`).join("; ")}`); else onOk(`Backup saved to ${r.length} place(s)`);
             load();
           })}>{busy === "backup" ? "Backing up…" : "Back up now"}</button>
           <button className={btnLight} disabled={busy !== ""} onClick={() => void act("probe", async () => { setProbes(await settingsApi.testBackup()); })}>Test backup folders</button>
@@ -79,7 +80,7 @@ export default function SettingsTab({ onError, onOk }: P) {
         </div>
         {probes.length > 0 && (
           <ul className="mt-2 text-xs">
-            {probes.map((p) => <li key={p.layer} className="border-t p-1"><b>{p.layer}</b> · {p.dir} · {p.ok ? "writable" : `NOT writable: ${p.error}`}</li>)}
+            {probes.map((p) => <li key={p.layer} className="border-t p-1"><b>{p.layer}</b> · {p.dir} · {p.ok ? "writable" : p.error === "folder not found" ? "NOT found: plug in the USB drive or check the folder" : `NOT writable: ${p.error}`}</li>)}
           </ul>
         )}
       </div>

@@ -5,6 +5,7 @@ mod commands;
 mod lan_net;
 mod os;
 mod settings_cmd;
+mod single_instance;
 mod state;
 mod tv_cmd;
 
@@ -12,6 +13,18 @@ use state::AppState;
 use tauri::Manager;
 
 pub fn run() {
+    // One TREZQORA per Windows user: a second start brings the open window forward and exits before the
+    // database is opened or any worker starts. A lock problem never stops the shop from opening.
+    let lock_dir = single_instance::lock_dir();
+    let _instance = match lock_dir.as_deref().map(single_instance::acquire) {
+        Some(single_instance::Instance::Second) => {
+            if let Some(pid) = lock_dir.as_deref().and_then(single_instance::holder_pid) {
+                single_instance::focus_existing(pid);
+            }
+            return;
+        }
+        other => other,
+    };
     tauri::Builder::default()
         .setup(|app| {
             let paths = state::resolve_paths(app.handle())?;

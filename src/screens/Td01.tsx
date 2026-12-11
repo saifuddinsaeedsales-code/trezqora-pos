@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { message } from "../lib/api";
 import {
-  DOSAGE_FORMS, LIQUID_FORMS, STORAGE_TEMPS, bpToPercent, emptyMedicine, formatPaisa, medicineProblems, percentToBp, saveTextFile, td,
+  DOSAGE_FORMS, LIQUID_FORMS, STORAGE_TEMPS, bpToPercent, dotJoin, emptyMedicine, formatPaisa, medicineProblems, percentToBp, saveTextFile, td,
   type DiscountRule, type Kit, type Medicine, type MedicineHit, type MedicineInput, type Preview, type SaltPair,
 } from "../lib/td";
 import { useEscLayer, useUnsaved } from "../lib/guard";
@@ -70,7 +70,7 @@ function Medicines({ isOwner, startNew, onError }: { isOwner: boolean; startNew:
           {hits.map((h) => (
             <li key={h.id} onClick={() => void open(h.id)} className={`cursor-pointer p-2 hover:bg-raised ${sel?.id === h.id ? "bg-raised" : ""} ${h.isActive ? "" : "opacity-50"}`}>
               <div className="flex justify-between"><b>{h.brandName} {h.strength}{!h.isActive && " (INACTIVE)"}</b><span className={mono}>{h.productCode}</span></div>
-              <div className="text-xs text-muted">{h.genericFormula} · {h.dosageForm} · {h.packLabel} · {h.manufacturer} {h.isControlledDrug ? "· CONTROLLED" : ""} {h.rackLocation && `· ${h.rackLocation}`}</div>
+              <div className="text-xs text-muted">{dotJoin([h.genericFormula, h.dosageForm, h.packLabel, h.manufacturer, h.isControlledDrug ? "CONTROLLED" : "", h.rackLocation])}</div>
             </li>
           ))}
         </ul>
@@ -165,7 +165,7 @@ function MedicineDetail({ med, isOwner, onChanged, onError }: { med: Medicine; i
           </div>
         )}
       </div>
-      <p>{med.genericFormula} · {med.dosageForm} · {med.storageTemp} · {med.manufacturer}</p>
+      <p>{dotJoin([med.genericFormula, med.dosageForm, med.storageTemp, med.manufacturer])}</p>
       <p className={mono}>Pack {med.packLabel}: {med.stripsPerBox} strip(s) × {med.eaPerStrip} EA = {med.eaPerBox} EA/box{med.mlPerBottle > 0 ? ` · ${med.mlPerBottle} ml/bottle` : ""}</p>
       <p className={mono}>Rack {med.rackLocation || "—"} · Low stock {med.minStockEa} EA · Tax {bpToPercent(med.taxBp)}% {med.isControlledDrug ? "· CONTROLLED" : ""} {med.isActive ? "" : "· INACTIVE"}</p>
       <div>

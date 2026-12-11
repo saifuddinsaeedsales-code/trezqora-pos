@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bpToPercent, emptyMedicine, formatPaisa, medicineProblems, percentToBp } from "./td";
+import { bpToPercent, dotJoin, emptyMedicine, formatPaisa, medicineProblems, percentToBp } from "./td";
 
 describe("percentToBp (integer math, half up)", () => {
   it("whole and decimal", () => {
@@ -34,5 +34,16 @@ describe("medicineProblems", () => {
     const m = { ...emptyMedicine(), brandName: "Calpol", genericFormula: "Paracetamol", dosageForm: "SYRUP" };
     expect(medicineProblems(m)).toContain("SYRUP needs ml per bottle > 0");
     expect(medicineProblems({ ...m, mlPerBottle: 60 })).toEqual([]);
+  });
+});
+
+describe("dotJoin (TD01 detail lines, Windows PC fix)", () => {
+  it("never leaves a stray · when a part is empty", () => {
+    expect(dotJoin(["Paracetamol", "TABLET", "ROOM_15_25C", ""])).toBe("Paracetamol · TABLET · ROOM_15_25C");
+    expect(dotJoin(["Paracetamol", "", "1x10", "  ", "CONTROLLED"])).toBe("Paracetamol · 1x10 · CONTROLLED");
+    expect(dotJoin(["", ""])).toBe("");
+  });
+  it("keeps every part when all are filled", () => {
+    expect(dotJoin(["Paracetamol", "TABLET", "ROOM_15_25C", "GSK"])).toBe("Paracetamol · TABLET · ROOM_15_25C · GSK");
   });
 });

@@ -314,7 +314,7 @@ pub async fn run_backup_now(state: State<'_, AppState>) -> Cmd<Vec<BackupOutcome
         let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
         ctx.prepare_backup("MANUAL", &g.clock).map_err(err)?
     };
-    let (job, out) = tauri::async_runtime::spawn_blocking(move || {
+    let (job, mut out) = tauri::async_runtime::spawn_blocking(move || {
         let out = job.execute();
         (job, out)
     })
@@ -325,6 +325,8 @@ pub async fn run_backup_now(state: State<'_, AppState>) -> Cmd<Vec<BackupOutcome
         let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
         ctx.finish_backup(&job, &out, &g.clock).map_err(err)?;
     }
+    // Configured USB / synced folders that were not found: listed for the Owner, not logged as a failed backup.
+    out.extend(job.not_found());
     Ok(out
         .into_iter()
         .map(|o| BackupOutcomeDto {
@@ -339,10 +341,17 @@ pub async fn run_backup_now(state: State<'_, AppState>) -> Cmd<Vec<BackupOutcome
 /// Backup health for the status strip and Settings: last good backup, last failure, single-disk warning.
 #[tauri::command]
 pub async fn backup_status(state: State<'_, AppState>) -> Cmd<trezqora_core::backup_sched::BackupStatus> {
-    let g = lock(&state)?;
-    g.session.require_owner().map_err(err)?;
-    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
-    ctx.backup_status(&g.clock).map_err(err)
+    let (mut status, dirs) = {
+        let g = lock(&state)?;
+        g.session.require_owner().map_err(err)?;
+        let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+        (ctx.backup_status(&g.clock).map_err(err)?, ctx.backup_dirs().map_err(err)?)
+    };
+    // Off the application lock: an offline USB drive or network share must never hold up a sale.
+    status.missing_folders = tauri::async_runtime::spawn_blocking(move || trezqora_core::backup_sched::missing_folders(&dirs))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(status)
 }
 
 #[derive(Serialize)]
