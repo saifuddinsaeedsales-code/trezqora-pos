@@ -83,7 +83,11 @@ jobs:
   installer:
     name: Build Windows installer (NSIS)
     needs: [verify, security]
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    # Runs on main, on v* tags, and on a manual run (workflow_dispatch) of any branch so the
+    # installer smoke check can be proven before merge. Pull requests never run it.
+    # Only a v* tag can create a (draft) release: on any other ref tagName is empty and the
+    # token below is blank, so tauri-action skips every release step.
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     runs-on: windows-latest
     timeout-minutes: 60
     # Release upload needs write; plain main builds only need read.
@@ -110,7 +114,8 @@ jobs:
         id: tauri
         uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Only a v* tag gets the token; tauri-action needs it only to create/upload a release.
+          GITHUB_TOKEN: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.GITHUB_TOKEN || '' }}
           PERL: C:\Strawberry\perl\bin\perl.exe
           # Add when a code-signing certificate is purchased (needs Owner approval):
           # TAURI_SIGNING_PRIVATE_KEY / certificate thumbprint settings
@@ -135,3 +140,35 @@ jobs:
             ${{ join(fromJSON(steps.tauri.outputs.artifactPaths), '
             ') }}
           if-no-files-found: error
+
+      # Installer smoke check. First prove the check FAILS on known faults (app missing, app exits
+      # early); then run it for real. Each run uninstalls what it installed.
+      - name: Find the NSIS installer
+        id: setup
+        shell: pwsh
+        run: |
+          $paths = '${{ steps.tauri.outputs.artifactPaths }}' | ConvertFrom-Json
+          $inst = @($paths | Where-Object { $_ -like '*-setup.exe' })
+          if ($inst.Count -ne 1) { Write-Host "SMOKE FAIL: expected exactly one *-setup.exe, found $($inst.Count): $($paths -join ', ')"; exit 1 }
+          "path=$($inst[0])" >> $env:GITHUB_OUTPUT
+
+      - name: Smoke self-test (must fail when the app is missing / exits early)
+        shell: pwsh
+        run: |
+          $cases = @(
+            @{ Fault = 'MissingApp'; Expect = 'SMOKE FAIL: app not found after install' },
+            @{ Fault = 'ExitEarly';  Expect = 'SMOKE FAIL: app exited early' }
+          )
+          foreach ($c in $cases) {
+            $log = Join-Path $env:RUNNER_TEMP "selftest-$($c.Fault).log"
+            & pwsh -NoProfile -File .github/scripts/installer-smoke.ps1 -Installer '${{ steps.setup.outputs.path }}' -RunSeconds 30 -Fault $c.Fault *> $log
+            $code = $LASTEXITCODE
+            Get-Content $log
+            if ($code -eq 0) { Write-Host "SELF-TEST FAIL: smoke check passed with fault $($c.Fault); it must fail"; exit 1 }
+            if (-not (Select-String -Path $log -SimpleMatch $c.Expect -Quiet)) { Write-Host "SELF-TEST FAIL: fault $($c.Fault) did not report '$($c.Expect)'"; exit 1 }
+            Write-Host "SELF-TEST OK: fault $($c.Fault) failed as expected (exit $code)"
+          }
+
+      - name: Installer smoke check (install, run 30 s, close, uninstall)
+        shell: pwsh
+        run: pwsh -NoProfile -File .github/scripts/installer-smoke.ps1 -Installer '${{ steps.setup.outputs.path }}' -RunSeconds 30
