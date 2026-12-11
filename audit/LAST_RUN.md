@@ -54,4 +54,4 @@ adds `app.rs check_tax_mode` (its own audit savepoint). No test deleted, skipped
 5. F9 needs the Owner's answers to the four questions in the plan before any code.
 
 ## Patch
-(added in the next commit)
+- `audit/gap-report-c.patch` = `git format-patch --stdout 9070988..238fcae58a7a4097f292e6d480297beaff43eb0e` (18 commits). SHA-256 `148b709b383c8a36e294b5c2b1e438824d0d8ec5c946d03298aa1860d73180bd`.
