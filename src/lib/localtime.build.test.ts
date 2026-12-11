@@ -103,8 +103,10 @@ describe("no screen labels a time as UTC", () => {
   });
   it("the invoice list column is plain 'Time' and formatted through the shop zone", () => {
     const s = readFileSync(new URL("Reports.tsx", dir), "utf8");
-    expect(s).toContain("<th>Time</th>");
-    expect(s).toContain("fmtShopTime(r.createdAt)");
+    // SAP-grade item 5: the list is a DataTable now, so the heading is the column label; still plain "Time" and
+    // still formatted through the shop zone (the label and the formatter are checked together).
+    expect(s).toContain('label: "Time", value: (r) => fmtShopTime(r.createdAt)');
+    expect(s).not.toMatch(/Time \(UTC\)|UTC time/);
   });
   it("no screen slices a stored UTC stamp for display", () => {
     const bad: string[] = [];

@@ -8,7 +8,9 @@ import {
 } from "../lib/ti";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar, StatusPill } from "./ui";
+import type { Column } from "../lib/table";
+import DataTable from "./DataTable";
+import { MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 
 const TABS = ["Stock", "Expiry radar", "Blocked / recalled", "Dead stock", "Discrepancies", "Cycle count"] as const;
 const MAX_SHOWN = 500;
@@ -48,41 +50,39 @@ function Stock({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
         <input className={`${input} w-72`} value={text} placeholder="Search name, formula or code" onChange={(e) => setText(e.target.value)} />
         <label><input type="checkbox" checked={coldOnly} onChange={(e) => setCold(e.target.checked)} /> Cold chain only</label>
         <label><input type="checkbox" checked={lowOnly} onChange={(e) => setLow(e.target.checked)} /> Low stock only</label>
-        <span className="text-muted">{rows.length} item(s){rows.length > MAX_SHOWN ? `, first ${MAX_SHOWN} shown` : ""}</span>
       </div>
-      <table className="tz-table tz-card overflow-hidden">
-        <thead><tr className="text-left"><th>Code</th><th>Medicine</th><th>Rack</th><th className="text-right">Regular EA</th><th className="text-right">[FOC] EA</th><th>Box / strip</th><th className="text-right">Blocked</th>{isOwner && <th className="text-right">Cost value</th>}</tr></thead>
-        <tbody>
-          {rows.slice(0, MAX_SHOWN).map((r) => (
-            <tr key={r.medicineId} className={`border-t ${r.lowStock ? "bg-warn" : ""}`}>
-              <td className={mono}>{r.productCode}</td><td>{r.coldChain && <><StatusPill kind="COLD CHAIN" />{" "}</>}{r.label} <span className="text-xs text-muted">{r.packLabel}</span>{r.lowStock && <> <StatusPill kind="Low stock" /></>}</td>
-              <td>{r.rackLocation}</td><td className={`text-right ${mono}`}>{r.regularEa}</td><td className={`text-right ${mono}`}>{r.focEa}</td>
-              <td className={mono}>{packText(r)}</td><td className={`text-right ${mono}`}>{r.blockedEa || ""}</td>
-              {isOwner && <td className={`text-right ${mono}`}>{formatPaisa(r.costValuePaisa ?? 0)}</td>}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <DataTable name="stock" rows={rows} rowKey={(r) => r.medicineId} columns={stockColumns(isOwner)} maxShown={MAX_SHOWN}
+        rowClass={(r) => (r.lowStock ? "bg-warn" : "")} empty="No stock matches." />
     </div>
   );
 }
 
-function Batches({ rows, isOwner }: { rows: BatchRow[]; isOwner: boolean }) {
+function stockColumns(isOwner: boolean): Column<StockRow>[] {
+  const cols: Column<StockRow>[] = [
+    { key: "code", label: "Code", value: (r) => r.productCode },
+    { key: "med", label: "Medicine", value: (r) => `${r.label} ${r.packLabel}${r.coldChain ? " (cold chain)" : ""}${r.lowStock ? " (low stock)" : ""}` },
+    { key: "rack", label: "Rack", value: (r) => r.rackLocation },
+    { key: "reg", label: "Regular EA", value: (r) => r.regularEa, kind: "int", total: true },
+    { key: "foc", label: "[FOC] EA", value: (r) => r.focEa, kind: "int", total: true },
+    { key: "pack", label: "Box / strip", value: (r) => packText(r) },
+    { key: "blocked", label: "Blocked", value: (r) => r.blockedEa, kind: "int", total: true },
+  ];
+  if (isOwner) cols.push({ key: "cost", label: "Cost value", value: (r) => r.costValuePaisa ?? 0, kind: "paisa", total: true });
+  return cols;
+}
+
+function Batches({ rows, isOwner, name }: { rows: BatchRow[]; isOwner: boolean; name: string }) {
   const band = { EXPIRED: "bg-danger-soft", "30": "bg-danger-soft", "60": "bg-warn", "90": "" };
-  return (
-    <table className="tz-table tz-card overflow-hidden">
-      <thead><tr className="text-left"><th>Medicine</th><th>Batch</th><th>Expiry</th><th className="text-right">Days</th><th>Status</th><th className="text-right">EA</th>{isOwner && <th className="text-right">Cost value</th>}</tr></thead>
-      <tbody>
-        {rows.slice(0, MAX_SHOWN).map((r) => (
-          <tr key={r.batchId} className={`border-t ${band[expiryBand(r.daysLeft)]}`}>
-            <td>{r.coldChain && <><StatusPill kind="COLD CHAIN" />{" "}</>}{r.label}{r.isFoc && " [FOC]"}</td><td className={mono}>{r.batchNumber}</td>
-            <td className={mono}>{r.expiryDate}</td><td className={`text-right ${mono}`}>{r.daysLeft < 0 ? `EXPIRED ${r.daysLeft}` : r.daysLeft}</td><td>{r.batchStatus}</td>
-            <td className={`text-right ${mono}`}>{r.remainingEa}</td>{isOwner && <td className={`text-right ${mono}`}>{formatPaisa(r.costValuePaisa ?? 0)}</td>}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
+  const cols: Column<BatchRow>[] = [
+    { key: "med", label: "Medicine", value: (r) => `${r.label}${r.isFoc ? " [FOC]" : ""}${r.coldChain ? " (cold chain)" : ""}` },
+    { key: "batch", label: "Batch", value: (r) => r.batchNumber },
+    { key: "exp", label: "Expiry", value: (r) => r.expiryDate },
+    { key: "days", label: "Days", value: (r) => r.daysLeft, kind: "int" },
+    { key: "status", label: "Status", value: (r) => (r.daysLeft < 0 ? `EXPIRED ${r.batchStatus}` : r.batchStatus) },
+    { key: "ea", label: "EA", value: (r) => r.remainingEa, kind: "int", total: true },
+  ];
+  if (isOwner) cols.push({ key: "cost", label: "Cost value", value: (r) => r.costValuePaisa ?? 0, kind: "paisa", total: true });
+  return <DataTable name={`batches_${name}`} rows={rows} rowKey={(r) => r.batchId} columns={cols} maxShown={MAX_SHOWN} rowClass={(r) => band[expiryBand(r.daysLeft)]} />;
 }
 
 function Expiry({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
@@ -93,7 +93,7 @@ function Expiry({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
     <div>
       <div className="mb-2 flex gap-2">{([30, 60, 90] as const).map((d) => <button key={d} className={d === days ? btn : btnLight} onClick={() => setDays(d)}>{d} days</button>)}</div>
       <p className="mb-2 text-xs text-muted">Batches expiring within {days} days of today (local date), plus stock already past expiry.</p>
-      <Batches rows={rows} isOwner={isOwner} />
+      <Batches rows={rows} isOwner={isOwner} name="expiry" />
     </div>
   );
 }
@@ -101,7 +101,7 @@ function Expiry({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
 function Blocked({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   const [rows, setRows] = useState<BatchRow[]>([]);
   useEffect(() => { ti.blocked().then(setRows).catch((e) => onError(message(e))); }, [onError]);
-  return <div><p className="mb-2 text-xs text-muted">Recalled, quarantined, blocked or expired stock. FEFO never sells these; pull them back or write them off (TM01).</p><Batches rows={rows} isOwner={isOwner} /></div>;
+  return <div><p className="mb-2 text-xs text-muted">Recalled, quarantined, blocked or expired stock. FEFO never sells these; pull them back or write them off (TM01).</p><Batches rows={rows} isOwner={isOwner} name="blocked" /></div>;
 }
 
 function Dead({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
