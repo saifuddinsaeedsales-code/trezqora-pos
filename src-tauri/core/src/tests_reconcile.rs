@@ -205,3 +205,52 @@ fn a2_invoice_and_return_headers_equal_the_sum_of_their_lines_in_both_tax_modes(
         assert!(bad.is_empty(), "inclusive={inclusive}: {bad:?}");
     }
 }
+
+// ------------------------------------------------------------------ A3: TF04 tax per shop day = that day's invoices
+
+/// TF04 shows, per shop-local day, the tax on that day's bills: Σ `tax_total_paisa` (tax added) + Σ line
+/// `tax_included_paisa` (tax inside the MRP). Recomputed here independently with the Karachi offset (UTC+5, no DST).
+/// Note: TF04 does not deduct a share of tax for customer returns (returns appear only as `returns_paisa`); the gap
+/// report's "minus the return share" is NOT built, because it would change TF04 and `pkr_golden.txt` (Owner decision).
+#[test]
+fn a3_tf04_tax_per_shop_day_equals_the_tax_of_that_days_invoices_in_both_tax_modes() {
+    for inclusive in [true, false] {
+        let f = fx();
+        seed_week(&f, inclusive);
+        assert_eq!(
+            q(&f, "SELECT timezone = 'Asia/Karachi' FROM app_settings WHERE id = 1"),
+            1,
+            "the seed assumes the default shop zone"
+        );
+        let mut st = f
+            .ctx
+            .conn
+            .prepare(
+                "SELECT date(i.created_at, '+5 hours') AS d, COUNT(*),
+                    SUM(i.tax_total_paisa + (SELECT COALESCE(SUM(tax_included_paisa), 0) FROM sales_items WHERE invoice_id = i.id))
+                 FROM sales_invoices i GROUP BY d ORDER BY d",
+            )
+            .unwrap();
+        let expected: Vec<(String, i64, i64)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+        assert_eq!(
+            expected.len(),
+            8,
+            "7 days of bills plus the late bills of the last day falling on day 8"
+        );
+        let rep = crate::reports::sales_report(&f.ctx, &f.owner, "2026-12-07", "2026-12-14", &f.now()).unwrap();
+        let got: Vec<(String, i64, i64)> = rep
+            .days
+            .iter()
+            .filter(|d| d.bills > 0)
+            .map(|d| (d.date.clone(), d.bills, d.tax_paisa))
+            .collect();
+        assert_eq!(got, expected, "inclusive={inclusive}");
+        let total: i64 = expected.iter().map(|e| e.2).sum();
+        assert!(total > 0);
+        assert_eq!(rep.total.tax_paisa, total);
+    }
+}
