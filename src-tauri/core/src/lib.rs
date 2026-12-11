@@ -15,6 +15,7 @@ pub mod customers;
 pub mod custret;
 pub mod db;
 pub mod discount;
+pub mod docflow;
 pub mod dose;
 pub mod drafts;
 pub mod drug;
@@ -68,6 +69,8 @@ mod tests_dayfix;
 #[cfg(test)]
 mod tests_dbverify;
 #[cfg(test)]
+mod tests_docflow;
+#[cfg(test)]
 mod tests_drafts;
 #[cfg(test)]
 mod tests_e2e;
@@ -95,6 +98,10 @@ mod tests_m2_clock;
 mod tests_m3_restore;
 #[cfg(test)]
 mod tests_m4_audit;
+#[cfg(test)]
+mod tests_new_pc_restore;
+#[cfg(test)]
+mod tests_perf_scale;
 #[cfg(test)]
 mod tests_r0;
 #[cfg(test)]

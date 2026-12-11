@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { message } from "../lib/api";
 import { recovery, type Challenge } from "../lib/reports";
+import { tv, type RestoreReport } from "../lib/tv";
 import { useApp } from "../store/app";
-import { AlertBar, Button, PinBox, mono } from "./ui";
+import { AlertBar, Button, PinBox, StatusPill, mono } from "./ui";
 
 /**
  * Vendor-token recovery forms (CP-01..CP-04). Rust checks every token, PIN and licence; these forms only collect them.
@@ -110,6 +111,39 @@ export function Rehost() {
       <textarea aria-label="Licence key for this machine" className="tz-input h-20 w-full font-mono text-xs" placeholder="Licence key issued for this machine ID" value={key} onChange={(e) => setKey(e.target.value)} />
       <Button kind="primary" disabled={busy || !code.trim() || !key.trim()} onClick={() => void run(() => recovery.rehost(code.trim(), key.trim()), "Installation moved to this computer.")}>Move installation</Button>
       <Result err={err} done={done} />
+    </div>
+  );
+}
+
+/**
+ * Disaster recovery (Blueprint 1.9): restore a backup on a computer that cannot start or is new (first-run setup).
+ * Rust verifies the file (SHA-256, chains) with the recovery code before anything is switched. On a new PC the
+ * licence still names the old PC afterwards, so the start screen then asks for the replacement licence (rehost).
+ */
+export function RestoreFromBackup() {
+  const refresh = useApp((s) => s.refresh);
+  const [path, setPath] = useState("");
+  const [code, setCode] = useState("");
+  const [r, setR] = useState<RestoreReport | null>(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function go() {
+    setErr(""); setBusy(true);
+    try { const x = await tv.restoreFromBackup(path.trim(), code.trim()); setR(x); await refresh(); } catch (e) { setErr(message(e)); } finally { setBusy(false); }
+  }
+  return (
+    <div className="space-y-2">
+      <b>Disaster Recovery: restore a backup</b>
+      <input aria-label="Backup file path" className="tz-input w-full" placeholder="Backup file path (.trezbackup)" value={path} onChange={(e) => setPath(e.target.value)} />
+      <input aria-label="Owner recovery code" className="tz-input w-full" placeholder="Owner recovery code" value={code} onChange={(e) => setCode(e.target.value)} />
+      <button className="tz-btn tz-btn-primary" disabled={busy || !path.trim() || !code.trim()} onClick={() => void go()}>Check and restore</button>
+      {(!path.trim() || !code.trim()) && <p className="text-xs text-muted">Enter {!path.trim() ? "the backup file path" : "the Owner recovery code"} to restore.</p>}
+      {err && <p role="alert" className="tz-error">{err}</p>}
+      {r && (
+        <ul className="text-xs">
+          {r.checks.map((c) => <li key={c.name} className="flex gap-2 py-0.5"><StatusPill kind={c.ok ? "OK" : "Blocked"} text={c.ok ? "Passed" : "Failed"} /><span>{c.name}: {c.detail}</span></li>)}
+        </ul>
+      )}
     </div>
   );
 }

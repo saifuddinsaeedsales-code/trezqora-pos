@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use trezqora_core::app::{self, AppPaths, CoreContext};
 use trezqora_core::lan::PairingSession;
-use trezqora_core::license;
+use trezqora_core::license::{self, LicenseError};
 use trezqora_core::machine::{FixedProbe, HardwareProbe, MachineId, SystemProbe};
 use trezqora_core::session::Session;
 use trezqora_core::util::SystemClock;
@@ -92,13 +92,20 @@ fn ensure_boot_with(g: &mut Inner, probe: &dyn HardwareProbe) {
             return;
         }
     };
-    match app::open_app(&g.paths, &probe, &pk, &g.clock) {
-        Ok(ctx) => {
-            g.ctx = Some(ctx);
-            g.boot = Boot::Ready;
-        }
-        Err(CoreError::HardwareMismatch) => g.boot = Boot::HardwareMismatch,
-        Err(e) => g.boot = Boot::Failed(e.to_string()),
+    let (ctx, boot) = boot_result(app::open_app(&g.paths, &probe, &pk, &g.clock));
+    g.ctx = ctx;
+    g.boot = boot;
+}
+
+/// Item 7 (new-PC disaster recovery): after a restore on a new computer the keyring opens with this PC's hardware,
+/// but the licence still names the old PC (`WrongMachine`). That is the same situation as a hardware change, so it
+/// goes to the rehost screen (recovery code + licence for this machine ID) instead of a dead end. Every other
+/// licence error (bad signature, expired, ...) still stops the start as before.
+fn boot_result(r: Result<CoreContext, CoreError>) -> (Option<CoreContext>, Boot) {
+    match r {
+        Ok(ctx) => (Some(ctx), Boot::Ready),
+        Err(CoreError::HardwareMismatch) | Err(CoreError::License(LicenseError::WrongMachine)) => (None, Boot::HardwareMismatch),
+        Err(e) => (None, Boot::Failed(e.to_string())),
     }
 }
 
@@ -151,6 +158,21 @@ mod tests {
         ensure_boot_with(&mut g, &probe);
         assert_eq!(probe.0.load(Ordering::SeqCst), before);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_licence_for_another_pc_goes_to_rehost_other_licence_errors_stop() {
+        // After a new-PC restore the keyring opens but the licence names the old PC: rehost, not a dead end.
+        assert_eq!(
+            boot_result(Err(CoreError::License(LicenseError::WrongMachine))).1,
+            Boot::HardwareMismatch
+        );
+        assert_eq!(boot_result(Err(CoreError::HardwareMismatch)).1, Boot::HardwareMismatch);
+        for e in [LicenseError::BadSignature, LicenseError::BadPlan] {
+            let (ctx, boot) = boot_result(Err(CoreError::License(e)));
+            assert!(ctx.is_none());
+            assert!(matches!(boot, Boot::Failed(_)), "{boot:?}");
+        }
     }
 
     #[test]

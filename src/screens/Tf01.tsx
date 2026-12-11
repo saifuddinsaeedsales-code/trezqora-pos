@@ -10,9 +10,11 @@ import {
   type CloseResult, type ShiftReport, type ShiftSummary, type Statement, type Voucher, type VoucherInput,
 } from "../lib/tf";
 import { recovery } from "../lib/reports";
+import { FlowButton } from "./DocFlow";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { NoRight, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
+import { whyBlocked } from "../lib/blocked";
+import { NoRight, Why, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 
 const TABS = ["Blind closing", "Customer Credit recovery", "Expense", "Supplier payment", "Statements", "Shift reports"] as const;
 type Tab = (typeof TABS)[number];
@@ -55,16 +57,18 @@ function Closing({ onError }: ErrProps) {
   const money = (t: string) => (t.trim() === "" ? 0 : rupeesToPaisa(t));
   const vals = { credit: money(other.credit), expenses: money(other.expenses), card: money(other.card), bank: money(other.bank) };
   const ready = denoms !== null && Object.values(vals).every((v) => v !== null);
+  const why = ready ? "" : whyBlocked([[denoms === null, "A note or coin count is not a whole number."], [true, "An amount is not a valid rupee amount."]]);
   useUnsaved("shift closing count", !done && [...Object.values(counts), ...Object.values(other)].some((v) => v.trim() !== ""));
   const loadShift = useApp((s) => s.loadShift);
   const submit = useCallback(() => {
-    if (!ready || busy || !denoms) return;
+    if (!ready) { onError(why); return; }
+    if (busy || !denoms) return;
     setBusy(true);
     tf.close({
       denominations: denoms, declaredCreditPaisa: vals.credit ?? 0, declaredExpensesPaisa: vals.expenses ?? 0,
       declaredCardPaisa: vals.card ?? 0, declaredBankOnlinePaisa: vals.bank ?? 0,
     }).then((r) => { setDone(r); setShift(null); onError(""); void loadShift(); }).catch((e) => onError(message(e))).finally(() => setBusy(false));
-  }, [ready, busy, denoms, vals.credit, vals.expenses, vals.card, vals.bank, onError, loadShift]);
+  }, [ready, why, busy, denoms, vals.credit, vals.expenses, vals.card, vals.bank, onError, loadShift]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); submit(); } };
     window.addEventListener("keydown", h);
@@ -110,6 +114,7 @@ function Closing({ onError }: ErrProps) {
         {field("card", "Card total")}
         {field("bank", "Bank / online total")}
         <p className="text-xs text-muted">Shift {shift.id} opened {fmtShop(shift.openedAt)}. Expected totals are not shown (blind closing).</p>
+        <Why text={why} />
         <button className={btn} disabled={!ready || busy} onClick={submit}>Close &amp; lock shift (Ctrl+S)</button>
       </div>
     </div>
@@ -164,6 +169,12 @@ function VoucherForm({ kind, isOwner, onError }: { kind: "CRV" | "SPV" | "EXPENS
   const paisa = rupeesToPaisa(amount);
   const needsPin = expenseNeedsPin(kind, channel, isOwner);
   const ok = paisa !== null && paisa > 0 && (kind === "EXPENSE" ? category.trim() !== "" : party !== null) && (!needsPin || pin !== "");
+  const why = ok ? "" : whyBlocked([
+    [paisa === null || paisa <= 0, "Enter an amount above zero."],
+    [kind === "EXPENSE" && category.trim() === "", "Enter the expense category."],
+    [kind !== "EXPENSE" && party === null, "Choose the party."],
+    [needsPin && pin === "", "Enter the Owner PIN."],
+  ]);
   useUnsaved("voucher", party !== null || [amount, notes, category].some((v) => v.trim() !== ""));
   const post = () => {
     if (!ok) return;
@@ -189,16 +200,17 @@ function VoucherForm({ kind, isOwner, onError }: { kind: "CRV" | "SPV" | "EXPENS
           <input className={`${input} flex-1`} value={notes} placeholder="Notes (optional)" onChange={(e) => setNotes(e.target.value)} />
           {needsPin && <PinBox pin={pin} setPin={setPin} />}
           <button className={btn} disabled={!ok} onClick={post}>Post</button>
+          <Why text={why} />
         </div>
         <p className="text-xs text-muted">Cash vouchers and expenses belong to your open shift and are netted in its blind closing.</p>
         {kind === "EXPENSE" && <p className="text-xs text-muted">A cash expense cannot be more than the cash in the drawer.{needsPin ? " The Owner types the Owner PIN to approve it." : ""}</p>}
         {last && <p className="tz-alert tz-alert-ok">Posted <b className={mono}>{last.voucherNumber}</b> PKR {formatPaisa(last.amountPaisa)}.</p>}
       </div>
       <table className="tz-table tz-card overflow-hidden">
-        <thead><tr className="text-left"><th>No.</th><th>Party / category</th><th>Channel</th><th className="text-right">Amount</th><th>At</th></tr></thead>
+        <thead><tr className="text-left"><th>No.</th><th>Party / category</th><th>Channel</th><th className="text-right">Amount</th><th>At</th><th /></tr></thead>
         <tbody>
           {list.filter((v) => v.voucherType === type).map((v) => (
-            <tr key={v.id} className="border-t"><td className={mono}>{v.voucherNumber}</td><td>{v.partyName || v.expenseCategory}</td><td>{v.paymentChannel}</td><td className={`text-right ${mono}`}>{formatPaisa(v.amountPaisa)}</td><td className={mono}>{fmtShop(v.createdAt)}</td></tr>
+            <tr key={v.id} className="border-t"><td className={mono}>{v.voucherNumber}</td><td>{v.partyName || v.expenseCategory}</td><td>{v.paymentChannel}</td><td className={`text-right ${mono}`}>{formatPaisa(v.amountPaisa)}</td><td className={mono}>{fmtShop(v.createdAt)}</td><td className="text-right"><FlowButton kind="PAYMENT" number={v.voucherNumber} /></td></tr>
           ))}
         </tbody>
       </table>

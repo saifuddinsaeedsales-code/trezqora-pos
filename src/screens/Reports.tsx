@@ -8,9 +8,24 @@ import { hasRight } from "../lib/tcodes";
 import { useApp } from "../store/app";
 import { goHome } from "../store/nav";
 import ReceiptPreview from "./ReceiptPreview";
+import { FlowButton } from "./DocFlow";
+import DataTable from "./DataTable";
+import type { Column } from "../lib/table";
 import { ErrorBar, FKeyBar, ListState, NoRight, btn, btnLight, input, mono, pickTab, type EntryProps } from "./ui";
 
 const TABS = ["Invoices", "Sales report"] as const;
+
+const INVOICE_COLUMNS: Column<InvoiceRow>[] = [
+  { key: "inv", label: "Invoice", value: (r) => r.invoiceNumber },
+  { key: "date", label: "Date", value: (r) => r.localDate },
+  { key: "time", label: "Time", value: (r) => fmtShopTime(r.createdAt) },
+  { key: "cashier", label: "Cashier", value: (r) => r.cashierName },
+  { key: "cust", label: "Customer", value: (r) => r.customerName || "Walk-in" },
+  { key: "paid", label: "Paid by", value: (r) => r.paymentMode },
+  { key: "ea", label: "EA", value: (r) => r.itemsEa, kind: "int", total: true },
+  { key: "total", label: "Total PKR", value: (r) => r.grandTotalPaisa, kind: "paisa", total: true },
+  { key: "status", label: "Status", value: (r) => `${r.returnedEa > 0 ? (r.returnedEa >= r.itemsEa ? "Fully returned" : `Returned ${r.returnedEa} EA`) : "Sold"}${r.reprints > 0 ? ` · reprinted ${r.reprints}x` : ""}` },
+];
 
 /** TS04 invoice list & reprint, TF04 sales / margin / tax report. Read-only; Rust checks every permission. */
 export default function Reports({ initialTab }: EntryProps = {}) {
@@ -59,20 +74,8 @@ function Invoices({ onError }: { onError: (m: string) => void }) {
       <section className="tz-card tz-scroll px-4 py-2">
         <ListState rows={rows} empty="No bills match.">
           {(list) => (
-            <table className="tz-table">
-              <thead><tr><th>Invoice</th><th>Date</th><th>Time</th><th>Cashier</th><th>Customer</th><th>Paid by</th><th className="text-right">EA</th><th className="text-right">Total PKR</th><th>Status</th><th /></tr></thead>
-              <tbody>
-                {list.map((r) => (
-                  <tr key={r.invoiceNumber}>
-                    <td className={mono}>{r.invoiceNumber}</td><td className={mono}>{r.localDate}</td><td className={mono}>{fmtShopTime(r.createdAt)}</td>
-                    <td>{r.cashierName}</td><td>{r.customerName || "Walk-in"}</td><td>{r.paymentMode}</td>
-                    <td className="num">{r.itemsEa}</td><td className="num font-bold">{formatPaisa(r.grandTotalPaisa)}</td>
-                    <td className="text-xs">{r.returnedEa > 0 ? (r.returnedEa >= r.itemsEa ? "Fully returned" : `Returned ${r.returnedEa} EA`) : "Sold"}{r.reprints > 0 && ` · reprinted ${r.reprints}x`}</td>
-                    <td className="text-right"><button className={btnLight} onClick={() => void reprint(r.invoiceNumber)}>Reprint</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <DataTable name="invoices" rows={list} rowKey={(r) => r.invoiceNumber} columns={INVOICE_COLUMNS}
+              actions={(r) => <><FlowButton kind="INVOICE" number={r.invoiceNumber} /> <button className={btnLight} onClick={() => void reprint(r.invoiceNumber)}>Reprint</button></>} />
           )}
         </ListState>
       </section>

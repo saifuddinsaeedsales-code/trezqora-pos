@@ -710,6 +710,14 @@ pub async fn grn_get(state: State<'_, AppState>, number: String) -> Cmd<GrnView>
     grn::get_by_number(ctx, &u, &number).map_err(err)
 }
 
+/// SAP-grade item 4: read-only document flow. The core checks the right to view every document it returns.
+#[tauri::command]
+pub async fn doc_flow(state: State<'_, AppState>, kind: String, number: String) -> Cmd<trezqora_core::docflow::DocFlow> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::docflow::related(ctx, &u, &kind, &number).map_err(err)
+}
+
 #[tauri::command]
 pub async fn ret_post(
     state: State<'_, AppState>,

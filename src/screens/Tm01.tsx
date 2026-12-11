@@ -8,7 +8,9 @@ import {
 } from "../lib/tp";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { NoRight, MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar, StatusPill, AlertBar } from "./ui";
+import { FlowButton } from "./DocFlow";
+import { whyBlocked } from "../lib/blocked";
+import { NoRight, Why, MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar, StatusPill, AlertBar } from "./ui";
 
 const TABS = ["Receive (GRN)", "Urgent receive", "Return to supplier", "Claims", "Write-off", "Recall"] as const;
 type Tab = (typeof TABS)[number];
@@ -106,6 +108,12 @@ function Receive({ onError }: ErrProps) {
     return mine.reduce((a, x) => a + x.p.paid, 0) > o.paid || mine.reduce((a, x) => a + x.p.foc, 0) > o.foc;
   }) ?? [];
   const ok = !!po && filled.length > 0 && parsed.every((p) => p.problems.length === 0) && over.length === 0;
+  const why = ok ? "" : whyBlocked([
+    [!po, "Choose an approved PO."],
+    [filled.length === 0, "Fill at least one row."],
+    [parsed.some((p) => p.problems.length > 0), `Fix the row: ${parsed.flatMap((p) => p.problems)[0] ?? ""}`],
+    [over.length > 0, "A row is more than the open quantity."],
+  ]);
   useUnsaved("GRN", !!po && (invoice.trim() !== "" || rows.some((r) => [r.batch, r.expiry, r.serial, r.boxes, r.loose, r.foc, r.cost, r.mrp].some((v) => v !== ""))));
 
   async function post() {
@@ -164,6 +172,7 @@ function Receive({ onError }: ErrProps) {
             </table>
             {over.length > 0 && <p className="mt-2 text-xs text-danger">More than the open quantity for: {over.map((l) => l.brandName).join(", ")}</p>}
             <p className="mt-2 text-xs text-muted">Leave a row empty to skip it. FOC goes into its own zero-cost batch. A different cost or MRP makes a new batch.</p>
+            <Why text={why} />
             <button className={`${btn} mt-2`} disabled={!ok} onClick={() => void post()}>Post GRN</button>
           </div>
         )}
@@ -189,6 +198,12 @@ function Urgent({ onError }: ErrProps) {
   }
   const parsed = rows.map((r) => parseRow(r, r.eaPerBox));
   const ok = supplierId > 0 && rows.length > 0 && parsed.every((p) => p.problems.length === 0) && (isOwner || pin !== "");
+  const why = ok ? "" : whyBlocked([
+    [supplierId <= 0, "Choose a supplier."],
+    [rows.length === 0, "Add at least one medicine."],
+    [parsed.some((p) => p.problems.length > 0), `Fix the row: ${parsed.flatMap((p) => p.problems)[0] ?? ""}`],
+    [!isOwner && pin === "", "Enter the Owner PIN."],
+  ]);
   useUnsaved("urgent GRN", rows.length > 0 || invoice.trim() !== "");
   async function post() {
     try {
@@ -229,6 +244,7 @@ function Urgent({ onError }: ErrProps) {
       <div className="mt-2 flex items-center gap-2">
         {!isOwner && <PinBox pin={pin} setPin={setPin} />}
         <button className={btn} disabled={!ok} onClick={() => void post()}>Post urgent GRN</button>
+        <Why text={why} />
       </div>
       {done && <ResultNote r={done} />}
     </div>
@@ -247,6 +263,10 @@ function ReturnOut({ onError }: ErrProps) {
   }
   const lines = grn?.batches.map((b) => ({ b, n: qty[b.batchId]?.trim() ? Number(qty[b.batchId]) : 0 })).filter((x) => x.n !== 0) ?? [];
   const ok = lines.length > 0 && lines.every((x) => Number.isInteger(x.n) && x.n > 0 && x.n <= x.b.remainingEa);
+  const why = ok ? "" : whyBlocked([
+    [lines.length === 0, "Enter a return quantity on at least one batch."],
+    [true, "A return quantity is not a whole number above zero or is more than the batch has left."],
+  ]);
   useUnsaved("supplier return", Object.values(qty).some((v) => v.trim() !== ""));
   async function post() {
     if (!grn) return;
@@ -265,7 +285,7 @@ function ReturnOut({ onError }: ErrProps) {
       </div>
       {grn && (
         <>
-          <p className="mt-2"><b className={mono}>{grn.grnNumber}</b> · {grn.supplierName} · {grn.poNumber} · {fmtShop(grn.createdAt).slice(0, 10)}</p>
+          <p className="mt-2"><b className={mono}>{grn.grnNumber}</b> · {grn.supplierName} · {grn.poNumber} · {fmtShop(grn.createdAt).slice(0, 10)} <FlowButton kind="GRN" number={grn.grnNumber} /></p>
           <table className="tz-table mt-2">
             <thead><tr><th>Item</th><th>Batch</th><th>Expiry</th><th>Type</th><th>Remaining</th><th>Return EA</th></tr></thead>
             <tbody>
@@ -286,6 +306,7 @@ function ReturnOut({ onError }: ErrProps) {
           <div className="mt-2 flex items-center gap-2">
             {!isOwner && <><PinBox pin={pin} setPin={setPin} /><span className="text-xs text-muted">Owner PIN is needed when the return is above the Owner's limit.</span></>}
             <button className={btn} disabled={!ok} onClick={() => void post()}>Post return (RET-GP)</button>
+            <Why text={why} />
           </div>
         </>
       )}
@@ -320,12 +341,13 @@ function Claims({ onError }: ErrProps) {
       <div className="col-span-3">
         <label className="mb-2 flex items-center gap-2"><input type="checkbox" checked={pendingOnly} onChange={(e) => setPendingOnly(e.target.checked)} /> Pending only</label>
         <table className="tz-table tz-card overflow-hidden">
-          <thead><tr><th className="p-2">Gate pass</th><th>Supplier</th><th className="text-right">Paid cost</th><th>Status</th><th className="text-right">Credit</th></tr></thead>
+          <thead><tr><th className="p-2">Gate pass</th><th>Supplier</th><th className="text-right">Paid cost</th><th>Status</th><th className="text-right">Credit</th><th /></tr></thead>
           <tbody>
             {claims.map((c) => (
               <tr key={c.returnId} onClick={() => { setSel(c); setAmount(formatPaisa(c.totalPaidCostPaisa)); }} className={`cursor-pointer border-t hover:bg-raised ${sel?.returnId === c.returnId ? "bg-raised" : ""}`}>
                 <td className={`p-2 ${mono}`}>{c.gatePassNumber}</td><td>{c.supplierName}</td><td className={`${mono} text-right`}>{formatPaisa(c.totalPaidCostPaisa)}</td>
                 <td>{c.claimStatus}</td><td className={`${mono} text-right`}>{c.settledCreditPaisa ? formatPaisa(c.settledCreditPaisa) : "—"}</td>
+                <td className="text-right"><FlowButton kind="SUPPLIER_RETURN" number={c.gatePassNumber} /></td>
               </tr>
             ))}
           </tbody>
@@ -364,6 +386,12 @@ function WriteOff({ onError }: ErrProps) {
   useUnsaved("write-off", qty.trim() !== "" || reason.trim() !== "");
   const n = Number(qty);
   const ok = !!b && Number.isInteger(n) && n > 0 && n <= b.remainingEa && reason.trim() !== "" && pin !== "";
+  const why = ok ? "" : whyBlocked([
+    [!b, "Choose a batch."],
+    [!(Number.isInteger(n) && n > 0 && !!b && n <= b.remainingEa), "Enter a whole EA quantity above zero, not more than the batch has left."],
+    [reason.trim() === "", "Enter a reason."],
+    [pin === "", "Enter the Owner PIN."],
+  ]);
   async function post() {
     try {
       const r = await tm.writeOff(pin, { batchId, qtyEa: n, reason });
@@ -389,6 +417,7 @@ function WriteOff({ onError }: ErrProps) {
             <input className={`${input} flex-1`} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (expired, damaged, …)" />
             <PinBox pin={pin} setPin={setPin} />
             <button className={btn} disabled={!ok} onClick={() => void post()}>Write off</button>
+            <Why text={why} />
           </div>
         </>
       )}

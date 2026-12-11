@@ -5,7 +5,9 @@ import { formatPaisa, td } from "../lib/td";
 import { eaLabel, rupeesToPaisa, toEa, tp, type PendingShare, type Po, type PoInput, type Supplier, type SupplierInput } from "../lib/tp";
 import { useApp } from "../store/app";
 import { useUnsaved } from "../lib/guard";
-import { MedPicker, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
+import { FlowButton } from "./DocFlow";
+import { whyBlocked } from "../lib/blocked";
+import { MedPicker, Why, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
 
 const TABS = ["Purchase Orders", "Suppliers", "Share queue"] as const;
 
@@ -123,6 +125,11 @@ function PoEditor({ po, onSaved, onCancel, onError }: { po: Po | null; onSaved: 
     cost: l.cost.trim() === "" ? 0 : rupeesToPaisa(l.cost),
   }));
   const ok = supplierId > 0 && lines.length > 0 && parsed.every((p) => p.ordered !== null && p.ordered > 0 && p.foc !== null && p.cost !== null);
+  const why = ok ? "" : whyBlocked([
+    [supplierId <= 0, "Choose a supplier."],
+    [lines.length === 0, "Add at least one medicine."],
+    [true, "Every line needs an ordered quantity above zero and valid FOC and cost."],
+  ]);
 
   async function save() {
     const body: PoInput = {
@@ -159,6 +166,7 @@ function PoEditor({ po, onSaved, onCancel, onError }: { po: Po | null; onSaved: 
       </table>
       <div className="mt-3 flex gap-2">
         <button className={btn} disabled={!ok} onClick={() => void save()}>Save draft</button>
+        <Why text={why} />
         <button className={btnLight} onClick={onCancel}>Close</button>
       </div>
     </div>
@@ -189,6 +197,7 @@ function PoDetail({ po, isOwner, onChanged, onEdit, onError }: { po: Po; isOwner
         <b className={mono}>{po.poNumber}</b>
         <span className={`rounded px-2 text-xs ${statusTone[po.status] ?? ""}`}>{po.status}</span>
         <span className="ml-auto text-xs text-muted">{po.supplierName} · {po.poType}</span>
+        <FlowButton kind="PO" number={po.poNumber} />
       </div>
       {po.cancelReason && <p className="mt-1 text-xs text-danger">Cancelled: {po.cancelReason}</p>}
       <table className="tz-table mt-2">
@@ -214,6 +223,7 @@ function PoDetail({ po, isOwner, onChanged, onEdit, onError }: { po: Po; isOwner
           <>
             <PinBox pin={pin} setPin={setPin} />
             <button className={btn} disabled={!pin} onClick={() => void act(() => tp.approve(po.id, pin))}>Approve &amp; send</button>
+            <Why text={pin ? "" : "Enter the Owner PIN to approve."} />
           </>
         )}
         {canShare && <button className={btnLight} onClick={() => void share()}>Share on WhatsApp</button>}

@@ -1,66 +1,20 @@
-# LAST RUN: remaining PRINCIPLES_GAP_REPORT section (c) items (11 Dec 2026)
+# LAST RUN: SAP-grade round (items 1-8), 11 Dec 2026
 
-Branch `claude/brave-tesla-q3586c`. The task said to branch from `claude/funny-hamilton-62qcae` (PR #33), but PR #33 was
-already merged into `main` (origin/main `9070988` is its merge) and that branch no longer exists, so this branch starts
-at `9070988`, which contains all of PR #33. One commit per item, then this audit commit and the patch commit. The
-previous run's report is in git history (`git show 9070988:audit/LAST_RUN.md`). Line numbers below are after the change.
+Branch `claude/charming-babbage-us5z7a`, draft PR #35 (not merged). Patch `audit/sap-grade-round.patch` = commits b71b0b0..2072148 (9 commits), SHA-256 `1c514d2d730afeb894e67e6ca85260fbb032cde9d5e6bf71c7ad9042f19d54e5`.
 
-## Items, code read, tests first
-Each new test was run before the fix and seen failing for the expected reason, except where it says "passed first run"
-(an A-item the code already satisfied: the test is kept as a guard, no failure was invented).
+## Items
+1. Speed (`core/src/tests_perf_scale.rs`). Full run `TZ_PERF_FULL=1` (release, Linux dev container, not the Owner PC): 100,000 medicines, 200,000 batches, 100,000 invoices. p95 ms: open 259, TD01 search 61, barcode scan 0.001, generic search 23, quote 5 lines 0.9, post bill 4.7, GRN 20 lines 106, TS04 today 4.0, TS04 all dates 2.9, TF04 365 days 752, Dashboard 26, stock radar 239, expiry 13, dead stock 150, backup prepare 3.7 / write 3,702 (off lock) / finish 193 (under lock), verifier 22,485 (off lock, clean). Every counter action is under 200 ms, so no product code changed. TF04 is the slowest report; two SQL rewrites were measured (CTE joins, per-day GROUP BY in SQL) and gave no gain (the time is SQLCipher page reads), so neither was kept. The new test bounds counter actions at 200 ms and TF04 at 1 s; a first red run with a 500 ms TF04 bound failed as expected (734 ms).
+7. New-PC disaster recovery. Verified: Wizard had no restore; after a new-PC restore boot showed a dead end (licence WrongMachine mapped to Failed, rehost refused). Fix: Wizard "Restore from backup" (shared form), WrongMachine -> rehost screen (`src-tauri/src/state.rs` boot_result). Red first: state test failed without the mapping; newpc UI test failed on old Wizard. Whole path tested on a different machine ID (`tests_new_pc_restore.rs`): wrong code refused, restore, old licence refused, new licence rehost, sign-in, data present, RESTORE/REHOST audit rows, verifier ok. NOT possible: checking the offline vendor console's rehost token format, because the console and its documentation are not in this repo; Rust rehost takes a normal licence key (docs/ENTITLEMENT_CONTRACT.md).
+2. Start screen: static screen in index.html before any script, then StartScreen until boot READY; sign-in only after. PowerShell probe kept (native WMI would need unsafe bindings; byte-identical machine ID unproven). No check removed.
+3. Window opens maximized; sign-in scrolls inside its own box. The stray scrollbar was not reproduced in Chromium (12 sizes); needs the Owner's look on Windows.
+4. Document flow (`core/src/docflow.rs`, command `doc_flow`, "Flow" buttons): read-only, rights checked per document in Rust, hidden documents counted not shown. Limit: payment allocations are never written by the app, so payments show no links.
+5. Shared list (DataTable): filter, sort, totals, CSV with formula-injection guard; on TS04 invoices, TI01 stock, expiry and blocked batches. One existing source-shape assertion in `localtime.build.test.ts` was rewritten for the new markup (same intent, label and formatter checked together).
+6. Blocked-post messages on bill, return, closing, vouchers, PO save/approve, GRN, urgent GRN, supplier return, write-off, cycle-count approve; Ctrl+S shows the reason.
+8. Auto-lock after 5 idle minutes via the existing lock; draft flushed first, bill kept under the Lock Shield. Unused `src/screens/moduleIcon.tsx` deleted (no importer).
 
-| Item | Code (file:line) | What changed | Test first |
-|---|---|---|---|
-| F5 (C2) | `core/src/app.rs:134` `tax_mode_mismatch`, `:705` `check_tax_mode`, `:719` `ensure_tax_mode_consistent`, `:603` start-up; `pos.rs:584,626` quote/post; `sync.rs:1105` after a sync pull | Pricing refused (PostingBlocked) when `app_settings.tax_inclusive` disagrees with the licence tax mode; one `PRICING_REFUSED_TAX_MODE_MISMATCH` audit row per change; the setting is never changed automatically | `tests/r2b0_pkr_baseline.rs` target test un-ignored: failed (quote billed Rs 12.00), passes; `tests_f5_tax_mode.rs` sync case failed without the sync line |
-| A1 | `core/src/verifier.rs:145` | New verifier check `RETURNS`: cached `sales_items.returned_ea` = Σ `customer_return_items` | `tests_reconcile.rs` a1: tamper undetected before, detected after |
-| A2 | headers vs lines | test only | passed first run, both tax modes |
-| A3 | TF04 tax per shop day | test only | passed first run (8 shop days, both modes) for sales tax; **"minus the return share" NOT built**: TF04 does not subtract it today and adding it changes TF04 and `pkr_golden.txt`; needs the Owner |
-| A4 | documents vs movements | test only | passed first run (INV, GRN incl. FOC, RET-INV) |
-| A5 | `core/src/reports.rs:418` `vouchers_outside_closing`; Tauri `rpt_outside_closing`; `Reports.tsx` card | Owner-only "Not in any closing" total per shop day | failed first (function missing) |
-| A6 | `shift::expected_for` | test only | passed first run |
-| A7 | GRN total vs ledger | test only | passed first run (incl. urgent GRN) |
-| F2 | `core/src/grn.rs:460-475` | Urgent receive by a non-Owner needs the Owner PIN (own step, `OWNER_APPROVAL` `URGENT_PO`); PO `approved_by` = Owner | `tests_f2_urgent.rs` 3 of 4 failed first |
-| F3 | `core/src/pos.rs:1061-1075` | Reprint by a user without `tx_view_sales` only for own invoices in an OPEN shift | `tests_f3_reprint.rs` failed first |
-| F6 | `src/lib/denominations.build.test.ts` | Rust `shift::DENOMINATIONS` = `tf.ts` = DEMO list | passed first run; a manual drift of `tf.ts` made it fail (reverted) |
-| F7 | `src/lib/shopday.ts` header | comment corrected | `shopday.comment.build.test.ts` failed first |
-| F8 | `core/migrations/0008_immutability_guards.sql`, `migrations.rs` 5.2.7 | 10 BEFORE triggers (non-draft POs and lines, completed counts, recalls) | `tests_f8_triggers.rs` failed first; includes an upgrade of an existing database |
-| F1 | `core/src/custret.rs:223-224` | Non-Owner cash refund on an invoice they billed needs the Owner PIN even with `pos_return` (`CUSTOMER_RETURN_OWN_CASH`) | `tests_f1_self_return.rs` failed first |
-| F4 | `core/src/returns.rs:66` `pin_limit_paisa`, `:75` `paid_value`, check before and inside the posting; `settings.rs:300` setter; `migrations/0009_supplier_return_pin_limit.sql` 5.2.8 | Non-Owner supplier return with paid value above the limit (default 500000 paisa = Rs 5,000) needs the Owner PIN (`OWNER_APPROVAL` `SUPPLIER_RETURN`); limit set by Owner + PIN, audit "old -> new paisa"; TM04 PIN box, TV09 field | `tests_f4_supplier_return.rs` failed first (compile: no PIN parameter, no setting); includes an upgrade test |
-| F9 | `docs/F9_DAY_CLOSE_PLAN.md` | plan only, no code | n/a |
-| Dependabot | `.github/dependabot.yml` | `open-pull-requests-limit: 0` for github-actions, npm, cargo; existing Dependabot PRs not touched | YAML parsed |
+## Gates on 2072148
+cargo fmt --all --check 0; cargo clippy --workspace --all-targets -D warnings 0; cargo test --workspace 0 (323 passed, 0 failed; full-scale perf run is opt-in and was run separately); npm run lint 0; npm test 0 (186 passed); npm run build 0. pkr_golden.txt unchanged.
+NOT run: Windows build/installer, real Windows machine-ID check, GitHub CI result (pending at write time), manual UI walk-through in the desktop app.
 
-Tests changed because a rule changed (not weakened): `tests_stage3.rs` urgent test now proves refusal without the PIN
-and approval by the Owner; `tests_m2_clock.rs` and `tests_seed.rs` pass the Owner PIN where F1 now needs it; callers of
-`post_supplier_return` pass `""` (Owner); migration version lists add 5.2.7 and 5.2.8. `tests_audit.rs` b1 allowlist
-adds `app.rs check_tax_mode` (its own audit savepoint). No test deleted, skipped or ignored.
-
-## Gates (final code commit `6f08107`, Linux container)
-- `cargo fmt --all --check` 0; `cargo clippy --workspace --all-targets -- -D warnings` 0; `cargo test --workspace` 0
-  (app 13; core 294 passed + 8 ignored; r2b0 9 passed + 3 ignored: one ignore fewer than before, the F5 target test now runs).
-- `npm run lint` 0; `npm test` 0 (35 files, 161 tests); `npm run build` 0.
-- `pkr_golden.txt`: not in the diff (`git diff --quiet` 0).
-
-## NOT run / not proven
-- Windows CI and the installer job (run on the PR), any run on a real Windows PC, the new screens' look on the shop PC.
-- The DEMO preview has no handler for supplier returns or urgent receive (as before), so those two PIN boxes are not
-  exercised in the browser preview.
-
-## Risks and what needs the Owner
-1. A3 return share: TF04 tax does not subtract returns; changing it changes reports and `pkr_golden.txt` (Owner decision).
-2. F4 limit is per return document and per counter (not LAN-synced): a large return can be split into small ones, and
-   each counter keeps its own limit (default Rs 5,000 everywhere). Free goods (FOC) count as 0.
-3. F5 is checked at start-up and after each sync, not after an in-session raw database edit (caught at next start-up).
-4. F8: a LAN sync row that would change a guarded record is now refused by the database and quarantined.
-5. F9 needs the Owner's answers to the four questions in the plan before any code.
-
-## Patch
-- `audit/gap-report-c.patch` = `git format-patch --stdout 9070988..238fcae58a7a4097f292e6d480297beaff43eb0e` (18 commits). SHA-256 `148b709b383c8a36e294b5c2b1e438824d0d8ec5c946d03298aa1860d73180bd`.
-
-## Status after push (11 Dec 2026)
-- Done: every item above is committed and pushed on `claude/brave-tesla-q3586c`, which contains the latest `main`
-  (`9070988`, PR #33 merged); draft PR #34 is open with base `main`. Nothing is merged.
-- CI on PR #34 did NOT run: GitHub refused to start the jobs ("recent account payments have failed or your spending
-  limit needs to be increased"). This is a billing block, not a test failure; fixing it needs the Owner (spending).
-  The Windows installer job was skipped for the same reason.
-- Left: green CI on PR #34 after the billing is fixed; Owner decisions on A3 return share, F4 split-return risk, and
-  the four F9 questions; a real Windows PC test. The patch above covers the code; this status note is after it.
+## Needs the Owner
+Look at items 3 and 6 on the Windows PC; approve or reject TF04 at ~0.75 s for a year of 100k bills; vendor console rehost format check needs its documentation; merge decision. Item 9 not started (waits for the Owner).
