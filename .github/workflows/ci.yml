@@ -112,7 +112,7 @@ jobs:
 
       - name: Build installer (and draft release on version tags)
         id: tauri
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           # Only a v* tag gets the token; tauri-action needs it only to create/upload a release.
           GITHUB_TOKEN: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.GITHUB_TOKEN || '' }}
