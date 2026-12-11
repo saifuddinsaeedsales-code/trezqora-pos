@@ -592,7 +592,14 @@ const handlers: Record<string, (a: Args) => unknown> = {
     const { counter: _c, ...rest } = h;
     return rest;
   },
-  pos_reprint: (a) => { const k = String(a.invoiceNumber ?? "").toUpperCase(); REPRINTS[k] = (REPRINTS[k] ?? 0) + 1; return receipt(k); },
+  pos_reprint: (a) => {
+    const k = String(a.invoiceNumber ?? "").toUpperCase();
+    // F3: same rule as Rust: without tx_view_sales, only the bills of your own open shift.
+    const inv = INVOICES.find((i) => i.invoiceNumber === k);
+    if (inv && !viewSales() && !(inv.cashier === me().fullName && openShift() !== null && inv.shiftId === openShift()?.id)) fail("you can reprint only the bills of your own open shift; ask the Owner");
+    REPRINTS[k] = (REPRINTS[k] ?? 0) + 1;
+    return receipt(k);
+  },
   pos_line_cancel: () => undefined,
   cust_search: (a) => {
     const t = String(a.text ?? "").toLowerCase();
