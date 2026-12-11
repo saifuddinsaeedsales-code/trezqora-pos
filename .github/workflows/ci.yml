@@ -168,6 +168,8 @@ jobs:
             if (-not (Select-String -Path $log -SimpleMatch $c.Expect -Quiet)) { Write-Host "SELF-TEST FAIL: fault $($c.Fault) did not report '$($c.Expect)'"; exit 1 }
             Write-Host "SELF-TEST OK: fault $($c.Fault) failed as expected (exit $code)"
           }
+          # The child runs exited 1 on purpose; do not let that become this step's exit code.
+          exit 0
 
       - name: Installer smoke check (install, run 30 s, close, uninstall)
         shell: pwsh

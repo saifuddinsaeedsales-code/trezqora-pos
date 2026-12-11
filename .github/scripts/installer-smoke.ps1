@@ -15,7 +15,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Product = 'TREZQORA'
-$ExeName = "$Product.exe"
+# The installed binary keeps the Cargo package name (src-tauri/Cargo.toml: trezqora-app), not the product name.
+$ProcName = 'trezqora-app'
+$ExeName = "$ProcName.exe"
 $DefaultDir = Join-Path $env:LOCALAPPDATA $Product
 $UninstallKeys = @(
     "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
@@ -47,7 +49,7 @@ function Get-InstallDir {
 }
 
 function Stop-App {
-    Get-Process -Name $Product -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-Process -Name $ProcName -ErrorAction SilentlyContinue | ForEach-Object {
         [void]$_.CloseMainWindow()
         if (-not $_.WaitForExit(10000)) { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
     }
@@ -130,7 +132,7 @@ try {
         $app.WaitForExit(15000) | Out-Null
     }
     Stop-App
-    if (Get-Process -Name $Product -ErrorAction SilentlyContinue) { Fail 'app is still running after close' }
+    if (Get-Process -Name $ProcName -ErrorAction SilentlyContinue) { Fail 'app is still running after close' }
     Step 'app closed'
 
     # 5. Silent uninstall, then the program files must be gone.
