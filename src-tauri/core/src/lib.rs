@@ -96,6 +96,8 @@ mod tests_m3_restore;
 #[cfg(test)]
 mod tests_m4_audit;
 #[cfg(test)]
+mod tests_perf_scale;
+#[cfg(test)]
 mod tests_r0;
 #[cfg(test)]
 mod tests_r2a;
