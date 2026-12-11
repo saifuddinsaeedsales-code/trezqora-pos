@@ -186,10 +186,22 @@ fn license_plan_limits_and_unconfigured_vendor_key() {
     );
     let ok_trial = license_for(&f.sk, &m, "TRIAL_7D", "2026-12-01", "2026-12-08");
     assert!(license::verify_license(&f.pk, &ok_trial, &m, "2026-12-02").is_ok());
-    // the shipped placeholder key must refuse everything until the vendor key is pasted in
+    // an all-zero (unconfigured) key must refuse everything
     assert_eq!(
-        license::parse_public_key(license::VENDOR_PUBLIC_KEY_HEX).unwrap_err(),
+        license::parse_public_key("0000000000000000000000000000000000000000000000000000000000000000").unwrap_err(),
         license::LicenseError::VendorKeyNotConfigured
+    );
+    // the embedded vendor public key is the Owner's key, parses, is not the test key,
+    // and refuses a licence signed with the test key
+    assert_eq!(
+        license::VENDOR_PUBLIC_KEY_HEX,
+        "fb39343fb602e9bae6be14e7181877ef88fd4f9144edff5ef833b35f5e5894f5"
+    );
+    let vendor_pk = license::parse_public_key(license::VENDOR_PUBLIC_KEY_HEX).expect("vendor public key must parse");
+    assert_ne!(vendor_pk.to_bytes(), f.pk.to_bytes());
+    assert_eq!(
+        license::verify_license(&vendor_pk, &ok_trial, &m, "2026-12-02").unwrap_err(),
+        license::LicenseError::BadSignature
     );
 }
 
