@@ -3,6 +3,7 @@ import { api, message } from "../lib/api";
 import { tv, validAddress, validPairingCode, type Found } from "../lib/tv";
 import TrezqoraLogo from "../brand/TrezqoraLogo";
 import { useApp } from "../store/app";
+import { RestoreFromBackup } from "./Recovery";
 
 const empty = {
   license_key: "", pharmacy_name: "", pharmacy_address: "", pharmacy_phone: "",
@@ -17,7 +18,7 @@ export default function Wizard() {
   const [err, setErr] = useState("");
   const [code, setCode] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  const [mode, setMode] = useState<"new" | "join">("new");
+  const [mode, setMode] = useState<"new" | "join" | "restore">("new");
   const set = (k: keyof typeof empty) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
 
   async function submit(e: React.FormEvent) {
@@ -61,8 +62,23 @@ export default function Wizard() {
       <div className="mb-2 flex w-full justify-center"><TrezqoraLogo size="lg" /></div>
       <button type="button" onClick={() => setMode("new")} className={`rounded px-3 py-1 text-sm ${mode === "new" ? "bg-primary font-bold text-on-primary" : "border bg-card"}`}>New shop</button>
       <button type="button" onClick={() => setMode("join")} className={`rounded px-3 py-1 text-sm ${mode === "join" ? "bg-primary font-bold text-on-primary" : "border bg-card"}`}>Join an existing shop (extra counter)</button>
+      <button type="button" onClick={() => setMode("restore")} className={`rounded px-3 py-1 text-sm ${mode === "restore" ? "bg-primary font-bold text-on-primary" : "border bg-card"}`}>Restore from backup</button>
     </div>
   );
+  // Blueprint 1.9: a new PC restores the shop's backup with the recovery code (no vendor needed for the data); the
+  // licence is then moved to this PC on the next screen (rehost: recovery code + licence for this machine ID).
+  if (mode === "restore") {
+    return (
+      <>
+        {switcher}
+        <div className="mx-auto my-4 max-w-xl space-y-3 tz-section text-sm">
+          <h1 className="text-xl font-bold">Restore from backup</h1>
+          <p className="text-xs">For a new or repaired computer. You need the backup file and the Owner recovery code. After the restore, TREZQORA asks for a licence issued for this computer (Machine ID: <b>{status?.machineId}</b>).</p>
+          <RestoreFromBackup />
+        </div>
+      </>
+    );
+  }
   if (mode === "join") return <>{switcher}<JoinShop onCode={setCode} machineId={status?.machineId ?? null} /></>;
 
   return (
