@@ -6,9 +6,10 @@ use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// Vendor public key (64 hex chars). All zeros means "not configured": run
-/// `trezqora-keygen init-keys` (vendor machine), then paste the printed public key here.
-pub const VENDOR_PUBLIC_KEY_HEX: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+/// Vendor Ed25519 public key (64 hex chars). It comes from the offline vendor console kept
+/// outside this repo; the matching private key never enters this repo or any client build.
+/// An all-zero key would mean "not configured" and refuse every licence.
+pub const VENDOR_PUBLIC_KEY_HEX: &str = "fb39343fb602e9bae6be14e7181877ef88fd4f9144edff5ef833b35f5e5894f5";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LicenseError {

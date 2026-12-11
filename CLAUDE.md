@@ -28,7 +28,7 @@ After the stages (details and dates in `DECISIONS.md`):
 - Done: UI Rounds 1-4, Capsule Round, Audit Fix Round (accepted 8 Dec 2026), CP-30 (draft bill resume), R0 (indexes, off-lock backup/verifier/Auto-PO, scheduled backup, retention), R1 (TV09 Settings, LD-4 English receipts for new installs, shop timezone), R2-A (signed entitlements; LD-3 approved for R2-A only), day-cut fix, shop-local time display.
 - Done from `docs/PRINCIPLES_GAP_REPORT.md` section (c): M1 (cash expense: Owner PIN for non-Owner, drawer cap), M2 (in-session clock rollback: one WARNING + `CLOCK_WARNING`, no bill before shift open), M3 (restore refuses a backup that would drop posted records), M4 (before/after values in `MEDICINE_UPDATED` / `SUPPLIER_UPDATED` change logs).
 - Launch scope (Owner decision 11 Dec 2026): Pakistan only. R2-B (AED/SAR) is removed from the roadmap and its PR #28 is to be closed unmerged. R2-C (EXCLUSIVE tax mode) and R3 move to after launch; R3 is not defined anywhere in this repo yet.
-- Keygen: the Owner says a keygen exists outside this repo; its compatibility with `docs/ENTITLEMENT_CONTRACT.md` is not yet checked (roadmap item 5).
+- Keygen: the offline HTML vendor console (outside this repo, password-protected key file) replaces the Rust `trezqora-keygen`; the vendor public key is embedded in `license.rs` (11 Dec 2026). Its compatibility with `docs/ENTITLEMENT_CONTRACT.md` is not yet checked (roadmap item 5).
 - On hold / awaiting the Owner: LD-4 migration of existing installs' receipt language (plan named in `DECISIONS.md`; that file is not in this repo), CI actions pinned to commit SHAs before first release (open item).
 
 ## Working rules until launch
