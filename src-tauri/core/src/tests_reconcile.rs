@@ -543,6 +543,7 @@ fn a7_each_grn_total_equals_its_supplier_ledger_credit_and_its_paid_lines_at_cos
                 cost_per_ea_paisa: 1_234,
                 mrp_per_ea_paisa: 2_000,
             }],
+            owner_pin: String::new(),
         },
         &f.now(),
     )

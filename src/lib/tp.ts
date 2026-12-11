@@ -27,7 +27,8 @@ export interface GrnLineInput {
 }
 export interface GrnInput { poId: number; supplierInvoiceNo: string; lines: GrnLineInput[] }
 export interface UrgentLineInput extends Omit<GrnLineInput, "poItemId"> { medicineId: number }
-export interface UrgentInput { supplierId: number; supplierInvoiceNo: string; lines: UrgentLineInput[] }
+/** `ownerPin`: F2, needed when the receiver is not the Owner (Rust checks it). */
+export interface UrgentInput { supplierId: number; supplierInvoiceNo: string; lines: UrgentLineInput[]; ownerPin: string }
 export interface GrnResult {
   grnId: number; grnNumber: string; poNumber: string; poStatus: string; totalCostPaisa: number; batchIds: number[]; coldChainItems: string[];
 }

@@ -180,13 +180,15 @@ function Urgent({ onError }: ErrProps) {
   const [invoice, setInvoice] = useState("");
   const [rows, setRows] = useState<UrgentRow[]>([]);
   const [done, setDone] = useState<GrnResult | null>(null);
+  const isOwner = useApp((s) => s.status?.user?.role === "OWNER");
+  const [pin, setPin] = useState("");
   useEffect(() => { tp.suppliers().then(setSuppliers).catch((e) => onError(message(e))); }, [onError]);
   async function add(id: number) {
     try { const m = await td.get(id); setRows((rs) => [...rs, { ...blankRow(0), medicineId: id, label: `${m.brandName} ${m.strength}`, eaPerBox: m.eaPerBox }]); }
     catch (e) { onError(message(e)); }
   }
   const parsed = rows.map((r) => parseRow(r, r.eaPerBox));
-  const ok = supplierId > 0 && rows.length > 0 && parsed.every((p) => p.problems.length === 0);
+  const ok = supplierId > 0 && rows.length > 0 && parsed.every((p) => p.problems.length === 0) && (isOwner || pin !== "");
   useUnsaved("urgent GRN", rows.length > 0 || invoice.trim() !== "");
   async function post() {
     try {
@@ -196,13 +198,14 @@ function Urgent({ onError }: ErrProps) {
           medicineId: row.medicineId, batchNumber: row.batch.trim(), expiry: row.expiry.trim(), drapSerial: row.serial.trim(),
           receivedEa: parsed[i].paid, receivedFocEa: parsed[i].foc, costPerEaPaisa: parsed[i].cost, mrpPerEaPaisa: parsed[i].mrp,
         })),
+        ownerPin: isOwner ? "" : pin,
       });
-      setDone(r); setRows([]); setInvoice(""); onError("");
-    } catch (e) { onError(message(e)); }
+      setDone(r); setRows([]); setInvoice(""); setPin(""); onError("");
+    } catch (e) { setPin(""); onError(message(e)); }
   }
   return (
     <div className="tz-section text-sm">
-      <p className="mb-2 text-muted">For stock that arrives without a PO. An URGENT PO is created and approved in your name, then received. The Owner sees it in the audit log.</p>
+      <p className="mb-2 text-muted">{isOwner ? "For stock that arrives without a PO. An URGENT PO is created and approved in your name, then received. It is recorded in the audit log." : "For stock that arrives without a PO. An URGENT PO is created, approved with the Owner PIN, then received. It is recorded in the audit log."}</p>
       <div className="mb-2 flex gap-2">
         <select className={input} value={supplierId} onChange={(e) => setSupplierId(Number(e.target.value))}>
           <option value={0}>Choose supplier…</option>
@@ -223,7 +226,10 @@ function Urgent({ onError }: ErrProps) {
           ))}
         </tbody>
       </table>
-      <button className={`${btn} mt-2`} disabled={!ok} onClick={() => void post()}>Post urgent GRN</button>
+      <div className="mt-2 flex items-center gap-2">
+        {!isOwner && <PinBox pin={pin} setPin={setPin} />}
+        <button className={btn} disabled={!ok} onClick={() => void post()}>Post urgent GRN</button>
+      </div>
       {done && <ResultNote r={done} />}
     </div>
   );

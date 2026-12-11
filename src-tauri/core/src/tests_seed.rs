@@ -976,6 +976,7 @@ fn wf_q_cashier_is_refused_every_owner_only_action() {
                     cost_per_ea_paisa: 1,
                     mrp_per_ea_paisa: 2,
                 }],
+                owner_pin: String::new(),
             },
             &now,
         ),
@@ -1126,6 +1127,7 @@ fn edge_cases_on_the_seed_are_refused_and_change_nothing() {
                 cost_per_ea_paisa: 100,
                 mrp_per_ea_paisa: 150,
             }],
+            owner_pin: String::new(),
         },
         &f.now(),
     )

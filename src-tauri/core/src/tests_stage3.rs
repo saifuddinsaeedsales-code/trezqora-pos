@@ -382,7 +382,7 @@ fn grn_rolls_back_completely_on_failure() {
 }
 
 #[test]
-fn urgent_local_purchase_creates_an_approved_po_by_the_receiver() {
+fn urgent_local_purchase_creates_a_po_approved_by_the_owner_pin() {
     let f = fx();
     let sup = supplier(&f, "Corner Wholesale");
     let a = medicine(&f, "Panadol", false, "ROOM_15_25C");
@@ -399,12 +399,22 @@ fn urgent_local_purchase_creates_an_approved_po_by_the_receiver() {
             cost_per_ea_paisa: 170,
             mrp_per_ea_paisa: 200,
         }],
+        owner_pin: String::new(),
     };
     assert!(matches!(
         grn::post_urgent(&f.ctx, &f.cashier, &input, &f.now()),
         Err(CoreError::Forbidden(_))
     ));
     let rcv = staff(&f, "store", r#"{"tm_grn":true}"#);
+    // F2: a receiver who is not the Owner can no longer approve their own urgent PO; the Owner PIN approves it.
+    assert!(grn::post_urgent(&f.ctx, &rcv, &input, &f.now())
+        .unwrap_err()
+        .to_string()
+        .contains("Owner PIN"));
+    let input = UrgentInput {
+        owner_pin: OWNER_PIN.into(),
+        ..input
+    };
     let g = grn::post_urgent(&f.ctx, &rcv, &input, &f.now()).unwrap();
     assert_eq!(g.po_status, "COMPLETED_LOCKED");
     let (ty, by): (String, i64) = f
@@ -416,7 +426,7 @@ fn urgent_local_purchase_creates_an_approved_po_by_the_receiver() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!((ty.as_str(), by), ("URGENT_AUTO", rcv.id));
+    assert_eq!((ty.as_str(), by), ("URGENT_AUTO", f.owner.id));
     assert_eq!(q(&f, "SELECT count(*) FROM audit_log WHERE event_type = 'URGENT_PO_CREATED'"), 1);
     // Cashier view hides cost.
     let v = grn::get_by_number(&f.ctx, &rcv, &g.grn_number).unwrap();
