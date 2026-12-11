@@ -1,0 +1,639 @@
+From 4a0daa2f7c3f5312ec7ef39c5bfc89bc52d33f40 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 09:58:42 +0000
+Subject: [PATCH] Windows PC fixes: single instance, masked PIN reset, TD01 and
+ login layout
+
+- Single instance: exclusive File::try_lock on %LOCALAPPDATA%\TREZQORA\instance.lock
+  before the Tauri builder; a second start brings the open window forward
+  (approved windows crate, Windows only) and exits before the database or
+  workers; any other lock error opens the app normally.
+- TV01 Reset PIN: themed Dialog with two masked numeric fields instead of
+  window.prompt; server checks unchanged.
+- TD01: label gap so the focus ring clears "Generic formula"; no trailing
+  dot when Company is empty (dotJoin).
+- Login: padding instead of a collapsing top margin removes the scrollbar.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVomKd2WhyX8eM6BWy2
+---
+ DECISIONS.md                     |   1 +
+ audit/LAST_RUN.md                |  49 ++++++----
+ src-tauri/Cargo.lock             |   1 +
+ src-tauri/Cargo.toml             |   4 +
+ src-tauri/src/lib.rs             |  13 +++
+ src-tauri/src/single_instance.rs | 149 +++++++++++++++++++++++++++++++
+ src/lib/resetPin.build.test.ts   |  29 ++++++
+ src/lib/td.test.ts               |  13 ++-
+ src/lib/td.ts                    |   5 ++
+ src/lib/td01.build.test.ts       |  17 ++++
+ src/lib/tv.test.ts               |  12 ++-
+ src/lib/tv.ts                    |   7 ++
+ src/screens/Login.tsx            |   5 +-
+ src/screens/Td01.tsx             |  18 ++--
+ src/screens/Tv01.tsx             |  37 +++++++-
+ 15 files changed, 326 insertions(+), 34 deletions(-)
+ create mode 100644 src-tauri/src/single_instance.rs
+ create mode 100644 src/lib/resetPin.build.test.ts
+ create mode 100644 src/lib/td01.build.test.ts
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index e512578..c19b2e9 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -161,3 +161,4 @@
+ - 2026-12 (CI installer smoke check): after the NSIS installer is built on windows-latest, CI installs it silently (`/S`), checks the app and uninstaller exist, starts the app, requires it still running after 30 s, closes it, uninstalls silently and requires the app binary `trezqora-app.exe` (the installed binary keeps the Cargo package name; the first CI run showed this), `uninstall.exe` and the uninstall registry entry to be gone (script `.github/scripts/installer-smoke.ps1`). A self-test first proves the check fails when the app is missing or exits early. `workflow_dispatch` can now run the installer job on any branch; pull requests still skip it; only a `v*` tag passes a release tag and the token to tauri-action, so a branch run never creates a release. Not proven: licence setup, printing, LAN, restore, a real user's PC. The shop data folder `%LOCALAPPDATA%\TREZQORA\Data` sits inside the default install folder and is kept on uninstall by design.
+ - FBR optional module, safety gates only (Owner decision 11 Dec 2026; changes the 7 Dec 2026 Stage 6 FBR switch): `tv::set_compliance` refuses FBR OFF to ON unless the licence has the `FBR` module AND an FBR connector exists. No connector exists, so every build refuses today; connector availability is a compile-time `false` outside tests (`test_seams::fbr_connector_available`), not a setting, database value or environment variable. FBR ON to OFF and DRAP/SRB saves are never blocked. A database already ON stays ON (no migration): sales keep being marked FBR PENDING and queued, nothing is sent, the Owner can turn it OFF, and once OFF it cannot be turned ON again. TV01 shows the switch as "Not available" with an English reason. No connector, HTTP client, dependency or migration.
+ - 2026-12 (vendor public key, Owner decision 11 Dec 2026): the offline HTML vendor console (kept outside this repo, private key in a password-protected key file held by the Owner) replaces the Rust `trezqora-keygen`; the vendor PUBLIC key `fb39343fb602e9bae6be14e7181877ef88fd4f9144edff5ef833b35f5e5894f5` is now embedded as `VENDOR_PUBLIC_KEY_HEX` in `license.rs` (supersedes the zero placeholder in the Stage 1 line). No private key was created, requested or read; console compatibility with `docs/ENTITLEMENT_CONTRACT.md` is still unchecked.
++- 2026-12 (Windows PC fixes, single instance): before the Tauri builder runs, the app takes an exclusive std `File::try_lock` on `%LOCALAPPDATA%\TREZQORA\instance.lock` (the holder also writes its process id to `instance.pid`). A second start that finds the lock held brings the running window forward (approved `windows` crate, Blueprint 1.10, Windows-only dependency, feature `Win32_UI_WindowsAndMessaging`) and exits without opening the database or starting workers; any other lock error, or no `LOCALAPPDATA`, opens the app normally so the shop is never blocked. The OS frees the lock on exit or crash. Per Windows user, not per PC; the two small files stay in the install folder after uninstall, like the Data folder.
+diff --git a/audit/LAST_RUN.md b/audit/LAST_RUN.md
+index 83d50c6..aef7350 100644
+--- a/audit/LAST_RUN.md
++++ b/audit/LAST_RUN.md
+@@ -1,29 +1,40 @@
+-# LAST RUN: embed the vendor PUBLIC key (11 Dec 2026)
++# LAST RUN: Windows PC fixes (11 Dec 2026)
+ 
+-Branch `claude/blissful-curie-0iz0ea` from main `baaf4a8`. Owner instruction 11 Dec 2026. Only the public key below was used; the earlier keys the Owner mentioned were never used on this branch.
++Branch `claude/determined-bohr-sl4ird` (new, from latest) main `ee5ba61`. Five issues found on a real Windows PC; only these were changed.
+ 
+-## Code read first
+-- `src-tauri/core/src/license.rs:9-11` (before): `VENDOR_PUBLIC_KEY_HEX` was the all-zero placeholder, doc comment pointed to `trezqora-keygen init-keys`.
+-- `license.rs:57-64` `parse_public_key` refuses all-zero / bad hex with `VendorKeyNotConfigured`; `license.rs:67-73` `vendor_public_key` (debug builds may still override with `TREZQORA_DEV_PUBKEY_HEX`, unchanged).
+-- Callers of `vendor_public_key()`: `src-tauri/src/commands.rs:102,137,378,387,398,412`, `src-tauri/src/state.rs:81`, `src-tauri/src/tv_cmd.rs:518` (unchanged).
+-- `src-tauri/core/src/tests.rs:178-194` `license_plan_limits_and_unconfigured_vendor_key` asserted the shipped key was unconfigured.
++## Code read first (main `ee5ba61`)
++1. Single instance: `src-tauri/src/lib.rs:14-23` `run()` built Tauri at once; `setup` resolved paths (`state.rs:54-68`, `%LOCALAPPDATA%\TREZQORA`), managed `AppState` and started the LAN and backup workers. Nothing stopped a second process.
++2. Reset PIN: `src/screens/Tv01.tsx:78` used `window.prompt` (PIN in clear text). Themed `Dialog` at `src/screens/ui.tsx:94-124`, masked `PinBox` at `ui.tsx:149-151`. Server check: `src-tauri/core/src/tv.rs:295-307` (`auth::validate_pin`, `auth.rs:113`, Owner PIN, audit `CASHIER_PIN_RESET`).
++3. TD01 focus ring: `src/screens/Td01.tsx:113,116,127,130,139,141` labels `flex flex-col` with no gap; `src/index.css:71` ring is 3px + 2px offset, so it covered the bottom ~4 px of every label in the form ("Generic formula" at `Td01.tsx:124`).
++4. TD01 trailing "·": `Td01.tsx:168` detail line and `Td01.tsx:73` search list joined `manufacturer` with a fixed " · ".
++5. Login scrollbar: `src/screens/Login.tsx:33` form `mt-[10vh]`; `src/index.css:60` makes html/body/#root 100% high, and the top margin collapsed through `#root` onto `<body>`, adding 10vh of scroll in the desktop build (no DEMO label above the form there).
+ 
+ ## What changed
+-- `license.rs`: `VENDOR_PUBLIC_KEY_HEX = fb39343fb602e9bae6be14e7181877ef88fd4f9144edff5ef833b35f5e5894f5`; doc comment says it comes from the offline vendor console outside this repo.
+-- `tests.rs` (Owner-approved change to this one test): the refusal check now uses a literal 64-zero string; new assertions: the constant equals the key above, it parses, it differs from the test key, and a licence signed with the test key is refused with `BadSignature`. All earlier assertions kept.
+-- `DECISIONS.md`: one line (offline HTML vendor console replaces Rust `trezqora-keygen`; public key embedded). `CLAUDE.md` Status keygen line updated.
+-- No dependency, schema, UI or migration change. No private key created, requested or read.
++1. New `src-tauri/src/single_instance.rs`: `acquire(dir)` creates the folder, opens `instance.lock`, `File::try_lock()`; `WouldBlock` = second instance, any other error = open normally. Holder writes its pid to `instance.pid`. `focus_existing(pid)` (Windows only) finds the pid's visible unowned top-level window, restores it if minimised and calls `SetForegroundWindow`. `lib.rs` `run()` does this before `tauri::Builder`, and on a second instance returns before the database, `AppState` or any worker. `Cargo.toml`: `[target.'cfg(windows)'.dependencies] windows = 0.62` (Blueprint 1.10 approved crate, already in `Cargo.lock` as a Tauri dependency; the lock gains one edge, no new package). `DECISIONS.md`: one line.
++2. `Tv01.tsx`: `ResetPinDialog` in the themed `Dialog`, two fields (New PIN, Repeat), `type=password`, `inputMode=numeric`, `autoComplete=off`, digits only, max 6; both cleared on Cancel, Esc and after Save. New `pinResetProblem` (`src/lib/tv.ts`) only checks "filled and equal"; the 4-6 digit rule, Owner PIN and audit stay in Rust, unchanged. Owner PIN still comes from the existing box at the top.
++3. `Td01.tsx` MedicineForm: the six field labels get `gap-1.5`, so the ring clears the label (whole form, so the grid rows stay aligned).
++4. New `dotJoin` (`src/lib/td.ts`) skips empty parts; used at `Td01.tsx:73` and `:168`. Text is unchanged when every part is filled.
++5. `Login.tsx`: the form sits in a wrapper with `pt-[10vh]` (padding does not collapse); the form's position is unchanged.
+ 
+-## Test first
+-- Before the `license.rs` change the test failed at `tests.rs:196`: left `000...000`, right `fb39...94f5` (expected reason). After: passes.
++## Tests first (each run and seen failing for the expected reason)
++- Rust `single_instance::tests::second_start_sees_the_lock_and_the_holder_pid` failed at "the first start must take the lock" (stub returned Unchecked); now passes. `a_lock_problem_never_blocks_the_shop` and `missing_or_garbled_pid_file_gives_no_pid` guard the other paths.
++- Vitest: `td.test.ts` dotJoin (failed: not a function), `td01.build.test.ts` (failed: manufacturer joined by hand; labels without gap), `tv.test.ts` pinResetProblem (failed: not a function), `resetPin.build.test.ts` (failed: `window.prompt` present, no dialog). All pass now.
++
++## Browser preview checks (Playwright on `npm run dev`, Chromium)
++- TD01 New medicine, Generic formula focused: ring top minus label text bottom was +4.03 px (overlap) at 1366x768, +3.55 at 1920x1080, +4.03 at 1280x720; after: -1.95, -4.88, -1.58, and -0.88 at 1024x768 (clear).
++- Login (DEMO label removed to match the desktop build): page scroll height 845 vs window 768 (scrollbar) at 1366x768, same +10vh at 1920x1080, 1280x720, 1024x768; after: equal at all four, form bottom unchanged.
++- TD01 medicine saved with empty Company: detail "Paracetamol · TABLET · ROOM_15_25C", list "Paracetamol · TABLET · 1x10" (no trailing dot).
++- TV01 Reset PIN: dialog opens, both fields password / numeric / autocomplete off, first focused, letters dropped, mismatch shows "The two PINs do not match", Esc closes, reopening shows both fields empty, Save closes the dialog and calls the backend (preview mock answers "nothing is saved").
+ 
+ ## Gates (Linux container, final tree)
+-- `cargo fmt --all -- --check`: 0. `cargo clippy --all-targets -- -D warnings` (workspace; GTK/WebKit dev libraries installed in the container only): 0. `cargo test` (workspace): 0 (core 268 passed, 8 ignored; app 7 passed; r2b0 baseline 8 passed, 4 ignored).
+-- `npm run lint`: 0. `npm test`: 0 (28 files, 131 tests). `npm run build`: 0.
++- `cargo fmt --check`: 0. `cargo clippy --all-targets -- -D warnings` (workspace; GTK/WebKit dev libraries installed in the container only): 0. `cargo test` (workspace): 0 (app 10 passed; core 268 passed, 8 ignored; r2b0 baseline 8 passed, 4 ignored).
++- Windows-only code: `cargo clippy --target x86_64-pc-windows-msvc --all-targets -- -D warnings` on a scratch crate holding `single_instance.rs`: 0 (compile/lint only, not run).
++- `npm run lint`: 0. `npm test`: 0 (30 files, 139 tests). `npm run build`: 0.
+ - `pkr_golden.txt`: unchanged (no diff against main).
+-- NOT run: Windows CI (runs on the PR), installer job, a real licence issued by the vendor console (no such licence was available), Windows PC.
++- NOT run: Windows CI (runs on the PR), installer job, two real starts on Windows, Windows PC test.
+ 
+ ## Risks / notes
+-- Release builds now accept licences signed by the matching private key; anyone holding that key file can issue licences, so the Owner must keep it offline and backed up. If it is lost, every future licence needs a new build with a new public key.
+-- Vendor console output format against `docs/ENTITLEMENT_CONTRACT.md` is still unchecked (roadmap item 5): a real console-issued licence should be tested next.
+-- `CLAUDE.md` non-negotiable "`trezqora-keygen` and the vendor private key never enter this repo" and older `DECISIONS.md` lines (Stage 1, R2-A) were left as history; the new line supersedes them.
++- Window focus is best effort: Windows can refuse `SetForegroundWindow` and only flash the taskbar button; a second start during the first one's start-up (no window yet) just exits. If two starts race, the second may read a stale `instance.pid`; it then focuses nothing or, very rarely, another program's window. It never opens the database.
++- The lock is per Windows user (`%LOCALAPPDATA%`); each Windows user already has a separate data folder.
++- `instance.lock` and `instance.pid` stay in `%LOCALAPPDATA%\TREZQORA` after uninstall (like `Data`); the installer smoke check only requires the program files to be gone.
++- Not proven here: the Windows-only focus code was compiled and clippy-checked for `x86_64-pc-windows-msvc` in a scratch crate (same file, same `windows` 0.62.2 features) but never run; the PR's Windows CI and a real Windows PC test are still needed.
+diff --git a/src-tauri/Cargo.lock b/src-tauri/Cargo.lock
+index 0d615a6..4f30e85 100644
+--- a/src-tauri/Cargo.lock
++++ b/src-tauri/Cargo.lock
+@@ -4272,6 +4272,7 @@ dependencies = [
+  "tauri-build",
+  "tokio",
+  "trezqora-core",
++ "windows",
+ ]
+ 
+ [[package]]
+diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
+index c4463a5..693b780 100644
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -26,6 +26,10 @@ trezqora-core = { path = "core" }
+ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+ tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
+ 
++# Blueprint 1.10 approved crate; here only to bring the already-open window forward (single instance).
++[target.'cfg(windows)'.dependencies]
++windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
++
+ [profile.release]
+ lto = "thin"
+ codegen-units = 1
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index b628aed..e2713a3 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -5,6 +5,7 @@ mod commands;
+ mod lan_net;
+ mod os;
+ mod settings_cmd;
++mod single_instance;
+ mod state;
+ mod tv_cmd;
+ 
+@@ -12,6 +13,18 @@ use state::AppState;
+ use tauri::Manager;
+ 
+ pub fn run() {
++    // One TREZQORA per Windows user: a second start brings the open window forward and exits before the
++    // database is opened or any worker starts. A lock problem never stops the shop from opening.
++    let lock_dir = single_instance::lock_dir();
++    let _instance = match lock_dir.as_deref().map(single_instance::acquire) {
++        Some(single_instance::Instance::Second) => {
++            if let Some(pid) = lock_dir.as_deref().and_then(single_instance::holder_pid) {
++                single_instance::focus_existing(pid);
++            }
++            return;
++        }
++        other => other,
++    };
+     tauri::Builder::default()
+         .setup(|app| {
+             let paths = state::resolve_paths(app.handle())?;
+diff --git a/src-tauri/src/single_instance.rs b/src-tauri/src/single_instance.rs
+new file mode 100644
+index 0000000..57bd830
+--- /dev/null
++++ b/src-tauri/src/single_instance.rs
+@@ -0,0 +1,149 @@
++//! One TREZQORA per Windows user (DECISIONS.md, Windows PC fixes, 11 Dec 2026). Before the Tauri builder runs, the
++//! app takes an exclusive lock (std `File::try_lock`) on `%LOCALAPPDATA%\TREZQORA\instance.lock`. A second start
++//! that finds the lock held brings the running window forward and exits without opening the database or starting
++//! workers. Any other lock problem (no folder, read-only disk, ...) never stops the shop from opening.
++use std::fs::{File, OpenOptions, TryLockError};
++use std::path::{Path, PathBuf};
++
++/// The lock file. The OS frees the lock when the holding process exits or crashes, so a stale file never blocks.
++pub const LOCK_FILE: &str = "instance.lock";
++/// The holder's process id, written after the lock is taken, so a second start can find the window to bring forward.
++pub const PID_FILE: &str = "instance.pid";
++
++pub enum Instance {
++    /// This process holds the lock; keep the file open for the life of the process.
++    First { _lock: File },
++    /// Another TREZQORA already holds the lock.
++    Second,
++    /// The lock could not be checked; the app opens normally.
++    Unchecked,
++}
++
++/// `%LOCALAPPDATA%\TREZQORA`, the same folder `state::resolve_paths` uses. `None` when the variable is not set.
++pub fn lock_dir() -> Option<PathBuf> {
++    std::env::var_os("LOCALAPPDATA").map(|v| PathBuf::from(v).join("TREZQORA"))
++}
++
++pub fn acquire(dir: &Path) -> Instance {
++    if std::fs::create_dir_all(dir).is_err() {
++        return Instance::Unchecked;
++    }
++    let file = match OpenOptions::new()
++        .read(true)
++        .write(true)
++        .create(true)
++        .truncate(false)
++        .open(dir.join(LOCK_FILE))
++    {
++        Ok(f) => f,
++        Err(_) => return Instance::Unchecked,
++    };
++    match file.try_lock() {
++        Ok(()) => {
++            // Best effort: without it a second start still exits, it just cannot bring this window forward.
++            let _ = std::fs::write(dir.join(PID_FILE), std::process::id().to_string());
++            Instance::First { _lock: file }
++        }
++        Err(TryLockError::WouldBlock) => Instance::Second,
++        Err(TryLockError::Error(_)) => Instance::Unchecked,
++    }
++}
++
++/// Process id of the instance that holds the lock, if it recorded one.
++pub fn holder_pid(dir: &Path) -> Option<u32> {
++    std::fs::read_to_string(dir.join(PID_FILE)).ok()?.trim().parse().ok()
++}
++
++/// Restores and brings forward the visible top-level window of process `pid`. Best effort: Windows may only
++/// flash the taskbar button if it refuses to change the foreground window.
++#[cfg(windows)]
++pub fn focus_existing(pid: u32) {
++    use windows::core::BOOL;
++    use windows::Win32::Foundation::{HWND, LPARAM};
++    use windows::Win32::UI::WindowsAndMessaging::{
++        EnumWindows, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE,
++    };
++
++    struct Search {
++        pid: u32,
++        found: Option<HWND>,
++    }
++    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
++        // SAFETY: `lparam` is the `&mut Search` passed to `EnumWindows` below, alive for the whole enumeration.
++        let search = unsafe { &mut *(lparam.0 as *mut Search) };
++        let mut owner_pid = 0u32;
++        // SAFETY: plain Win32 queries on a window handle supplied by `EnumWindows`.
++        unsafe {
++            GetWindowThreadProcessId(hwnd, Some(&mut owner_pid));
++            if owner_pid == search.pid && IsWindowVisible(hwnd).as_bool() && GetWindow(hwnd, GW_OWNER).is_err() {
++                search.found = Some(hwnd);
++                return BOOL(0);
++            }
++        }
++        BOOL(1)
++    }
++
++    let mut search = Search { pid, found: None };
++    // SAFETY: the callback only reads window data and writes into `search`, which outlives the call. The result
++    // is ignored on purpose: stopping early (window found) is reported as an error by EnumWindows.
++    unsafe {
++        let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize));
++        if let Some(hwnd) = search.found {
++            if IsIconic(hwnd).as_bool() {
++                let _ = ShowWindow(hwnd, SW_RESTORE);
++            }
++            let _ = SetForegroundWindow(hwnd);
++        }
++    }
++}
++
++#[cfg(not(windows))]
++pub fn focus_existing(_pid: u32) {}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn fresh(name: &str) -> PathBuf {
++        let d = std::env::temp_dir().join(format!("trezqora-single-{name}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&d);
++        d
++    }
++
++    #[test]
++    fn second_start_sees_the_lock_and_the_holder_pid() {
++        let dir = fresh("second");
++        let first = acquire(&dir);
++        assert!(matches!(first, Instance::First { .. }), "the first start must take the lock");
++        assert_eq!(holder_pid(&dir), Some(std::process::id()));
++        assert!(matches!(acquire(&dir), Instance::Second), "a second start must see the lock held");
++        drop(first);
++        assert!(
++            matches!(acquire(&dir), Instance::First { .. }),
++            "the lock is free again once the holder is gone"
++        );
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn a_lock_problem_never_blocks_the_shop() {
++        // The "folder" is a file, so the lock file cannot be created: the app must open normally.
++        let base = fresh("blocked");
++        std::fs::create_dir_all(&base).unwrap();
++        let not_a_dir = base.join("file");
++        std::fs::write(&not_a_dir, b"x").unwrap();
++        assert!(matches!(acquire(&not_a_dir.join("TREZQORA")), Instance::Unchecked));
++        assert!(matches!(acquire(&not_a_dir), Instance::Unchecked));
++        let _ = std::fs::remove_dir_all(&base);
++    }
++
++    #[test]
++    fn missing_or_garbled_pid_file_gives_no_pid() {
++        let dir = fresh("pid");
++        assert_eq!(holder_pid(&dir), None);
++        std::fs::create_dir_all(&dir).unwrap();
++        std::fs::write(dir.join(PID_FILE), b"not a number").unwrap();
++        assert_eq!(holder_pid(&dir), None);
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++}
+diff --git a/src/lib/resetPin.build.test.ts b/src/lib/resetPin.build.test.ts
+new file mode 100644
+index 0000000..6da2fda
+--- /dev/null
++++ b/src/lib/resetPin.build.test.ts
+@@ -0,0 +1,29 @@
++import { describe, expect, it } from "vitest";
++import { readFileSync } from "node:fs";
++
++/** Windows PC fix: the cashier PIN reset must never use window.prompt (clear text). It uses the themed Dialog. */
++const src = readFileSync(new URL("../screens/Tv01.tsx", import.meta.url), "utf8");
++const dlg = src.slice(src.indexOf("function ResetPinDialog"), src.indexOf("// end ResetPinDialog"));
++
++describe("TV01 Reset PIN", () => {
++  it("has no browser prompt anywhere in TV01", () => {
++    expect(src).not.toMatch(/window\.prompt|\bprompt\(/);
++  });
++  it("uses the themed Dialog with two masked, numeric fields and autocomplete off", () => {
++    expect(dlg.length).toBeGreaterThan(0);
++    expect(dlg).toContain("<Dialog");
++    const inputs = dlg.match(/<input[^>]*>/g) ?? [];
++    expect(inputs).toHaveLength(2);
++    for (const i of inputs) {
++      expect(i).toContain('type="password"');
++      expect(i).toContain('inputMode="numeric"');
++      expect(i).toContain('autoComplete="off"');
++    }
++    expect(dlg).toContain("pinResetProblem");
++  });
++  it("clears both fields when the dialog closes", () => {
++    const close = dlg.slice(dlg.indexOf("const close"), dlg.indexOf("const close") + 200);
++    expect(close).toMatch(/setPin\(""\)/);
++    expect(close).toMatch(/setAgain\(""\)/);
++  });
++});
+diff --git a/src/lib/td.test.ts b/src/lib/td.test.ts
+index f1ebc8a..7959bd4 100644
+--- a/src/lib/td.test.ts
++++ b/src/lib/td.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from "vitest";
+-import { bpToPercent, emptyMedicine, formatPaisa, medicineProblems, percentToBp } from "./td";
++import { bpToPercent, dotJoin, emptyMedicine, formatPaisa, medicineProblems, percentToBp } from "./td";
+ 
+ describe("percentToBp (integer math, half up)", () => {
+   it("whole and decimal", () => {
+@@ -36,3 +36,14 @@ describe("medicineProblems", () => {
+     expect(medicineProblems({ ...m, mlPerBottle: 60 })).toEqual([]);
+   });
+ });
++
++describe("dotJoin (TD01 detail lines, Windows PC fix)", () => {
++  it("never leaves a stray · when a part is empty", () => {
++    expect(dotJoin(["Paracetamol", "TABLET", "ROOM_15_25C", ""])).toBe("Paracetamol · TABLET · ROOM_15_25C");
++    expect(dotJoin(["Paracetamol", "", "1x10", "  ", "CONTROLLED"])).toBe("Paracetamol · 1x10 · CONTROLLED");
++    expect(dotJoin(["", ""])).toBe("");
++  });
++  it("keeps every part when all are filled", () => {
++    expect(dotJoin(["Paracetamol", "TABLET", "ROOM_15_25C", "GSK"])).toBe("Paracetamol · TABLET · ROOM_15_25C · GSK");
++  });
++});
+diff --git a/src/lib/td.ts b/src/lib/td.ts
+index 5612444..5de5a0c 100644
+--- a/src/lib/td.ts
++++ b/src/lib/td.ts
+@@ -124,3 +124,8 @@ export function saveTextFile(name: string, text: string) {
+   a.click();
+   URL.revokeObjectURL(url);
+ }
++
++/** Joins detail parts with " · ", skipping empty ones, so a blank Company never leaves a stray "·". */
++export function dotJoin(parts: string[]): string {
++  return parts.map((p) => p.trim()).filter((p) => p !== "").join(" · ");
++}
+diff --git a/src/lib/td01.build.test.ts b/src/lib/td01.build.test.ts
+new file mode 100644
+index 0000000..70db4f1
+--- /dev/null
++++ b/src/lib/td01.build.test.ts
+@@ -0,0 +1,17 @@
++import { describe, expect, it } from "vitest";
++import { readFileSync } from "node:fs";
++
++/** Windows PC fixes in TD01: no stray "·" when Company is empty; the focus ring does not cover the field labels. */
++describe("TD01 screen uses dotJoin for the formula / company lines", () => {
++  const src = readFileSync(new URL("../screens/Td01.tsx", import.meta.url), "utf8");
++  it("has no hand-built ' · {…manufacturer}' that leaves a trailing dot", () => {
++    expect(src).not.toMatch(/·\s*\{(h|med)\.manufacturer\}/);
++    expect(src).toMatch(/dotJoin\(\[h\.genericFormula/);
++    expect(src).toMatch(/dotJoin\(\[med\.genericFormula/);
++  });
++  it("leaves room for the focus ring between each label and its field (MedicineForm)", () => {
++    const form = src.slice(src.indexOf("function MedicineForm"), src.indexOf("function MedicineDetail"));
++    expect(form.length).toBeGreaterThan(0);
++    expect(form).not.toMatch(/className="flex flex-col text-xs"/);
++  });
++});
+diff --git a/src/lib/tv.test.ts b/src/lib/tv.test.ts
+index 8c73b9f..5ef9114 100644
+--- a/src/lib/tv.test.ts
++++ b/src/lib/tv.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from "vitest";
+-import { PERMISSION_KEYS, issueSummary, secondsLeft, validAddress, validPairingCode } from "./tv";
++import { PERMISSION_KEYS, issueSummary, pinResetProblem, secondsLeft, validAddress, validPairingCode } from "./tv";
+ 
+ describe("TV01 helpers", () => {
+   it("lists the eight granular rights", () => {
+@@ -26,3 +26,13 @@ describe("TV01 helpers", () => {
+     expect(issueSummary([{ kind: "CHAIN", detail: "a" }, { kind: "STOCK", detail: "b" }, { kind: "CHAIN", detail: "c" }])).toBe("CHAIN: 2, STOCK: 1");
+   });
+ });
++
++describe("Reset PIN dialog check (Windows PC fix)", () => {
++  it("needs a new PIN and the same PIN twice; format stays the core's job", () => {
++    expect(pinResetProblem("", "")).toBe("Type the new PIN");
++    expect(pinResetProblem("1234", "")).toBe("Type the new PIN again");
++    expect(pinResetProblem("1234", "1243")).toBe("The two PINs do not match");
++    expect(pinResetProblem("1234", "1234")).toBe("");
++    expect(pinResetProblem("12", "12")).toBe("");
++  });
++});
+diff --git a/src/lib/tv.ts b/src/lib/tv.ts
+index 61860b2..f7bd0e5 100644
+--- a/src/lib/tv.ts
++++ b/src/lib/tv.ts
+@@ -102,6 +102,13 @@ export function validPairingCode(s: string): boolean {
+   return /^\d{6}$/.test(s.trim());
+ }
+ 
++/** Reset PIN dialog: both boxes filled and equal. The 4-6 digit rule stays in the core (auth::validate_pin). */
++export function pinResetProblem(pin: string, again: string): string {
++  if (!pin) return "Type the new PIN";
++  if (!again) return "Type the new PIN again";
++  return pin === again ? "" : "The two PINs do not match";
++}
++
+ /** Seconds left on a pairing code (UTC "YYYY-MM-DD HH:MM:SS"), never negative. */
+ export function secondsLeft(expiresAtUtc: string, now: Date = new Date()): number {
+   const t = Date.parse(expiresAtUtc.replace(" ", "T") + "Z");
+diff --git a/src/screens/Login.tsx b/src/screens/Login.tsx
+index 3e1e5b3..450b65c 100644
+--- a/src/screens/Login.tsx
++++ b/src/screens/Login.tsx
+@@ -30,7 +30,9 @@ export default function Login() {
+   }
+ 
+   return (
+-    <form onSubmit={submit} className="tz-card mx-auto mt-[10vh] w-96 max-w-[92vw] p-7 shadow-lg">
++    // Padding, not a top margin: the margin collapsed through #root onto <body> (height 100%) and added a scrollbar.
++    <div className="pt-[10vh]">
++    <form onSubmit={submit} className="tz-card mx-auto w-96 max-w-[92vw] p-7 shadow-lg">
+       <div className="mb-4 flex justify-center"><TrezqoraLogo size="lg" /></div>
+       <h1 className="mb-4 text-center text-xl font-bold">Sign in</h1>
+       <label htmlFor="login-user" className="mb-1 block text-sm font-semibold">Username</label>
+@@ -43,5 +45,6 @@ export default function Login() {
+       {forgot && <div className="mt-3 border-t border-border pt-3"><ResetOwnerPin /></div>}
+       {clockLocked && <div className="mt-3 border-t border-border pt-3 text-sm"><UnlockClock /></div>}
+     </form>
++    </div>
+   );
+ }
+diff --git a/src/screens/Td01.tsx b/src/screens/Td01.tsx
+index 10f0576..47bee03 100644
+--- a/src/screens/Td01.tsx
++++ b/src/screens/Td01.tsx
+@@ -1,7 +1,7 @@
+ import { useEffect, useRef, useState } from "react";
+ import { message } from "../lib/api";
+ import {
+-  DOSAGE_FORMS, LIQUID_FORMS, STORAGE_TEMPS, bpToPercent, emptyMedicine, formatPaisa, medicineProblems, percentToBp, saveTextFile, td,
++  DOSAGE_FORMS, LIQUID_FORMS, STORAGE_TEMPS, bpToPercent, dotJoin, emptyMedicine, formatPaisa, medicineProblems, percentToBp, saveTextFile, td,
+   type DiscountRule, type Kit, type Medicine, type MedicineHit, type MedicineInput, type Preview, type SaltPair,
+ } from "../lib/td";
+ import { useEscLayer, useUnsaved } from "../lib/guard";
+@@ -70,7 +70,7 @@ function Medicines({ isOwner, startNew, onError }: { isOwner: boolean; startNew:
+           {hits.map((h) => (
+             <li key={h.id} onClick={() => void open(h.id)} className={`cursor-pointer p-2 hover:bg-raised ${sel?.id === h.id ? "bg-raised" : ""} ${h.isActive ? "" : "opacity-50"}`}>
+               <div className="flex justify-between"><b>{h.brandName} {h.strength}{!h.isActive && " (INACTIVE)"}</b><span className={mono}>{h.productCode}</span></div>
+-              <div className="text-xs text-muted">{h.genericFormula} · {h.dosageForm} · {h.packLabel} · {h.manufacturer} {h.isControlledDrug ? "· CONTROLLED" : ""} {h.rackLocation && `· ${h.rackLocation}`}</div>
++              <div className="text-xs text-muted">{dotJoin([h.genericFormula, h.dosageForm, h.packLabel, h.manufacturer, h.isControlledDrug ? "CONTROLLED" : "", h.rackLocation])}</div>
+             </li>
+           ))}
+         </ul>
+@@ -110,10 +110,10 @@ function MedicineForm({ initial, onSaved, onError }: { initial?: Medicine; onSav
+     }
+   }
+   const text = (k: keyof MedicineInput, label: string) => (
+-    <label className="flex flex-col text-xs">{label}<input autoFocus={!initial && k === "brandName"} className={input} value={String(m[k] ?? "")} onChange={(e) => set(k, e.target.value as never)} /></label>
++    <label className="flex flex-col gap-1.5 text-xs">{label}<input autoFocus={!initial && k === "brandName"} className={input} value={String(m[k] ?? "")} onChange={(e) => set(k, e.target.value as never)} /></label>
+   );
+   const num = (k: "stripsPerBox" | "eaPerStrip" | "mlPerBottle" | "minStockEa", label: string) => (
+-    <label className="flex flex-col text-xs">{label}<input className={`${input} ${mono}`} inputMode="numeric" value={Number.isNaN(m[k]) ? "" : String(m[k])} onChange={(e) => set(k, int(e.target.value))} /></label>
++    <label className="flex flex-col gap-1.5 text-xs">{label}<input className={`${input} ${mono}`} inputMode="numeric" value={Number.isNaN(m[k]) ? "" : String(m[k])} onChange={(e) => set(k, int(e.target.value))} /></label>
+   );
+   return (
+     <form className="space-y-3 tz-section" onSubmit={(e) => { e.preventDefault(); void save(); }}
+@@ -124,10 +124,10 @@ function MedicineForm({ initial, onSaved, onError }: { initial?: Medicine; onSav
+         {text("genericFormula", "Generic formula (salts joined by +)")}
+         {text("strength", "Strength")}
+         {text("manufacturer", "Company")}
+-        <label className="flex flex-col text-xs">Dosage form
++        <label className="flex flex-col gap-1.5 text-xs">Dosage form
+           <select className={input} value={m.dosageForm} onChange={(e) => set("dosageForm", e.target.value)}>{DOSAGE_FORMS.map((f) => <option key={f}>{f}</option>)}</select>
+         </label>
+-        <label className="flex flex-col text-xs">Storage
++        <label className="flex flex-col gap-1.5 text-xs">Storage
+           <select className={input} value={m.storageTemp} onChange={(e) => set("storageTemp", e.target.value)}>{STORAGE_TEMPS.map((f) => <option key={f}>{f}</option>)}</select>
+         </label>
+         {text("packLabel", "Pack label")}
+@@ -136,9 +136,9 @@ function MedicineForm({ initial, onSaved, onError }: { initial?: Medicine; onSav
+         {LIQUID_FORMS.includes(m.dosageForm) || m.mlPerBottle > 0 ? num("mlPerBottle", "ml per bottle") : <span />}
+         {text("rackLocation", "Rack")}
+         {num("minStockEa", "Low-stock threshold (EA)")}
+-        <label className="flex flex-col text-xs">Tax %<input className={`${input} ${mono}`} value={tax} onChange={(e) => setTax(e.target.value)} /></label>
++        <label className="flex flex-col gap-1.5 text-xs">Tax %<input className={`${input} ${mono}`} value={tax} onChange={(e) => setTax(e.target.value)} /></label>
+         <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={m.isControlledDrug} onChange={(e) => set("isControlledDrug", e.target.checked)} />Controlled drug</label>
+-        {!initial && <label className="flex flex-col text-xs">Unit barcode (optional)<input className={`${input} ${mono}`} value={barcode} onChange={(e) => setBarcode(e.target.value)} /></label>}
++        {!initial && <label className="flex flex-col gap-1.5 text-xs">Unit barcode (optional)<input className={`${input} ${mono}`} value={barcode} onChange={(e) => setBarcode(e.target.value)} /></label>}
+       </div>
+       <p className={`text-xs ${mono}`}>1 box = {Number.isInteger(m.stripsPerBox * m.eaPerStrip) ? m.stripsPerBox * m.eaPerStrip : "?"} EA</p>
+       {problems.length > 0 && <ul className="text-xs text-danger">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
+@@ -165,7 +165,7 @@ function MedicineDetail({ med, isOwner, onChanged, onError }: { med: Medicine; i
+           </div>
+         )}
+       </div>
+-      <p>{med.genericFormula} · {med.dosageForm} · {med.storageTemp} · {med.manufacturer}</p>
++      <p>{dotJoin([med.genericFormula, med.dosageForm, med.storageTemp, med.manufacturer])}</p>
+       <p className={mono}>Pack {med.packLabel}: {med.stripsPerBox} strip(s) × {med.eaPerStrip} EA = {med.eaPerBox} EA/box{med.mlPerBottle > 0 ? ` · ${med.mlPerBottle} ml/bottle` : ""}</p>
+       <p className={mono}>Rack {med.rackLocation || "—"} · Low stock {med.minStockEa} EA · Tax {bpToPercent(med.taxBp)}% {med.isControlledDrug ? "· CONTROLLED" : ""} {med.isActive ? "" : "· INACTIVE"}</p>
+       <div>
+diff --git a/src/screens/Tv01.tsx b/src/screens/Tv01.tsx
+index a3284a3..16f7e40 100644
+--- a/src/screens/Tv01.tsx
++++ b/src/screens/Tv01.tsx
+@@ -1,14 +1,14 @@
+ import { useCallback, useEffect, useState } from "react";
+ import { message, type Permissions } from "../lib/api";
+ import {
+-  PERMISSION_KEYS, issueSummary, pdfNote, secondsLeft, tv, validAddress,
++  PERMISSION_KEYS, issueSummary, pdfNote, pinResetProblem, secondsLeft, tv, validAddress,
+   type BackupFile, type ComplianceView, type FbrJob, type LanStatus, type CounterRow, type NarcoticsRow, type QuarantineRow, type RecallRow, type Report,
+   type RestoreReport, type UserRow, type VerifierReport,
+ } from "../lib/tv";
+ import { useApp } from "../store/app";
+ import { useUnsaved } from "../lib/guard";
+ import { clockText } from "../lib/deck";
+-import { Confirm, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
++import { Confirm, Dialog, PinBox, btn, btnLight, input, mono, pickTab, type EntryProps, type ErrProps, ErrorBar } from "./ui";
+ import { COPY_MAX, loadCopy, resetCopy, saveCopy, type HomeCopy } from "../lib/copy";
+ import SettingsTab from "./Settings";
+ import { MONTH_HINT, fmtShop } from "../lib/shopday";
+@@ -51,6 +51,7 @@ function Rights({ onError, onOk }: P) {
+   const [edit, setEdit] = useState<Record<number, Permissions>>({});
+   const [pin, setPin] = useState("");
+   const [nu, setNu] = useState({ username: "", fullName: "", pin: "" });
++  const [resetFor, setResetFor] = useState<UserRow | null>(null);
+   const load = useCallback(() => { tv.users().then((u) => { setUsers(u); setEdit({}); }).catch((e) => onError(message(e))); }, [onError]);
+   useEffect(load, [load]);
+   const run = (f: () => Promise<unknown>, done: string) => f().then(() => { onOk(done); load(); void refreshStatus(); }).catch((e) => onError(message(e)));
+@@ -75,12 +76,13 @@ function Rights({ onError, onOk }: P) {
+               <td className="space-x-1 whitespace-nowrap">
+                 {u.role === "CASHIER" && edit[u.id] && <button className={btn} onClick={() => void run(() => tv.setPermissions(pin, u.id, edit[u.id]), `Rights saved for ${u.username}`)}>Save</button>}
+                 {u.role === "CASHIER" && <button className={btnLight} onClick={() => void run(() => tv.setActive(pin, u.id, !u.isActive), u.isActive ? "User deactivated" : "User activated")}>{u.isActive ? "Deactivate" : "Activate"}</button>}
+-                {u.role === "CASHIER" && <button className={btnLight} onClick={() => { const p = window.prompt(`New 4-6 digit PIN for ${u.username}`); if (p) void run(() => tv.resetPin(pin, u.id, p), "PIN reset"); }}>Reset PIN</button>}
++                {u.role === "CASHIER" && <button className={btnLight} onClick={() => setResetFor(u)}>Reset PIN</button>}
+               </td>
+             </tr>
+           ))}
+         </tbody>
+       </table>
++      {resetFor && <ResetPinDialog user={resetFor} onClose={() => setResetFor(null)} onSave={(p) => void run(() => tv.resetPin(pin, resetFor.id, p), "PIN reset")} />}
+       <p className="text-xs text-muted">Cost, profit and blind-closing figures stay hidden from cashiers whatever is ticked. Changes apply to an open session at once.</p>
+       <form className="flex flex-wrap items-end gap-2 tz-section text-sm" onSubmit={(e) => { e.preventDefault(); void run(() => tv.createUser(pin, { ...nu, permissions: { pos_sale: true } }), "Cashier created"); setNu({ username: "", fullName: "", pin: "" }); }}>
+         <b className="w-full">New cashier</b>
+@@ -93,6 +95,35 @@ function Rights({ onError, onOk }: P) {
+   );
+ }
+ 
++/** Cashier PIN reset: two masked boxes in the themed dialog (no browser prompt box). The core still checks the PIN rules and the Owner PIN. */
++function ResetPinDialog({ user, onClose, onSave }: { user: UserRow; onClose: () => void; onSave: (pin: string) => void }) {
++  const [pin, setPin] = useState("");
++  const [again, setAgain] = useState("");
++  const [err, setErr] = useState("");
++  const close = () => { setPin(""); setAgain(""); setErr(""); onClose(); };
++  const digits = (v: string) => v.replace(/\D/g, "");
++  const save = () => {
++    const problem = pinResetProblem(pin, again);
++    if (problem) return setErr(problem);
++    const p = pin;
++    close();
++    onSave(p);
++  };
++  return (
++    <Dialog title={`Reset PIN for ${user.username}`} onClose={close}>
++      <form className="space-y-2 text-sm" onSubmit={(e) => { e.preventDefault(); save(); }}>
++        <label className="flex flex-col gap-1.5">New PIN (4-6 digits)<input autoFocus type="password" inputMode="numeric" autoComplete="off" maxLength={6} className={input} value={pin} onChange={(e) => { setErr(""); setPin(digits(e.target.value)); }} /></label>
++        <label className="flex flex-col gap-1.5">Repeat new PIN<input type="password" inputMode="numeric" autoComplete="off" maxLength={6} className={input} value={again} onChange={(e) => { setErr(""); setAgain(digits(e.target.value)); }} /></label>
++        {err && <p role="alert" className="tz-error">{err}</p>}
++        <div className="flex flex-wrap justify-end gap-2">
++          <button type="button" className={btnLight} onClick={close}>Cancel (Esc)</button>
++          <button className={btn}>Reset PIN</button>
++        </div>
++      </form>
++    </Dialog>
++  );
++} // end ResetPinDialog
++
+ // ------------------------------------------------------------------ Compliance
+ 
+ function ComplianceTab({ onError, onOk }: P) {
+-- 
+2.43.0
+
