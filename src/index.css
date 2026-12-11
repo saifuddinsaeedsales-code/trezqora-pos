@@ -108,6 +108,8 @@ select.tz-input { padding-right: 2rem; }
 .tz-pill-outline { border: 1px solid var(--color-ink); background: var(--color-card); color: var(--color-ink); font-weight: 600; }
 .tz-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; border-radius: 999px; padding: 0.55rem 1.1rem; font-size: 0.85rem; font-weight: 700; }
 .tz-alert b { letter-spacing: 0.03em; }
+/* AlertBar text: may shrink to zero, so a long text wraps inside itself beside the label instead of dropping below "Label ·". */
+.tz-alert-text { flex: 1 1 0%; min-width: 0; overflow-wrap: anywhere; }
 .tz-alert-danger { background: var(--color-danger); color: #fff; }
 .tz-alert-cold { background: var(--color-cold); color: #fff; }
 .tz-alert-warn { background: var(--color-warn); color: var(--color-warn-ink); }

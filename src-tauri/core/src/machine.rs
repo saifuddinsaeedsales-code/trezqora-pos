@@ -16,7 +16,7 @@ pub trait HardwareProbe: Send + Sync {
     fn probe(&self) -> MachineParts;
 }
 
-/// Fixed identity for tests and tools.
+/// Fixed identity for tests and tools, and for reusing one boot's probe result in memory (`state::ensure_boot`).
 pub struct FixedProbe(pub MachineParts);
 impl HardwareProbe for FixedProbe {
     fn probe(&self) -> MachineParts {

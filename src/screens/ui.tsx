@@ -53,7 +53,7 @@ export type Tone = "danger" | "cold" | "warn" | "info" | "ok" | "notice";
 export function AlertBar({ tone, label, children, role }: { tone: Tone; label?: string; children: ReactNode; role?: "alert" | "status" }) {
   return (
     <div role={role ?? (tone === "danger" ? "alert" : "status")} className={`tz-alert tz-alert-${tone}`}>
-      {label && <b>{label}</b>}{label && <span aria-hidden="true">·</span>}<span className="font-semibold">{children}</span>
+      {label && <b>{label}</b>}{label && <span aria-hidden="true">·</span>}<span className="tz-alert-text font-semibold">{children}</span>
     </div>
   );
 }

@@ -54,15 +54,32 @@ pub fn holder_pid(dir: &Path) -> Option<u32> {
     std::fs::read_to_string(dir.join(PID_FILE)).ok()?.trim().parse().ok()
 }
 
-/// Restores and brings forward the visible top-level window of process `pid`. Best effort: Windows may only
+/// Extended window styles the selection rule looks at. Same values as the Win32 `WS_EX_*` constants (checked at
+/// compile time on Windows below), kept here so the rule is a pure function that is tested on every platform.
+#[cfg(any(windows, test))]
+pub const EX_TOOLWINDOW: u32 = 0x0000_0080;
+#[cfg(any(windows, test))]
+pub const EX_NOACTIVATE: u32 = 0x0800_0000;
+
+/// Is this top-level window of the holder process the one to bring forward? Only a visible, ownerless window
+/// that can be activated. tao 0.38 also creates a "Tao Thread Event Target" helper window that is visible,
+/// ownerless and in the same process, but carries WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE: it must never be chosen.
+#[cfg(any(windows, test))]
+pub fn is_main_window(visible: bool, has_owner: bool, ex_style: u32) -> bool {
+    visible && !has_owner && ex_style & (EX_TOOLWINDOW | EX_NOACTIVATE) == 0
+}
+
+/// Restores and brings forward the main top-level window of process `pid` (see `is_main_window`). Best effort: Windows may only
 /// flash the taskbar button if it refuses to change the foreground window.
 #[cfg(windows)]
 pub fn focus_existing(pid: u32) {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE,
+        EnumWindows, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
+        GWL_EXSTYLE, GW_OWNER, SW_RESTORE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
+    const _: () = assert!(EX_TOOLWINDOW == WS_EX_TOOLWINDOW.0 && EX_NOACTIVATE == WS_EX_NOACTIVATE.0);
 
     struct Search {
         pid: u32,
@@ -75,7 +92,13 @@ pub fn focus_existing(pid: u32) {
         // SAFETY: plain Win32 queries on a window handle supplied by `EnumWindows`.
         unsafe {
             GetWindowThreadProcessId(hwnd, Some(&mut owner_pid));
-            if owner_pid == search.pid && IsWindowVisible(hwnd).as_bool() && GetWindow(hwnd, GW_OWNER).is_err() {
+            if owner_pid == search.pid
+                && is_main_window(
+                    IsWindowVisible(hwnd).as_bool(),
+                    GetWindow(hwnd, GW_OWNER).is_ok(),
+                    GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
+                )
+            {
                 search.found = Some(hwnd);
                 return BOOL(0);
             }
@@ -135,6 +158,29 @@ mod tests {
         assert!(matches!(acquire(&not_a_dir.join("TREZQORA")), Instance::Unchecked));
         assert!(matches!(acquire(&not_a_dir), Instance::Unchecked));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn only_the_real_main_window_is_brought_forward() {
+        // tao 0.38 helper window: WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW.
+        let tao_helper = EX_NOACTIVATE | 0x0000_0020 | 0x0008_0000 | EX_TOOLWINDOW;
+        assert!(
+            !is_main_window(true, false, tao_helper),
+            "the tao event-target window must be skipped"
+        );
+        assert!(
+            !is_main_window(true, false, EX_TOOLWINDOW),
+            "a tool window is never the main window"
+        );
+        assert!(
+            !is_main_window(true, false, EX_NOACTIVATE),
+            "a window that cannot be activated is skipped"
+        );
+        // A normal app window (WS_EX_APPWINDOW | WS_EX_WINDOWEDGE), or no extended style at all.
+        assert!(is_main_window(true, false, 0x0004_0000 | 0x0000_0100));
+        assert!(is_main_window(true, false, 0));
+        assert!(!is_main_window(false, false, 0), "a hidden window is skipped");
+        assert!(!is_main_window(true, true, 0), "an owned window (dialog) is skipped");
     }
 
     #[test]
