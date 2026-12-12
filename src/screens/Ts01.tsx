@@ -6,7 +6,7 @@ import { isTauri } from "../lib/invoke";
 import { formatPaisa, td, type MedicineHit } from "../lib/td";
 import { rupeesToPaisa } from "../lib/tp";
 import {
-  CHANNELS, changeDue, refundModesFor, emptyPatient, errorTarget, fillPayments, looksLikeCode, newRequestId, toSaleInput, ts, unitName,
+  CHANNELS, cancelLogged, changeDue, refundModesFor, emptyPatient, errorTarget, fillPayments, looksLikeCode, newRequestId, toSaleInput, ts, unitName,
   type CartLine, type Channel, type Customer, type HeldBill, type InvoiceView, type PatientInput, type Quote, type Receipt, type SaleResult, type Shift,
 } from "../lib/ts";
 import { parseOmni } from "../lib/omnibar";
@@ -285,12 +285,14 @@ function Sale({ onError }: ErrProps) {
     }
   }, [cart.length, payments, input0, setCart, onError, change]);
 
-  const removeLine = useCallback((i: number) => {
+  // EA-22: the line leaves the bill only after its audit row is written; otherwise it stays and the error is shown.
+  const removeLine = useCallback(async (i: number) => {
     const l = useApp.getState().cart[i];
     if (!l) return;
-    void ts.lineCancel(l.medicineId, l.qtyEa).catch(() => undefined);
-    setCart((c) => c.filter((_, j) => j !== i));
-  }, [setCart]);
+    const r = await cancelLogged([l], ts.lineCancel);
+    setCart((c) => c.filter((x) => !r.removed.has(x.key)));
+    if (r.error) onError(r.error);
+  }, [setCart, onError]);
 
   const holdBill = useCallback(() => {
     const c = useApp.getState().cart;
@@ -298,13 +300,14 @@ function Sale({ onError }: ErrProps) {
     draftQueue.flush().then(() => ts.hold(customer?.id ?? null, JSON.stringify(c))).then(() => { setCart(() => []); setCustomer(null); onError(""); refreshHeld(); }).catch((er) => onError(message(er)));
   }, [customer, setCart, onError, refreshHeld]);
   const showHeld = useCallback(() => { ts.held().then(setHeld).catch((er) => onError(message(er))); }, [onError]);
-  const removeSelected = useCallback(() => removeLine(badLine ?? useApp.getState().cart.length - 1), [removeLine, badLine]);
+  const removeSelected = useCallback(() => { void removeLine(badLine ?? useApp.getState().cart.length - 1); }, [removeLine, badLine]);
 
   /** Second click confirms; every removed line is audit-logged like F8. */
-  function clearCart() {
+  async function clearCart() {
     if (!confirmClear) { setConfirmClear(true); return; }
-    for (const l of useApp.getState().cart) void ts.lineCancel(l.medicineId, l.qtyEa).catch(() => undefined);
-    setCart(() => []); setBadLine(null); setConfirmClear(false); scanRef.current?.focus();
+    setConfirmClear(false);
+    const r = await cancelLogged(useApp.getState().cart, ts.lineCancel); // EA-22: unlogged lines stay on the bill
+    setCart((c) => c.filter((x) => !r.removed.has(x.key))); setBadLine(null); if (r.error) onError(r.error); scanRef.current?.focus();
   }
 
   // Locked key-map for this screen.
@@ -488,7 +491,7 @@ function Sale({ onError }: ErrProps) {
           <button onClick={showHeld}>F3 Recall{heldCount === null ? "" : ` (${heldCount})`}</button>
           <button onClick={removeSelected} disabled={!cart.length}>F8 Remove line</button>
           {canOpenCode("TS03") && <button onClick={() => openTcode("TS03")}>Sale return</button>}
-          <button onClick={clearCart} disabled={!cart.length} className={confirmClear ? "text-danger" : ""}>{confirmClear ? "Click again to clear" : "Clear bill"}</button>
+          <button onClick={() => void clearCart()} disabled={!cart.length} className={confirmClear ? "text-danger" : ""}>{confirmClear ? "Click again to clear" : "Clear bill"}</button>
           {canOpenCode("TI01") && <button onClick={() => openTcode("TI01")}>Stock query</button>}
         </div>
         <FKeyBar keys={[{ k: "Ctrl+S", label: "post & print" }, { k: "F2", label: "hold" }, { k: "F3", label: "held bills" }, { k: "F8", label: "remove line" }, { k: "Ctrl+L", label: "lock" }, { k: "Esc", label: "front page", run: () => goHome() }]} />

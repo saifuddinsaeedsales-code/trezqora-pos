@@ -84,6 +84,27 @@ export function unitName(form: string | undefined): string {
   return "EA";
 }
 
+/**
+ * EA-22: F8 / Clear bill. Each line is removed only after Rust has written its LINE_CANCELLED_F8 audit row (one at a
+ * time, in order). Returns the keys of the logged lines; a line whose logging failed stays on the bill and `error`
+ * says why.
+ */
+export async function cancelLogged(
+  lines: CartLine[], log: (medicineId: number, qtyEa: number) => Promise<void>,
+): Promise<{ removed: Set<number>; error: string }> {
+  const removed = new Set<number>();
+  for (const l of lines) {
+    try {
+      await log(l.medicineId, l.qtyEa);
+      removed.add(l.key);
+    } catch (e) {
+      const why = typeof e === "string" ? e : e instanceof Error ? e.message : "unexpected error";
+      return { removed, error: `Line not removed: the removal could not be recorded in the audit log (${why}).` };
+    }
+  }
+  return { removed, error: "" };
+}
+
 /** EA-07: a fresh id for one bill's post (random, never reused for another bill). */
 export const newRequestId = (): string => crypto.randomUUID();
 
