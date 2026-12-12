@@ -111,7 +111,7 @@ const onHand = (medicineId: number) => BATCHES.filter((b) => b.medicineId === me
 // ------------------------------------------------------------------ POS: quote / post (FEFO, MRP tax-inclusive)
 
 interface SaleLine { medicineId: number; qtyEa: number; dosePattern: string; durationCode: string; verify?: string[] }
-interface SaleIn { customerId: number | null; lines: SaleLine[]; payments?: { channel: string; amountPaisa: number }[]; patient?: Record<string, string>; refillPhone?: string }
+interface SaleIn { customerId: number | null; lines: SaleLine[]; payments?: { channel: string; amountPaisa: number }[]; patient?: Record<string, string>; refillPhone?: string; requestId?: string }
 
 function plan(input: SaleIn) {
   const taken = new Map<number, number>();
@@ -180,10 +180,16 @@ const HELD: { id: number; holdCode: string; customerId: number | null; cartJson:
 const DRAFTS = new Map<number, { draft: SaleIn & { cartJson: string }; total: number | null; updatedAt: string }>();
 const draftTotal = (d: SaleIn) => { try { return quote({ ...d, payments: [] }).q.grandTotalPaisa; } catch { return null; } };
 
+/** EA-07 parity: request ids already posted in this demo session (Rust keeps them in `sale_post_requests`). */
+const POSTED_REQUESTS = new Map<string, string>();
+
 function postSale(a: Args) {
   need("pos_sale");
-  const shift = requireShift();
   const input = a.input as SaleIn;
+  const rid = (input.requestId ?? "").trim();
+  const prior = rid ? POSTED_REQUESTS.get(rid) : undefined;
+  if (prior) fail(`this bill was already posted as ${prior}; it was not posted again`);
+  const shift = requireShift();
   if (!input.lines.length) fail("the bill is empty");
   const { q, p } = quote(input);
   const pays = (input.payments ?? []).filter((x) => x.amountPaisa > 0);
@@ -207,6 +213,7 @@ function postSale(a: Args) {
     payments: pays, shiftId: shift.id, cashier: me().fullName, returned: [],
   };
   INVOICES.push(inv);
+  if (rid) POSTED_REQUESTS.set(rid, number);
   if (credit > 0 && cust) { cust.currentBalancePaisa += credit; ledger("CUSTOMER", cust.id, "INVOICE", number, credit, 0); }
   DRAFTS.delete(me().id);
   return { invoiceId: n, invoiceNumber: number, grandTotalPaisa: q.grandTotalPaisa, roundingDiffPaisa: q.roundingDiffPaisa, qrPayload: `TZQ1|${number}|demo`, createdAt: inv.createdAt, refillsRegistered: 0, refillSkipped: false };

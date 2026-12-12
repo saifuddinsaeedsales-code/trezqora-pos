@@ -19,6 +19,7 @@ const M0006: &str = include_str!("../migrations/0006_perf_indexes.sql");
 const M0007: &str = include_str!("../migrations/0007_entitlements.sql");
 const M0008: &str = include_str!("../migrations/0008_immutability_guards.sql");
 const M0009: &str = include_str!("../migrations/0009_supplier_return_pin_limit.sql");
+const M0010: &str = include_str!("../migrations/0010_sale_post_requests.sql");
 
 pub fn all() -> Vec<Migration> {
     let baseline: String = BASELINE
@@ -71,6 +72,11 @@ pub fn all() -> Vec<Migration> {
             version: "5.2.8",
             description: "F4: Owner PIN limit for supplier returns (app_settings column)",
             sql: M0009.to_string(),
+        },
+        Migration {
+            version: "5.2.9",
+            description: "EA-07: one post per bill request id (sale idempotency)",
+            sql: M0010.to_string(),
         },
     ]
 }

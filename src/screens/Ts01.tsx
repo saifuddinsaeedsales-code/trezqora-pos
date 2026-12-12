@@ -6,7 +6,7 @@ import { isTauri } from "../lib/invoke";
 import { formatPaisa, td, type MedicineHit } from "../lib/td";
 import { rupeesToPaisa } from "../lib/tp";
 import {
-  CHANNELS, changeDue, refundModesFor, emptyPatient, errorTarget, fillPayments, looksLikeCode, toSaleInput, ts, unitName,
+  CHANNELS, changeDue, refundModesFor, emptyPatient, errorTarget, fillPayments, looksLikeCode, newRequestId, toSaleInput, ts, unitName,
   type CartLine, type Channel, type Customer, type HeldBill, type InvoiceView, type PatientInput, type Quote, type Receipt, type SaleResult, type Shift,
 } from "../lib/ts";
 import { parseOmni } from "../lib/omnibar";
@@ -151,6 +151,9 @@ function Sale({ onError }: ErrProps) {
   const setOnCounter = useApp((s) => s.setOnCounter);
   const scanRef = useRef<HTMLInputElement>(null);
   const busy = useRef(false);
+  // EA-07: one request id per bill, kept across retries of the same bill and dropped once the bill is posted or emptied.
+  const requestId = useRef<string | null>(null);
+  useEffect(() => { if (cart.length === 0) requestId.current = null; }, [cart.length]);
 
   const addMedicine = useCallback(async (medicineId: number, qty: number) => {
     const m = await td.get(medicineId);
@@ -263,7 +266,9 @@ function Sale({ onError }: ErrProps) {
     busy.current = true;
     try {
       await draftQueue.flush(); // CP-30: no older save may land after the sale has deleted the draft
-      const r = await ts.post(input0);
+      requestId.current ??= newRequestId();
+      const r = await ts.post({ ...input0, requestId: requestId.current });
+      requestId.current = null;
       setDone(r); setFlash(true); setTimeout(() => setFlash(false), 600);
       setMoment({ changePaisa: change ?? 0, totalPaisa: r.grandTotalPaisa, invoice: r.invoiceNumber });
       setCart(() => []); setCustomer(null); setLegs({}); setTendered(""); setPatient(emptyPatient()); setRefillPhone("");
