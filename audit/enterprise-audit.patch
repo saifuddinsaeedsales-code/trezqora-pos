@@ -1,0 +1,1506 @@
+From 3d1e2da9972c760d2d6ebe72c237884cc15d2b00 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:37:22 +0000
+Subject: [PATCH 01/12] Enterprise audit: security and access control
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ .../SECURITY_AND_ACCESS_CONTROL_AUDIT.md      | 146 ++++++++++++++++++
+ 1 file changed, 146 insertions(+)
+ create mode 100644 audit/enterprise/SECURITY_AND_ACCESS_CONTROL_AUDIT.md
+
+diff --git a/audit/enterprise/SECURITY_AND_ACCESS_CONTROL_AUDIT.md b/audit/enterprise/SECURITY_AND_ACCESS_CONTROL_AUDIT.md
+new file mode 100644
+index 0000000..698a67d
+--- /dev/null
++++ b/audit/enterprise/SECURITY_AND_ACCESS_CONTROL_AUDIT.md
+@@ -0,0 +1,146 @@
++# Security and Access Control Audit
++
++Audit base: `main` at `cfb0e2f` (11 Dec 2026). Independent, read-only audit. No source code was changed.
++Status words: **Confirmed** = read in code and/or proven by a test I ran; **Partially verified** = read in code, effect not reproduced; **Unverified** = could not be checked here.
++Ratings: PASS / PARTIAL / FAIL / UNVERIFIED. Severity: CRITICAL / HIGH / MEDIUM / LOW.
++Finding IDs (`EA-xx`) match `FINDINGS_REGISTER.md`.
++
++## 1. Summary table
++
++| Area | Rating | Severity of worst gap | One-line reason |
++|---|---|---|---|
++| Role-based access control | PASS | LOW | Two roles (OWNER, CASHIER) plus 8 named cashier rights, checked in Rust on every business command. |
++| Permission enforcement at backend | PASS | LOW | 134 Tauri commands; every business command reads the session in Rust before any work. |
++| Authentication and session | PARTIAL | LOW | argon2id PINs, per-user lockout, Rust-side lock; 4-digit cashier PINs and a 60-minute cap allow slow guessing. |
++| PIN and approval security | PASS | LOW | Owner-PIN approvals run in their own step; failed attempts persist; every approval is audit-logged. |
++| Separation of duties | PARTIAL | MEDIUM | Cashier self-approval paths closed (M1, F1-F4); but the Owner self-approves everything and there is no third role. |
++| Privileged action controls | PASS | LOW | Restore, write-off, count approval, PO approval, settings: Owner + PIN, audit-logged. |
++| Encryption at rest | PARTIAL | HIGH | SQLCipher AES-256 is real, but the daily key is derived from hardware IDs that any local user can read, and the key file sits beside the database. |
++| Sensitive data protection | PARTIAL | HIGH | Patient name, CNIC/phone, doctor are stored for controlled drugs; protection depends on the key custody above. |
++| Audit log protection | PASS (tamper-evident) | LOW | `audit_log` is hash-chained, trigger-protected and anchored; honest limit: someone with the key and SQL can rewrite chain and heads together. |
++| Tauri / IPC hardening | PASS | LOW | Strict CSP, `core:default` capability only, no shell/fs plugins, `#![forbid(unsafe_code)]` in core. |
++| LAN security | PASS (code) / UNVERIFIED (two PCs) | LOW | SPAKE2 pairing, AES-GCM + HMAC per request, 60 s skew, nonce replay, origin check. Not run on two real PCs. |
++| Supply chain | PARTIAL | MEDIUM | `npm audit` 0 high; one undocumented `cargo audit` exception in CI; CI actions not pinned to SHAs; one pre-release crypto crate. |
++
++## 2. Role-based access control (PASS)
++
++- **Fact.** The schema allows exactly two roles: `role TEXT NOT NULL CHECK (role IN ('OWNER', 'CASHIER'))` (`schema.sql:76`). Rust maps them in `core/src/auth.rs:50-58`.
++- **Fact.** Cashier rights are eight flags in `permissions_json` (`pos_sale`, `pos_return`, `tm_grn`, `tm_supplier_return`, `tp_create_po`, `ti_view_stock`, `tf_khata_recovery`, `tx_view_sales`; Blueprint TV01). The checks are `perms::owner`, `perms::has`, `perms::write`, `perms::write_in`, `perms::owner_write_in` (`core/src/perms.rs:7-52`). The Owner passes every check.
++- **Fact.** `Session::reload` re-reads role and rights after a permission edit or LAN sync, and signs out a deactivated user (`core/src/session.rs:46-56`; called from `src-tauri/src/tv_cmd.rs:23-27` and `src-tauri/src/lan_net.rs:530`).
++- **Assessment.** Correct and simple. It fits a one-owner pharmacy. It has no "manager" or "pharmacist" role, so duties cannot be split above cashier level (see section 6).
++
++## 3. Permission enforcement at the backend (PASS)
++
++- **Method.** I listed all `#[tauri::command]` functions (97 in `commands.rs`, 29 in `tv_cmd.rs`, 8 in `settings_cmd.rs` = 134) and checked which ones do not start with `session.require_user()`, `session.require_owner()` or the helper `td_ctx` (`src-tauri/src/commands.rs:433-437`, which calls `require_user`).
++- **Result.** Only 13 commands have no session check, and each is a pre-login path by design: `app_status`, `run_wizard`, `login`, `logout`, `lock_session`, `unlock_session`, `recovery_challenge`, `reset_owner_pin`, `unlock_clock`, `rehost_installation`, `restore_from_backup`, `lan_discover`, `join_shop`.
++  - `run_wizard` and `join_shop` refuse unless the PC is not set up (`commands.rs:135-137`, `tv_cmd.rs:486-488`).
++  - `restore_from_backup` refuses when the app is running (`tv_cmd.rs:307-309`) and needs the 128-bit recovery code. When the live database cannot be opened, the M3 "would lose posted records" comparison is skipped by design (DECISIONS line 157). Finding **EA-30** (LOW).
++  - `reset_owner_pin`, `unlock_clock`, `rehost_installation` need a vendor-signed token (Blueprint 1.6).
++- **Then the core re-checks.** Example: `pos::post_sale` calls `require_pos`, `ensure_module`, `ensure_posting_allowed`, `ensure_tax_mode_consistent`, then `db::posting` (`core/src/pos.rs:622-628`). A source-scan test fails if a posting path bypasses the guard (DECISIONS line 144; test `b1_no_posting_path_bypasses_the_guard`, passed in my run).
++- **Limit of this check.** It is a text scan plus reading. I could not run the Tauri IPC layer (see section 12). The core tests that call the same functions passed.
++
++## 4. Authentication and session management (PARTIAL, LOW)
++
++- **Fact.** PINs are argon2id with a random salt (`core/src/auth.rs:130-140`, `Argon2::default()`, which is the OWASP-minimum parameter set).
++- **Fact.** PIN policy: Owner 6-12 digits, Cashier 4-6 digits, digits only (`auth.rs:115-127`).
++- **Fact.** Lockout: 5 failures (`MAX_FAILURES`, `auth.rs:13`) lock that user for 1, 5, 15, then 60 minutes (`lock_minutes`, `auth.rs:143`), with a `_USER_LOCKED` audit row (`auth.rs:231-245`). Locking the Owner does not stop cashiers.
++- **Fact.** The session lives in Rust memory (`core/src/session.rs:8-12`). A locked session refuses every command (`session.rs:58-64`). The UI auto-locks after 5 idle minutes (DECISIONS line 187); Rust has no idle timer of its own.
++- **Risk (EA-33, LOW).** A 4-digit cashier PIN has 10,000 values. With the cap at 60 minutes, an insider at the counter can try 5 PINs per hour without end. Each lock writes an audit row, but nothing alerts the Owner.
++  - **Business impact.** A colleague could, over weeks, learn another cashier's PIN and post in their name.
++  - **Correction.** Raise the cashier minimum to 6 digits for new PINs, or show the Owner a "repeated lockouts" alert on TX01. Owner decision (it changes the Blueprint 1.6 PIN rule).
++
++## 5. PIN and approval security (PASS)
++
++- **Fact.** `approve_with_owner_pin` runs the PIN check in its own step, so failed attempts and the lockout survive even when the posting rolls back (`core/src/auth.rs:296-313`; DECISIONS lines 18, 155, 171, 176, 177).
++- **Fact.** Approvals write `OWNER_APPROVAL` audit rows with an action name (examples: `CASH_EXPENSE`, `URGENT_PO`, `CUSTOMER_RETURN_OWN_CASH`, `SUPPLIER_RETURN`, `RESTORE_REQUESTED`, `RESTORE_ROLLBACK`).
++- **Previous gaps now closed (verified against current code).**
++  - M1 cash expense needs the Owner PIN for a non-Owner and is capped at drawer cash: `tests_m1_expense.rs` passed.
++  - F1 own-invoice cash refund needs the Owner PIN: `tests_f1_self_return.rs` passed.
++  - F2 urgent receive by a non-Owner needs the Owner PIN: `tests_f2_urgent.rs` passed.
++  - F3 reprint scope: `tests_f3_reprint.rs` passed.
++  - F4 supplier return above Rs 5,000 needs the Owner PIN: `tests_f4_supplier_return.rs` passed.
++
++## 6. Separation of duties (PARTIAL, MEDIUM)
++
++- **Fact.** Every cashier self-approval path found by the 10 Dec gap report is closed in code (section 5).
++- **Fact.** The Owner approves their own actions: a write-off, a cycle-count adjustment, a credit limit, a restore that removes posted records (`accept_rollback`, DECISIONS line 157) all need only the Owner and the Owner PIN. There is no second approver and no role between Owner and Cashier.
++- **Assessment (EA-21, MEDIUM).** For an owner-run shop this is normal and accepted. Against SAP-style segregation of duties (requester, approver and poster are different people) it is PARTIAL. The hash chain, audit log and off-system anchors make the Owner's actions *visible*; they do not *prevent* them.
++  - **Business impact.** If the business later has an absentee owner and a hired manager, the manager must be given the Owner PIN, and then every control above collapses into one person.
++  - **Correction.** Before any multi-staff customer: add a "Manager" role or a second-approver option for write-off, restore-with-rollback and credit limit. Owner decision; this is new scope.
++- **Related operating rule.** Two people can have open shifts on the same counter at the same time (EA-08, see `FINANCIAL_AND_INVENTORY_CONTROLS_AUDIT.md`), which weakens the blind closing as a duty-separation control.
++
++## 7. Privileged action controls (PASS)
++
++| Action | Rust control (file:line) | Audit |
++|---|---|---|
++| Restore from TV01 | Owner role, Owner PIN, recovery code, SHA-256, integrity, verifier, anchor, M3 rollback comparison (`src-tauri/src/tv_cmd.rs:251-275`; `core/src/restore.rs`) | `OWNER_APPROVAL RESTORE_REQUESTED`, `RESTORE_ROLLBACK` |
++| Write-off | Owner + PIN, reason required (DECISIONS line 45) | `STOCK_WRITEOFF` |
++| Cycle-count approval | Owner + PIN (DECISIONS line 70) | yes |
++| PO approval | Owner + PIN (DECISIONS line 37) | `PO_APPROVE` |
++| Settings, timezone, profile, supplier-return limit | Owner + PIN, primary counter (DECISIONS lines 109, 138, 143, 177) | yes |
++| LAN listen on the network, pairing | Owner + PIN (DECISIONS lines 77-78) | yes |
++| Clock unlock, Owner PIN reset, rehost | vendor-signed token bound to a challenge nonce (Blueprint 1.6) | yes |
++
++## 8. Encryption at rest and key custody (PARTIAL, HIGH)
++
++- **Fact.** The database is SQLCipher (AES-256) with a random 32-byte master key (`core/src/db.rs:11-19`; `core/src/keyring.rs:76-80`).
++- **Fact.** For daily use the master key is wrapped with a key derived only from hardware identifiers: `hw_key = HKDF(part_a || part_b, salt, "TREZQORA_HW_WRAP_V1|..")` (`core/src/keyring.rs:64-68`). The parts are motherboard UUID, CPU ID and disk serial. The salt and the wraps are in the keyring JSON file in the same Data folder (`keyring.rs:168-176`; `core/src/app.rs:493-498`).
++- **Fact.** The project already says this openly: "the database key is locked to this PC's hardware identity (an identifier, not a secret)" (DECISIONS line 141).
++- **Fact.** The repository is public (GitHub API `private: false`, checked 11 Dec 2026), so the key-derivation method is public too.
++- **Risk (EA-01, HIGH).** Anyone who takes the PC (or its disk plus the three IDs, which any local Windows user can read without admin rights) can rebuild the key and read the whole database. That includes patient names, CNIC/phone numbers and doctors for controlled-drug sales (`narcotics_register`, Blueprint TS01 Controlled Drug Guard), customer credit balances, costs and margins.
++  - **Business impact.** A stolen or resold PC exposes patient and business data. Pakistan's data-protection law is still a bill (not verified here), but patient confidentiality and DRAP record duties already apply; a leak is a reputational and legal risk.
++  - **What still protects the data.** A copy of the database file *alone* (without the keyring file and the hardware IDs) cannot be opened. Backups are wrapped with the 128-bit recovery code, not the hardware key (`backup.rs:39-42`), which is good.
++  - **Correction (needs an Owner decision; no code in this audit).** Option A: wrap the hardware key with Windows DPAPI (the already-approved `windows` crate, Blueprint 1.10) so the key also needs the Windows user's logon secret. Option B: require BitLocker on the shop PC in the installation checklist. Option A is a code change to a locked decision (Blueprint 1.9, 2.3) and needs approval.
++
++## 9. Sensitive data protection (PARTIAL, HIGH via EA-01)
++
++- **Fact.** No `println!`, `eprintln!` or logger call exists in non-test Rust (grep over `core/src` and `src-tauri/src`). The UI has one `console.error` in the error boundary (`src/screens/ErrorBoundary.tsx:23`), which logs the error, not form data.
++- **Fact.** Cost and margin are hidden from cashiers in Rust (DECISIONS lines 48, 71, 121). CSV export has a formula-injection guard (DECISIONS line 185).
++- **Fact.** Receipts carry only the pharmacy profile (DECISIONS line 139).
++- **Gap.** Protection of the stored patient data depends on EA-01.
++
++## 10. Audit log protection (PASS, tamper-evident)
++
++- **Fact.** `audit_log` is a chained table with `imm_audit_upd` / `imm_audit_del` triggers (`schema.sql:743-744`). `chain_heads` cannot move back (`migrations/0004_sync_quarantine.sql:37-38`). Anchors are written at shift close and backup and printed on the closing slip (Blueprint 1.4; DECISIONS line 68).
++- **Fact.** The external anchor (ProgramData file + HKCU registry) is HMAC-marked with a key that is a constant in the program (`core/src/anchor.rs:39-44`). Because the repository is public, anyone can forge that mark. The project documents the anchors as "raise the bar, not tamper-proof" (Blueprint 1.6). Finding **EA-18** (LOW).
++- **Fact.** Some MAC comparisons use ordinary string equality (`core/src/receipt.rs:39`, `core/src/anchor.rs:87`). They are local checks, not network-facing, so a timing attack is not practical. LOW, part of EA-18. The LAN signature uses the constant-time `verify_slice` (`core/src/lan.rs:49`).
++- **Honest limit (documented, DECISIONS line 95).** Someone with the database key and SQL access can rewrite a chain and its heads together. Only the off-system copies (closing-slip head hash, backup file name) catch that. This is the correct claim: tamper-*evident*, not tamper-*proof*.
++
++## 11. Tauri / IPC hardening (PASS)
++
++- CSP: `default-src 'self'; script-src 'self'; ... connect-src 'self' ipc: http://ipc.localhost` (`src-tauri/tauri.conf.json`, `app.security.csp`). No remote origins.
++- Capability: only `core:default` for window `main` (`src-tauri/capabilities/default.json`). No shell, fs, http or dialog plugin.
++- `#![forbid(unsafe_code)]` in the core crate (`core/src/lib.rs:3`). The only `unsafe` is the Windows window-focus helper (`src-tauri/src/single_instance.rs:88-112`), Windows-only.
++- The browser preview mock is excluded from the Tauri bundle by a build flag (DECISIONS line 88). My `npm run build` produced a separate `mock-*.js` chunk; I did not inspect the Tauri bundle itself (it needs the Tauri CLI build). UNVERIFIED for the shipped bundle.
++
++## 12. LAN security (PASS in code, UNVERIFIED on two PCs)
++
++- Pairing with SPAKE2, 6-digit code, 5 minutes, 5 wrong attempts close it (DECISIONS line 78).
++- Every request: AES-GCM body, HMAC over method/path/time/nonce, 60 s skew (`core/src/lan.rs:19`, `:138`), nonce replay cache, constant-time MAC check (`lan.rs:49`).
++- A pushing counter may only push rows of its own origin (`core/src/sync.rs:895`), and a row's `counter_id` must equal its origin (`sync.rs:437-441`).
++- Default bind is 127.0.0.1; the network listener needs Owner + PIN (DECISIONS line 77).
++- Tests for unauthenticated rejection, replay, pairing lockout and convergence exist in `tests_stage6.rs` and passed in my run. **Two real Windows PCs on a shop LAN: UNVERIFIED.**
++
++## 13. Supply chain and CI security (PARTIAL, MEDIUM)
++
++- `npm audit --omit=dev --audit-level=high`: exit 0, "found 0 vulnerabilities" (run by me).
++- `cargo audit`: not installed here; installing it would add a tool, so **UNVERIFIED** locally. GitHub's "Dependency audit" job passed on `cfb0e2f` (GitHub check run, read through the API).
++- **EA-15 (MEDIUM).** CI runs `cargo audit ... --ignore RUSTSEC-2026-0620 --ignore RUSTSEC-2026-0543` (`.github/workflows/ci.yml:82`).
++  - `RUSTSEC-2026-0620` was fixed (DECISIONS line 33; `Cargo.lock` has only `curve25519-dalek 5.1.0`). The ignore is stale and would hide a regression.
++  - `RUSTSEC-2026-0543` has no `DECISIONS.md` entry. An undocumented security exception breaks the project's own rule (CLAUDE.md "no change ... without approval"; Blueprint 1.10).
++  - **Correction.** Remove the stale ignore; record or remove 0543 with the Owner's approval.
++- CI actions use version tags (`@v4`, `@v2`, `@v0`), not commit SHAs. Already an open item (DECISIONS line 13). LOW.
++- `spake2 = "=0.5.0-pre.0"` is a pre-release crypto crate (core `Cargo.toml`; DECISIONS line 76). Documented. LOW.
++- Dependabot version PRs are switched off until launch (DECISIONS line 179). Security alerts still show on GitHub.
++
++## 14. Standards view (not a certification)
++
++- **OWASP ASVS (general practice).** V2 authentication: argon2id, lockout (meets L1 intent; short numeric PINs are a known POS trade-off). V4 access control: server-side checks on every command (meets). V6 stored cryptography: AES-256 at rest but key derivable from non-secret identifiers (does not meet the intent of protecting keys). V7 logging: no sensitive data in logs (meets). V14 configuration: strict CSP and minimal capabilities (meets).
++- **ISO/IEC 27001 (certification standard).** TREZQORA is not certified, and software alone cannot be certified. Controls that would be asked about: A.8.24 use of cryptography (EA-01), A.8.13 backup (see backup file), A.5.15/A.8.2 access control (PASS), A.8.15 logging (PASS), A.8.28 secure coding (strong). A public source repository is an asset-protection decision for the Owner (EA-27, LOW).
++- TREZQORA is **not** SAP-certified or ISO-certified. No certification evidence exists in the repository.
++
++## 15. What I could not verify
++
++- The Tauri app crate does not build in this Linux container: `gdk-sys` needs GTK system libraries that are not installed. Installing them would add packages, which the audit rules forbid. So `cargo clippy --all-targets` and `cargo test` for the whole workspace exited 101 here (build failure, not a test failure). The core crate alone passed (see `TESTING_AND_CODE_QUALITY_AUDIT.md`). GitHub's Windows "Verify" job passed on `cfb0e2f`.
++- Windows-only code paths: registry anchor, DPAPI (absent), printer spooler, PowerShell machine-ID probe, single-instance lock: UNVERIFIED.
++- Real attack tests (penetration test of the LAN port, memory scraping): not done.
+-- 
+2.43.0
+
+
+From 721dc1dd6713fcf9c6e1ce960168b24e84f0ad71 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:38:38 +0000
+Subject: [PATCH 02/12] Enterprise audit: financial and inventory controls
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ .../FINANCIAL_AND_INVENTORY_CONTROLS_AUDIT.md | 159 ++++++++++++++++++
+ 1 file changed, 159 insertions(+)
+ create mode 100644 audit/enterprise/FINANCIAL_AND_INVENTORY_CONTROLS_AUDIT.md
+
+diff --git a/audit/enterprise/FINANCIAL_AND_INVENTORY_CONTROLS_AUDIT.md b/audit/enterprise/FINANCIAL_AND_INVENTORY_CONTROLS_AUDIT.md
+new file mode 100644
+index 0000000..b602749
+--- /dev/null
++++ b/audit/enterprise/FINANCIAL_AND_INVENTORY_CONTROLS_AUDIT.md
+@@ -0,0 +1,159 @@
++# Financial and Inventory Controls Audit
++
++Audit base: `main` at `cfb0e2f`. Read-only. Rating and status words as in `SECURITY_AND_ACCESS_CONTROL_AUDIT.md`.
++Launch scope used for fairness: Pakistan only, PKR, MRP tax-inclusive, English receipts, one pharmacy, at most two counters.
++
++## Part A. Financial and accounting controls
++
++### A.1 Summary
++
++| Control | Rating | Severity | Note |
++|---|---|---|---|
++| Double-entry accounting | **OUT OF SCOPE BY DECISION** | (not scored) | Blueprint TF01 "Accounting model" (`docs/BLUEPRINT.md:160`), DECISIONS line 104. |
++| Debit/credit balancing | PARTIAL (party ledger only) | LOW | Party balances = sum of party ledger, checked by the verifier. No general journal. |
++| Immutable posted transactions | PASS | - | Triggers on every posted table; hash chain; verifier. |
++| Reversal instead of deletion | PASS | - | Corrections are new chained documents (RET-INV, RET-GP, write-off, count adjust). |
++| Integer money | PASS | - | `i64` paisa everywhere; no `f32`/`f64` in non-test Rust; checked arithmetic. |
++| Currency precision | PASS | - | Paisa; half-up rounding; invoice to nearest rupee; DB CHECK on header arithmetic. |
++| VAT / sales-tax calculation | PARTIAL | LOW | Output tax correct for inclusive MRP; no input tax on purchases; start-up tax-mode check (C2) built. |
++| Financial reconciliation | PARTIAL | MEDIUM | Six runtime reconciliations; A2-A7 exist only as tests; no day/period close. |
++| Prevention of duplicate postings | PARTIAL | MEDIUM | Unique numbers and caps are strong; no server-side idempotency key; supplier invoice number not checked for duplicates. |
++| Auditability of financial changes | PASS | LOW | Before/after values in master-data logs (M4); every Owner-PIN approval logged. |
++
++### A.2 Double-entry accounting: OUT OF SCOPE BY DECISION
++
++- **Fact.** "There is no double-entry general journal; 'ledger' means the party ledger" (`docs/BLUEPRINT.md:160`; DECISIONS line 104).
++- **What exists instead.** Each financial event is one chained voucher (invoice, return, GRN, supplier return/settlement, CRV/SPV/expense, write-off, shift close). Its effect on a customer or supplier is one `party_ledger_entries` row.
++- **Business impact (stated, not scored).**
++  - The app cannot produce a trial balance, profit-and-loss statement or balance sheet in the accounting sense.
++  - The pharmacy's accountant must rebuild books from TF04 (sales, margin, tax), party statements and expense vouchers.
++  - Inventory value is a report (cost of batches), not a ledger account, so there is no inventory-to-books reconciliation.
++- **Auditor's opinion.** For a single pharmacy that uses an outside accountant, this decision is acceptable and much simpler than a GL. It is not "SAP-like" finance. The product should not be marketed as an accounting system.
++
++### A.3 Immutable posted transactions (PASS)
++
++- `BEFORE UPDATE` and `BEFORE DELETE` triggers that `RAISE(ABORT)` on: `audit_log`, `stock_movements`, `ledger_vouchers`, `party_ledger_entries`, `narcotics_register`, `grns`, `grn_items`, `customer_returns(_items)`, `supplier_returns(_items)`, `supplier_claim_settlements`, `stock_writeoffs`, `invoice_payments`, `receipt_reprints`, `chain_anchors`, `supplier_payment_allocations` (`schema.sql:743-787`).
++- Column-limited triggers: `sales_invoices` (only `fbr_status` / `fbr_invoice_no` may change, `schema.sql:771-773`), `sales_items` (only `returned_ea`, `:774-776`), `stock_batches` (only `remaining_ea` / `batch_status`, `:779`, `:789`), `shifts` (frozen once `CLOSED_LOCKED`, `:777-778`).
++- Migration 0008 adds guards for approved POs, completed cycle counts and recalls (`core/migrations/0008_immutability_guards.sql:16-60`).
++- Shift guards: no invoice, return or voucher into a non-OPEN shift (`schema.sql:791-793`).
++- Hash chain per (counter, table) with keyed HMAC and `items_digest` over lines (Blueprint 1.4; `core/src/chain.rs`). Sale posting re-computes the digest from the inserted rows and rolls back on mismatch (`core/src/pos.rs:888-893`).
++
++### A.4 Reversal instead of deletion (PASS)
++
++- A wrong invoice is reversed only by a customer return (RET-INV) (`core/src/custret.rs`; Blueprint 1.3). Double return is blocked by `CHECK (returned_ea >= 0 AND returned_ea <= sold_ea)` (`schema.sql:535`) and Rust.
++- Supplier return (RET-GP) is capped at the batch's remaining stock (DECISIONS line 43). Write-off and count adjustment are new movements.
++- Restore of an older backup that would drop posted records is refused unless the Owner accepts it with the PIN, and that is audit-logged (M3; `core/src/restore.rs:650-680`; `tests_m3_restore.rs` passed).
++- **Gap (EA-12, MEDIUM).** A recall record can never be changed or deleted (`migrations/0008...sql:56-60`), and no code reverses a recall. A recall typed against the wrong batch number blocks that batch forever; the only exit is a write-off. There is no "recall release" document. See Part B.
++
++### A.5 Integer money and precision (PASS)
++
++- Money is `i64` paisa; multiplication and division go through checked helpers (`core/src/money.rs`); tax and discount use `i128` intermediates and half-up division (`core/src/pos.rs:437-451`).
++- grep for `f32`, `f64`, `as f64` in non-test Rust: **no matches**.
++- DB checks: `grand_total = subtotal - discount_total + tax_total + rounding_diff` (`schema.sql`, `sales_invoices` CHECK), non-negative totals, `CREDIT` mode needs a customer.
++- `pkr_golden.txt` byte-identical test passed (`tests/r2b0_pkr_baseline.rs`, 9 passed).
++
++### A.6 Tax (PARTIAL, LOW)
++
++- **Fact.** Inclusive mode: `tax_paisa = 0`, `tax_included = net * bp / (10000 + bp)` per batch row (`core/src/pos.rs:440-447`). The medicine's own `tax_bp` is used.
++- **Fact.** The start-up check C2 refuses pricing when `app_settings.tax_inclusive` disagrees with the licence tax mode (DECISIONS line 168; `quote` and `post_sale` call `ensure_tax_mode_consistent`, `pos.rs:584`, `:626`). The previously failing target test now passes.
++- **Fact.** TF04 tax per shop day equals the invoice tax (test `a3_tf04_tax_per_shop_day...`, passed).
++- **Gap (EA-13, LOW).** Purchases carry no tax: `grn_items` has cost and MRP but no input-tax, discount or supplier-invoice total columns (`schema.sql`, `grn_items`, `grns`). Tax reporting is output-only. Most medicines in Pakistan are sold at printed retail price; whether the pharmacy needs input-tax records depends on its registration. **UNVERIFIED regulatory point; needs the pharmacy's tax adviser.**
++
++### A.7 Financial reconciliation (PARTIAL, MEDIUM)
++
++- **Runtime verifier** (`core/src/verifier.rs`): hash chains, `SUM(invoice_payments) = grand_total` (`PAYMENTS`), batch cache = movements (`STOCK`), party cache = ledger, narcotics balance = controlled stock (`NARCOTICS`), `returned_ea` cache = return lines (`RETURNS`, added as A1). Any failure writes `TAMPER_ALERT` and never repairs.
++- **Blind closing** per shift, five channels; expected values recomputed from immutable rows (`core/src/shift.rs:164`, `expected_for`); variance Owner-only.
++- **Vouchers outside any closing** are listed for the Owner (A5, `reports::vouchers_outside_closing`).
++- **Only as tests, not at runtime (EA-29, LOW):** A2 header = sum of lines, A4 document = its movements, A6 closed shift expected = recomputed, A7 GRN total = supplier ledger credit (`core/src/tests_reconcile.rs:134-582`). These prove the code is right on a seeded week; they do not check a live shop's database.
++- **No day or period close (EA-02, HIGH).** See `SAP_INSPIRED_PRINCIPLES_AUDIT.md` (Period close). Reports are recomputed live from `created_at` (`reports::resolve_days`). A secondary counter's rows can arrive by LAN sync after the day is "finished", and a timezone change re-cuts past days (an accepted Owner decision, DECISIONS line 145). F9 is a plan only (`docs/F9_DAY_CLOSE_PLAN.md`; DECISIONS line 178).
++  - **Business impact.** "Yesterday's sales" can change after it was reported to the owner or the accountant. There is no locked daily figure to file tax returns or bank deposits against.
++  - **Correction.** Build F9 after the Owner answers its four questions.
++
++### A.8 Prevention of duplicate postings (PARTIAL, MEDIUM)
++
++- **Strong:** document numbers are UNIQUE (`invoice_number`, `grn_number`, ...), per-counter `doc_sequences`, `UNIQUE(counter_id, chain_seq)`; GRN quantity capped by the PO line (DECISIONS line 39); one FBR queue job per invoice; held/draft bill deleted in the same transaction as the sale (DECISIONS line 128).
++- **EA-07 (LOW).** `post_sale` has no idempotency key (`core/src/pos.rs:622-628`; `SaleInput` has no request id). Duplicate prevention is a UI flag `busy.current` (`src/screens/Ts01.tsx:259-264`). If the response is lost (window reload during a post) and the cashier presses Ctrl+S again, a second identical bill is posted. Stock and expected cash then disagree with the drawer, and the cashier must find and return the duplicate.
++- **EA-10 (MEDIUM).** `supplier_invoice_no` is optional (default `''`) and is not checked for duplicates per supplier (`core/src/grn.rs:347`; `schema.sql` `grns`). The same supplier bill can be entered twice (for example once against the PO and once as an urgent receive), doubling the supplier payable and stock. There is no PO-GRN-invoice "three-way match" on amount.
++  - **Correction.** Require the supplier invoice number on paid GRNs and refuse (or Owner-PIN override) a repeat for the same supplier.
++
++### A.9 Auditability of financial changes (PASS)
++
++- Master-data logs now carry `field: old -> new` for medicines and suppliers (M4; `tests_m4_audit.rs` passed). Discount and credit-limit changes already logged before and after (`core/src/discount.rs:146`, `core/src/customers.rs:160`, as cited by the 10 Dec report).
++- Every Owner-PIN approval writes `OWNER_APPROVAL` (Security audit, section 5).
++- `MEDICINE_UPDATED` does not cover discount rule deletions or kit edits in the same format; those have their own events. Not a gap.
++
++### A.10 Accounts payable and receivable (PARTIAL, MEDIUM)
++
++- Customer Credit: limit enforced at posting (`core/src/pos.rs:663-676`); only the Owner sets a limit (DECISIONS line 55); balance = ledger (verifier). Across two counters the limit is best-effort until sync (Blueprint 1.7). LOW.
++- **EA-11 (MEDIUM).** `supplier_payment_allocations` exists and is trigger-protected but nothing in the app writes it (grep: no `INSERT INTO supplier_payment_allocations` in non-test code; DECISIONS lines 69 and 184). Supplier payments (SPV) are not matched to supplier bills (GRNs).
++  - **Business impact.** No supplier ageing ("which bills are 60 days overdue"), and disputes about which bill a payment settled cannot be answered from the app.
++
++## Part B. Inventory and pharmacy ERP controls
++
++### B.1 Summary
++
++| Control | Rating | Severity | Note |
++|---|---|---|---|
++| Batch-level tracking | PASS | - | Every GRN line makes a batch (paid + separate FOC); cost and MRP per batch; never merged. |
++| FEFO enforcement | PASS | - | `ORDER BY expiry_date, is_foc, id`, active, in-date, stock > 0; cashier never chooses. |
++| Expired / recalled / quarantined restrictions | PARTIAL | MEDIUM | Expired and recalled are blocked; QUARANTINE and EXPIRED_BLOCKED exist in the schema but no code sets them. |
++| Stock adjustments and transfers | PARTIAL | LOW | Write-off and count adjustment are Owner + PIN; no inter-branch transfer (single shop, by scope). |
++| Purchase and goods receiving | PARTIAL | MEDIUM | PO cap, Owner approval, urgent PO needs Owner PIN; supplier invoice duplicate not checked (EA-10). |
++| Dead stock and expiry management | PASS | LOW | 30/60/90 expiry radar, dead stock (30-365 days), recall radar. |
++| Physical stock verification | PASS | - | Blind cycle count, Owner approval, refresh when stock moved after snapshot. |
++| Complete stock movement history | PASS | - | `stock_movements` append-only, chained, cache = sum checked by verifier. |
++| No negative or inconsistent stock | PASS (local) / PARTIAL (LAN) | LOW | Local posting refuses below zero; LAN merge can expose negatives, shown as discrepancies. |
++
++### B.2 FEFO (PASS)
++
++- **Fact.** `fefo()` reads `batch_status = 'ACTIVE' AND remaining_ea > 0 AND expiry_date >= today` ordered by `expiry_date, is_foc, id` (`core/src/pos.rs:196-257`). This is exactly the locked rule: earliest expiry first; at equal expiry, paid (`is_foc = 0`) before FOC; then lowest id (Blueprint 1.5; DECISIONS line 5).
++- **Fact.** `today` is the shop-local date (`expiry::local_today`), not the UTC date (`pos.rs:635`).
++- **Fact.** A quantity larger than one batch splits across batches, one `sales_items` row per batch (`pos.rs:485-520`).
++- **Fact.** Blind verification (DRAP 2D / GS1, manual `BATCH MM/YY`, product barcode) is checked per pack group without naming the right batch (`pos.rs:372-425`; DECISIONS line 52).
++- **Tests run:** FEFO split, recalled/expired skip, paid-before-FOC at equal expiry (`tests_stage4.rs`, passed).
++- **Note (EA-24, LOW).** A pack can be sold on its expiry date (`expiry_date >= today`, `pos.rs:205`; DECISIONS line 51). Expiry typed as MM/YY is stored as the last day of the month. There is no "minimum remaining shelf life" rule (for example, do not sell with fewer than 30 days left). Whether DRAP rules or the shop's policy need one is **UNVERIFIED**.
++
++### B.3 Expired, recalled and quarantined stock (PARTIAL, MEDIUM)
++
++- **Fact.** Expired stock is never picked (date filter above). Recalled batches are set to `RECALLED` (`core/src/returns.rs:632`), and later GRNs of the same batch number arrive `RECALLED` (DECISIONS line 46). A customer return to a recalled batch stays blocked (DECISIONS line 61).
++- **EA-12 (MEDIUM).** The schema allows `QUARANTINE` and `EXPIRED_BLOCKED` (`schema.sql`, `stock_batches.batch_status` CHECK), but no non-test code sets either value (grep). So there is no way to:
++  - put a damaged, temperature-breached or suspect batch on hold while it is checked;
++  - release a hold;
++  - undo a recall entered against the wrong batch (recalls are immutable and there is no release document).
++  - **Business impact.** Staff must write off stock that should only be held, or leave suspect stock sellable. For cold-chain items (fridge/freezer) a temperature breach has no system hold.
++  - **Correction.** A small chained "batch hold / release" document (Owner + PIN, reason) that sets `QUARANTINE` and back to `ACTIVE`, and a "recall release" that references the recall. Needs an Owner decision (new feature).
++
++### B.4 Purchase and goods receiving (PARTIAL, MEDIUM)
++
++- PO lifecycle DRAFT -> Owner + PIN -> APPROVED_SENT -> PARTIAL -> COMPLETED_LOCKED, cancel with reason; approved POs immutable in Rust and (since 5.2.7) in the DB (DECISIONS lines 37-38, 175).
++- GRN capped by PO line for paid and FOC quantity; expired stock and MRP 0 refused; separate FOC batch; new batch for any cost/MRP change (DECISIONS lines 39-40).
++- Urgent receive by a non-Owner needs the Owner PIN (F2, DECISIONS line 171).
++- MRP is typed on the GRN by the receiver (`grn.rs`; DECISIONS line 40). There is no check against the medicine's last MRP or a maximum price. A typo of Rs 1,000 instead of Rs 100 sells at Rs 1,000 until noticed. **EA-35 (LOW)**: add a warning when the new MRP differs from the last batch by more than a set percentage.
++- Supplier invoice duplicate: EA-10 above.
++
++### B.5 Stock adjustments, physical verification and history (PASS)
++
++- Write-off: Owner + PIN, reason, quantity <= remaining, narcotics row for controlled drugs (DECISIONS lines 45, 49).
++- Blind cycle count: system quantities hidden from non-Owners, every line counted before approval, refresh if a batch moved after the snapshot, `COUNT_ADJUST` per variance, lock enforced in Rust and DB (DECISIONS lines 70, 175).
++- `stock_movements` is the append-only truth; `remaining_ea` is updated in the same transaction and refuses to go below zero (`core/src/stock.rs:30-32`, `:66-69`). `v_stock_discrepancies` lists cache-vs-movement differences (`schema.sql:816-820`).
++- Transfers between branches: not applicable (single shop; multi-branch is a Blueprint section 8 non-goal).
++
++### B.6 Narcotics / controlled drugs (PASS in code; regulatory UNVERIFIED)
++
++- Posting is blocked until patient name, phone/CNIC, doctor and prescription reference are filled (`pos.rs:643-652`).
++- One chained narcotics row per batch for sale, receipt, supplier return, write-off, customer return, count adjustment (DECISIONS lines 49, 56, 70). Verifier checks register balance = controlled stock.
++- Narcotics register PDF in TV06.
++- **UNVERIFIED:** whether the register's layout meets the provincial drug inspector's format, and whether non-controlled prescription-only medicines need a record or a pharmacist sign-off (**EA-34, LOW**). Needs a local regulatory reviewer.
++
++## Part C. Shift and cash controls
++
++- Blind five-channel closing with expected values recomputed from immutable rows; variance Owner-only (DECISIONS lines 66-67). Cash expense capped at drawer cash, Owner PIN for non-Owners (M1).
++- **EA-08 (MEDIUM).** The unique index allows one OPEN shift per *cashier per counter* (`schema.sql:692`, `uq_one_open_shift ON shifts(counter_id, cashier_id) WHERE status = 'OPEN'`). Two users can therefore have open shifts on the same PC at the same time, each with its own float and expected cash, while they share one physical drawer.
++  - **Business impact.** The blind closing compares each shift's expected cash with a count of the *same* drawer, so a shortage can be hidden or blamed on the wrong person.
++  - **Correction.** Either one OPEN shift per counter, or a hand-over step that closes the first shift before the second opens. Owner decision (it changes the Stage 4 shift rule).
++- **EA-09 (MEDIUM).** Only the shift's own cashier can close it (`core/src/shift.rs:46-48`, `require_open` by `user_id`; no Owner force-close found by grep). A cashier who leaves without closing leaves the shift OPEN indefinitely. That blocks the timezone change (refused while any shift is open, DECISIONS line 145) and leaves the cash unreconciled.
++  - **Correction.** Owner "close on behalf" with Owner PIN, the cash counted by the Owner, and an audit row naming both people.
++
++## Part D. Evidence of tests run for this file
++
++All from `cargo test -p trezqora-core` on `cfb0e2f` (exit 0, 300 + 9 passed, 11 ignored): `tests_stage3`, `tests_stage4`, `tests_stage5`, `tests_e2e`, `tests_reconcile` (A1-A7), `tests_m1_expense`, `tests_f1_self_return`, `tests_f2_urgent`, `tests_f4_supplier_return`, `tests_f8_triggers`, `tests_m3_restore`, `tests_m4_audit`, `r2b0_pkr_baseline`. Ignored tests are listed in `TESTING_AND_CODE_QUALITY_AUDIT.md`.
+-- 
+2.43.0
+
+
+From ab542af4fdae8bd22dcb7b86c0e84a08af09afd3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:39:36 +0000
+Subject: [PATCH 03/12] Enterprise audit: backup and disaster recovery
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ .../BACKUP_AND_DISASTER_RECOVERY_AUDIT.md     | 110 ++++++++++++++++++
+ 1 file changed, 110 insertions(+)
+ create mode 100644 audit/enterprise/BACKUP_AND_DISASTER_RECOVERY_AUDIT.md
+
+diff --git a/audit/enterprise/BACKUP_AND_DISASTER_RECOVERY_AUDIT.md b/audit/enterprise/BACKUP_AND_DISASTER_RECOVERY_AUDIT.md
+new file mode 100644
+index 0000000..e1acdc5
+--- /dev/null
++++ b/audit/enterprise/BACKUP_AND_DISASTER_RECOVERY_AUDIT.md
+@@ -0,0 +1,110 @@
++# Backup, Recovery and Business Continuity Audit
++
++Audit base: `main` at `cfb0e2f`. Read-only. Rating and status words as in `SECURITY_AND_ACCESS_CONTROL_AUDIT.md`.
++
++## 1. Summary
++
++| Item | Rating | Severity | Status |
++|---|---|---|---|
++| Local backup | PASS | - | Confirmed (code + tests) |
++| External drive (USB) backup | PASS (code) | LOW | Confirmed in code; real USB on Windows UNVERIFIED |
++| LAN / NAS backup | PARTIAL | LOW | Possible only as a "synced folder" path (UNC accepted by validation); not tested on a NAS |
++| Google Drive / OneDrive integration | FAIL vs request / OUT OF SCOPE in build | MEDIUM | No API integration; works only through the vendor's desktop sync folder |
++| Optional managed cloud backup | FAIL (not built) | MEDIUM | Blueprint 1.9 layer 4 is not built; `cloud_credentials_enc` unused |
++| Backup encryption | PASS | - | SQLCipher DB + recovery-code wrap; no hardware key inside backups |
++| Backup verification | PARTIAL | MEDIUM | SHA-256 read-back, but no `fsync`, so the read-back may come from the OS cache |
++| Restore testing | PASS | - | Restore, M3 rollback guard and new-PC restore tested and passed |
++| Recovery from interrupted operations | PARTIAL | LOW | Postings, migrations and backup files are safe; a power cut in the middle of a restore lands on the first-run screen |
++| Business continuity without internet | PASS | - | Nothing in selling, printing, backup-to-disk or licence check uses the internet |
++| Continuity after PC loss | PARTIAL | MEDIUM | Data restores with the recovery code alone, but selling waits for a vendor-issued licence for the new PC |
++
++## 2. What exists (facts)
++
++- **Layers written** (`core/src/backup.rs:1-4`, `:141-160`): L2 local folder (or `%LOCALAPPDATA%\TREZQORA\Backups` fallback), L2 USB folder, L3 synced folder. Layer 1 is the SQLite WAL with `synchronous = FULL` (`core/src/db.rs:21-33`).
++- **When.** Every 2 hours if something was posted, at least every 24 hours, after a failure wait 15 minutes (`core/src/backup_sched.rs:13-17`); at every shift close (DECISIONS line 68); manual "Back up now" (Owner).
++- **Off the lock.** The snapshot runs on a second read-only connection and a worker thread; the counter keeps selling (DECISIONS line 135; `src-tauri/src/commands.rs` `run_backup_now`).
++- **Format.** `TZBK1` magic + recovery-only keyring + the SQLCipher-encrypted database bytes (`backup.rs:17`, `:39-53`). The hardware wraps are removed before writing (`keyring.rs:158-166`, `recovery_only`), so a backup is opened only with the 128-bit recovery code.
++- **Verification on write.** Written to `.tmp`, renamed, read back, SHA-256 compared, container parsed (`backup.rs:105-120`). SHA-256 and size go into `backup_logs`.
++- **Retention.** 30 daily + 12 monthly + everything from the last 48 hours; deletes only after the new file re-reads and parses; never deletes the newest (DECISIONS line 137; `backup.rs:447-512`).
++- **Missing folders.** A configured USB or synced folder that is not found is reported, not silently skipped, and does not count as a failed backup (DECISIONS line 166).
++- **Restore checks** (`core/src/restore.rs`): read (`:100`), format (`:128-132`), recovery code (`:136-140`), open (`:146`), `PRAGMA integrity_check` (`:151`), chain secret (`:157`), full verifier (`:177`), anchor head from the file name (`:198-202`), rollback comparison against the live database (`:644-674`), then the file switch with put-back on failure (`:355-392`).
++
++## 3. Tests I ran (all passed, `cargo test -p trezqora-core`, exit 0)
++
++- `tests_stage6` restore integrity and refused wrong code.
++- `tests_m3_restore`: an older backup is refused when it would drop posted records; the Owner can accept with PIN; `RESTORE_ROLLBACK` is written.
++- `tests_new_pc_restore::new_pc_restore_rehost_sign_in_and_verify`: on a different machine ID the backup restores with the recovery code, the old licence is refused, a new licence rehosts, sign-in works, data present, verifier OK. This answers the audit request "restore on a new PC with a different machine ID": **PASS in a simulated machine ID**. A real second Windows PC: UNVERIFIED.
++- `tests_backup_missing`, `tests_r0` (scheduled backup, retention, off-lock snapshot), `tests_dbverify`.
++
++## 4. Findings
++
++### EA-05 Backup and key-file writes are not flushed to disk (MEDIUM, Partially verified)
++
++- **Fact.** `write_verified` does `std::fs::write(tmp)`, `std::fs::rename(tmp, final)`, then `std::fs::read(final)` and compares hashes (`core/src/backup.rs:105-120`). There is no `File::sync_all` before the rename and no directory flush. `Keyring::save` is the same pattern (`core/src/keyring.rs:168-172`), and so is the anchor file (`core/src/anchor.rs:46-51`).
++- **Risk.** On Windows the read-back is normally served from the file cache, so it proves the bytes reached the cache, not the USB stick or the disk. If the USB stick is pulled or power is cut right after the backup, the file can be short or empty while `backup_logs` says OK.
++- **Worst case.** The keyring file (`keyring.json`) is rewritten at boot after a hardware part change (`core/src/app.rs:495-498`) and at rehost/restore. If power fails during that write, the file can be empty after restart. The database is intact, but it cannot be opened until the Owner restores a backup with the recovery code. The newest backup can be up to 2 hours older than the database, and M3 cannot compare because the live database will not open. Data posted since that backup would be lost.
++- **Business impact.** Rare, but it is exactly the moment (power cut) a pharmacy in Pakistan sees often.
++- **Correction.** `sync_all()` on the temp file before rename (and on the directory where possible) for backups, keyring and anchor; for the keyring, keep the previous file as `keyring.json.bak` until the new one is flushed. Small, no new dependency.
++- **Not reproduced.** A real power cut on Windows was not tested.
++
++### EA-06 Backup holds the whole database in memory several times (MEDIUM, Partially verified)
++
++- **Fact.** `snapshot_db` copies the DB to a temp file and returns `std::fs::read(tmp)` as one `Vec<u8>` (`backup.rs:79-102`). `container_bytes` builds a second full-size `Vec` (`backup.rs:44-53`). `write_verified` reads the file back as a third (`backup.rs:111`). Restore reads the whole backup into memory too.
++- **Risk.** Peak memory is about three times the database size. The Blueprint reference PC has 4 GB RAM (`docs/BLUEPRINT.md:11`). A database of several hundred MB (a few years of a busy shop) can make the backup fail or slow the PC while the counter is selling.
++- **Evidence of size.** See `ARCHITECTURE_AND_DATABASE_AUDIT.md` section 9 for the database size and backup time I measured at 100,000 medicines / 100,000 invoices.
++- **Correction.** Stream the container (write header, then copy the snapshot file in chunks while hashing). No new dependency.
++
++### EA-16 No cloud backup and no Google Drive / OneDrive integration (MEDIUM, Confirmed)
++
++- **Fact.** Blueprint 1.9 lists "(4) optional cloud upload via `offline_job_queue`". R0 states it was not built (DECISIONS line 136). `app_settings.cloud_credentials_enc` exists (`schema.sql:50`) but no code reads or writes it (grep).
++- **What works today.** The Owner can point the "synced folder" (L3) at the local Google Drive or OneDrive desktop folder; the vendor's client uploads it. TREZQORA does not know whether the upload succeeded.
++- **Business impact.** If the shop is burgled or burns and the USB stick was next to the PC, the only off-site copy depends on a third-party client the app cannot see. Owners often think "it is in the cloud" when the client was signed out weeks ago.
++- **Correction options (each needs Owner approval; some cost money or add dependencies):** (a) document and test the synced-folder method and show the folder's last-modified age; (b) a real upload connector (new HTTP dependency, credentials, privacy review). Until then, rate as a gap, not a defect of what was promised for launch.
++
++### EA-14 New-PC continuity depends on the vendor (MEDIUM, Confirmed)
++
++- **Fact.** After a restore on a new PC, boot maps `LicenseError::WrongMachine` to the rehost screen (`src-tauri/src/state.rs:103-108`). Rehost needs a licence key for the new machine ID, signed by the vendor (Blueprint 1.6; DECISIONS lines 163, 181). There is no grace period on a hardware change.
++- **Business impact.** Data is safe with the recovery code alone (good), but the shop cannot sell until the vendor answers. If the vendor is unreachable on a Friday evening, the shop sells by hand.
++- **Note.** The vendor console's rehost format was not checkable: the console is outside the repository (LAST_RUN item 7; roadmap item 5).
++- **Correction (Owner decision).** A short, signed emergency grace on a fresh restore (for example 72 hours, once per licence), or pre-issued backup licences. This changes the licensing decision, so it is only a recommendation.
++
++### EA-36 Power cut during a restore lands on the first-run screen (LOW, Partially verified)
++
++- **Fact.** The switch renames the live DB to `.pre-restore-<stamp>`, renames the keyring, then renames the restored DB into place and saves the keyring (`restore.rs:361-378`). If the process dies between those steps, `is_initialized` (`core/src/app.rs:45-47`) sees no DB or no keyring and the app shows the First-Time Wizard. Nothing at boot looks for `.pre-restore-*` files.
++- **Business impact.** Very small window, but a scared owner may run the Wizard and start a new, empty shop. The old data is still on disk and can be put back by hand.
++- **Correction.** At boot, if `trezqora.db` or `keyring.json` is missing and a `.pre-restore-*` pair exists, show "an interrupted restore was found" instead of the Wizard.
++
++### EA-05b Backup file has no internal integrity code (LOW, design note)
++
++- The container has no MAC of its own. Integrity on a new PC relies on SQLCipher's per-page HMAC (default in SQLCipher 4), `integrity_check` and the full verifier at restore. That is sufficient in practice. The SHA-256 recorded in `backup_logs` is only available on the PC that wrote it. No action needed; noted for completeness.
++
++## 5. Recovery from interrupted operations
++
++| Operation | Behaviour on crash or power cut | Rating |
++|---|---|---|
++| Sale, return, GRN, voucher, shift close | One SQLite SAVEPOINT; WAL + `synchronous = FULL`; either all rows or none (`core/src/db.rs:88-127`) | PASS |
++| Open bill on screen | CP-30 draft in the encrypted DB after each change; re-priced on resume (DECISIONS lines 126-132) | PASS |
++| Migration | Verified file copy + `quick_check` before the first pending migration; each migration in its own transaction (`core/src/migrations.rs:90-119`; `app.rs:611-624`) | PASS |
++| Backup file | Written to `.tmp` and renamed; leftovers older than 1 hour removed (DECISIONS line 137) | PASS (but see EA-05) |
++| Keyring rewrite | Write + rename, no flush (EA-05) | PARTIAL |
++| Restore file switch | Put-back on error; no recovery after a crash mid-switch (EA-36) | PARTIAL |
++| Printing | After commit, background thread; failure raises `print_failed`, reprint is logged (DECISIONS line 60) | PASS |
++
++## 6. Business continuity without internet (PASS)
++
++- No HTTP client crate exists in the dependency list (`src-tauri/core/Cargo.toml`; FBR transport is `NotConfigured`, DECISIONS line 74). Licence check is offline Ed25519. Backups go to local paths. LAN sync uses the shop LAN only, and a secondary keeps selling when the primary is down (Blueprint 1.7).
++- WhatsApp PO sharing opens a `wa.me` link; if it fails, the job stays queued (DECISIONS line 35).
++
++## 7. Disaster-recovery readiness (what the Owner must do; no code)
++
++1. Keep the printed recovery code away from the PC (it is the only key to every backup).
++2. Configure the USB folder and plug the stick in daily; take it home.
++3. Point the synced folder at a cloud desktop folder and check the cloud client weekly (EA-16).
++4. Keep every shift-closing slip (it carries the off-system chain head).
++5. Agree with the vendor how fast a rehost licence is issued (EA-14).
++6. Rehearse once: restore the latest backup on a spare PC (the test exists in code; it has not been done on Windows).
++
++## 8. Not verified here
++
++- Real USB, NTFS rename behaviour, UNC/NAS paths, OneDrive/Google Drive folders, Windows power-cut behaviour: UNVERIFIED (no Windows machine).
++- Restore through the real TV04 screen and the Wizard "Restore from backup" button: UNVERIFIED (Tauri app not buildable here).
+-- 
+2.43.0
+
+
+From 53f1c2a57c9be9383e37f59320d97dbba40db47e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:40:41 +0000
+Subject: [PATCH 04/12] Enterprise audit: SAP-inspired and TREZQORA principles
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ .../SAP_INSPIRED_PRINCIPLES_AUDIT.md          | 103 ++++++++++++++++++
+ 1 file changed, 103 insertions(+)
+ create mode 100644 audit/enterprise/SAP_INSPIRED_PRINCIPLES_AUDIT.md
+
+diff --git a/audit/enterprise/SAP_INSPIRED_PRINCIPLES_AUDIT.md b/audit/enterprise/SAP_INSPIRED_PRINCIPLES_AUDIT.md
+new file mode 100644
+index 0000000..d9cc40b
+--- /dev/null
++++ b/audit/enterprise/SAP_INSPIRED_PRINCIPLES_AUDIT.md
+@@ -0,0 +1,103 @@
++# SAP-Inspired Principles Audit
++
++Audit base: `main` at `cfb0e2f`. Read-only.
++"SAP-inspired" means design principles that SAP ERP / S/4HANA is known for. It is **not** an SAP certification. TREZQORA has no SAP or ISO certification, and no certification evidence exists in the repository.
++Ratings: PASS / PARTIAL / FAIL / UNVERIFIED. OUT OF SCOPE BY DECISION items are explained and not scored as defects.
++
++## Part 1. The fifteen principles in the audit brief (section F)
++
++| # | Principle | Rating | Severity of gap | Evidence (short) | Findings |
++|---|---|---|---|---|---|
++| 1 | Single Source of Truth | PASS | LOW | Rust core owns all rules; UI never prices; C2 tax-mode check; parity tests for duplicated lists | EA-37 |
++| 2 | Master Data Management | PARTIAL | LOW | Unique codes/signatures/barcodes; Owner-only, primary-only edits; before/after logs. No approval workflow for a master change; MRP typed on GRN | EA-35 |
++| 3 | Data Integrity | PASS | LOW | Triggers, CHECKs, FKs, hash chain, verifier, posting guard, all integer money | EA-19 |
++| 4 | Controlled Transaction Posting | PASS | LOW | One `db::posting` gate for every posting; licence, clock, shift, tax-mode checks; source-scan test | EA-07 |
++| 5 | Reversal Instead of Deletion | PARTIAL | MEDIUM | Returns, write-offs, counts are new records. A recall or a batch hold cannot be reversed | EA-12 |
++| 6 | Complete Audit Trail | PASS | LOW | Chained `audit_log`, Owner-PIN approvals, F8 cancels, reprints, master before/after | EA-22 |
++| 7 | Role-Based Authorization | PASS | LOW | Two roles + 8 rights, re-checked in Rust on every command | EA-33 |
++| 8 | Segregation of Duties | PARTIAL | MEDIUM | Cashier self-approvals closed; Owner self-approves everything; shared-drawer shifts | EA-21, EA-08 |
++| 9 | Approval Workflows | PARTIAL | LOW | Owner-PIN approval at the point of action (PO, write-off, count, refund, urgent GRN, supplier return, expense). No queued or multi-step approvals | EA-21 |
++| 10 | Reconciliation | PARTIAL | MEDIUM | Six runtime checks + blind closing; A2-A7 only as tests; no period close; no AP matching | EA-02, EA-11, EA-29 |
++| 11 | Exception Management | PARTIAL | MEDIUM | Tamper alert, LAN quarantine, blocked-post messages, backup banner. No quarantine/hold for stock, no force-close of a stale shift, quarantine rows cannot be resolved yet | EA-09, EA-12 |
++| 12 | Change Management | PARTIAL | MEDIUM | DECISIONS log, numbered migrations with verified pre-copy, Owner approvals. Undocumented CI security exception; no down-migrations; no downgrade refusal | EA-15, EA-19, EA-20 |
++| 13 | Standardized Business Processes | PASS | LOW | One T-code per view, locked key-map, document numbering, same posting path for every document | EA-38 |
++| 14 | Traceability | PASS | LOW | Batch on every sale line, document flow view, narcotics register per batch, recall radar. Movements link to documents by text reference only | EA-39 |
++| 15 | Reliable Reporting | PARTIAL | MEDIUM | Reports read the same immutable rows; TF04 day totals tested. Live recomputation, no closed periods; TF04 near 1 s at a year of 100k bills | EA-02 |
++
++### Notes per principle
++
++1. **Single Source of Truth (PASS).**
++   - Prices, discounts, tax, FEFO, totals and permissions are computed in Rust only; `quote` and `post_sale` both re-price from the database (`core/src/pos.rs:453-570`, `:582-628`). The screen shows Rust's numbers.
++   - Previously duplicated lists are now tied by tests: timezones (`src/lib/localtime.build.test.ts`), denominations (`src/lib/denominations.build.test.ts`, F6).
++   - Tax mode was held in two places; the C2 start-up check now refuses pricing on a mismatch (DECISIONS line 168).
++   - **EA-37 (LOW):** the browser preview mock (`src/lib/mock.ts`) re-implements pricing and rules for the DEMO. It is excluded from the desktop bundle (DECISIONS line 88), but every rule change must be made twice. Tests compare some outputs, not all.
++2. **Master Data Management (PARTIAL).**
++   - Medicine `product_code`, `dedup_signature` (NFKC-normalised), barcodes are unique; supplier names unique; customer phones unique (`schema.sql:158`, `:166`, `:185`; `core/src/importer.rs` duplicate checks).
++   - Edits are Owner-only and primary-counter-only, refused while posting is blocked (DECISIONS line 27). Before/after values are logged (M4).
++   - There is no "request -> approve" step for a master change (the Owner just edits), and no effective-dated price list: MRP comes from each GRN batch (DECISIONS line 40). **EA-35 (LOW):** no sanity check of a typed MRP against the last batch.
++3. **Data Integrity (PASS).** See `ARCHITECTURE_AND_DATABASE_AUDIT.md` sections 4-6.
++4. **Controlled Transaction Posting (PASS).**
++   - `db::posting` wraps every posting in one SAVEPOINT that first runs `guard::on_posting` (licence validity, clock state, 24 h rollback refusal, 10 min-24 h WARNING + one `CLOCK_WARNING` row) and finally raises `highest_tx_timestamp` (`core/src/db.rs:109-125`; `core/src/guard.rs:15-49`).
++   - A bill, return or voucher dated before the caller's own shift opened is refused (`core/src/shift.rs:52-60`, M2).
++   - Test `b1_no_posting_path_bypasses_the_guard` scans the source so a new posting path cannot skip the guard (passed).
++   - **EA-07 (LOW):** no idempotency key on `post_sale` (UI flag only).
++5. **Reversal Instead of Deletion (PARTIAL, MEDIUM).** Strong for money and stock (see Financial audit A.3-A.4). **EA-12:** a recall is permanent with no release document, and `QUARANTINE` exists in the schema but is never used, so a hold cannot be put on or taken off.
++6. **Complete Audit Trail (PASS).**
++   - Chained, trigger-protected `audit_log`; events for logins, lockouts, approvals, F8 line removals, held-bill recall, salt advisories, reprints, settings, master changes, restore, clock warnings, tamper alerts.
++   - **EA-22 (LOW):** the screen calls the F8 audit command and ignores any error (`src/screens/Ts01.tsx:286` and `:301`, `.catch(() => undefined)`). If that call fails, the line is still removed from the screen with no record. It is a line on an unposted bill, so no money moves.
++7. **Role-Based Authorization (PASS).** See Security audit sections 2-3.
++8. **Segregation of Duties (PARTIAL).** See Security audit section 6 and Financial audit Part C (EA-08).
++9. **Approval Workflows (PARTIAL).** Approvals are "Owner types the PIN at the same screen", not a queue where a request waits for an approver. This suits a shop where the Owner is present. It does not support an absent approver (for example, a branch manager approving later).
++10. **Reconciliation (PARTIAL).** See Financial audit A.7 and A.10.
++11. **Exception Management (PARTIAL).**
++    - Good: Red Tamper Alert from the verifier; LAN rows that would break a rule are held in `lan_sync_quarantine` instead of being lost (DECISIONS line 92); clear blocked-post messages (DECISIONS line 186); backup banner.
++    - Gaps: held LAN rows can be seen but not resolved ("a later, separately approved feature", DECISIONS line 92); no stock hold (EA-12); no Owner force-close of an abandoned shift (EA-09); `v_stock_discrepancies` after a LAN merge needs a manual write-off/count to fix.
++12. **Change Management (PARTIAL).**
++    - Good: every decision is a dated line in `DECISIONS.md`; migrations are additive, numbered, never edited, with a verified copy before upgrade (`core/src/migrations.rs:90-119`); the Owner approves each round.
++    - Gaps: `RUSTSEC-2026-0543` ignored in CI with no decision line (EA-15); rollback is manual SQL in migration headers and the runbook, with no tested "down" path (EA-20); an older app version opens a newer database without refusing (EA-19); `CLAUDE.md` says the LD-4 migration plan exists in `audit/R0_R1_LD4_MIGRATION_PLAN.md`, and that file is not in the repository (EA-32).
++13. **Standardized Business Processes (PASS).** One T-code per view (DECISIONS line 106), locked key-map (Blueprint 3), same posting gate, same document numbering. **EA-38 (LOW):** list screens are not yet uniform: the shared `DataTable` is used in 3 screens while about 30 other tables are hand-built (grep `<table` in `src/screens`; DECISIONS line 185 "Other lists keep their own tables for now").
++14. **Traceability (PASS).**
++    - Each sale line stores its batch, cost and MRP (`schema.sql` `sales_items`); each batch links to its GRN and PO line; returns link to invoice lines; the read-only document flow walks PO <-> GRN <-> supplier return <-> claim and invoice <-> return (`core/src/docflow.rs`; DECISIONS line 184).
++    - **EA-39 (LOW):** `stock_movements`, `party_ledger_entries` and `narcotics_register` reach their document only through a text `ref_number`, not a foreign key; `party_id` has no FK (10 Dec gap report P2, still true in `schema.sql`). Rust writes them only inside the posting, so it is consistent in practice.
++15. **Reliable Reporting (PARTIAL).**
++    - Reports read the same immutable rows as the verifier, cut by the shop-local day decided in Rust (DECISIONS line 153). `tf04_day_totals_equal_the_per_invoice_sums` passed.
++    - Gaps: no closed periods (EA-02), so a past day can change; cost and margin depend on batch cost typed at GRN; TF04 for a full year at 100k invoices is close to 1 s (see Architecture audit section 9).
++
++## Part 2. The twelve TREZQORA principles
++
++| # | TREZQORA principle | Rating | Severity of gap | Key evidence | Findings |
++|---|---|---|---|---|---|
++| T1 | One source of truth | PASS | LOW | Same as SAP #1 | EA-37 |
++| T2 | Document flow | PASS | LOW | FK chain PO -> GRN -> batch -> supplier return -> claim; invoice -> return; Rust checks line membership; read-only Flow view. Payments have no links (allocations never written) | EA-11, EA-39 |
++| T3 | Controlled posting | PASS | LOW | Same as SAP #4 | EA-07 |
++| T4 | Reverse, never delete | PARTIAL | MEDIUM | Same as SAP #5; M3 closed the restore rollback gap | EA-12 |
++| T5 | Full audit trail | PASS | LOW | Same as SAP #6 | EA-22 |
++| T6 | Master data control | PARTIAL | LOW | Same as SAP #2 | EA-35 |
++| T7 | Separation of duties | PARTIAL | MEDIUM | Same as SAP #8 | EA-21, EA-08 |
++| T8 | Period close | **FAIL** (day level) / PASS (shift level) | HIGH | Shift close is chained and locks the shift. No day or month close exists; F9 is a plan only | EA-02 |
++| T9 | Configuration, not code | PARTIAL | LOW | Configurable: cashier rights, compliance toggles, backup paths, printer, profile, timezone, supplier-return PIN limit. Many business thresholds are constants (expiry radar 30 days, Auto-PO cover 7/30 days, backup every 2 h, retention 30 + 12, 500-row list cap, Rs 5,000 default). Some are locked on purpose (Blueprint 0 "IMMUTABLE STANDARD") | EA-40 |
++| T10 | One structure everywhere (no icons) | PARTIAL | LOW | No icons (Capsule Round; `moduleIcon.tsx` deleted); only the logo and two data charts on TX01 use SVG. Tables not yet uniform (EA-38). Old amber `bg-warn` token still used for the shell banner (`src/screens/Shell.tsx:95`), pending an Owner decision (DECISIONS line 145) | EA-38 |
++| T11 | Control totals | PARTIAL | MEDIUM | Same as SAP #10 | EA-29, EA-02 |
++| T12 | Evidence before claims | PASS | LOW | Every round records gates, exit codes, what was NOT run (`audit/LAST_RUN.md`); red-first tests; this audit could reproduce the core test claims (309 passed). One stale claim found (missing LD-4 plan file) | EA-32 |
++
++### T8 Period close in detail (FAIL at day level, HIGH)
++
++- **Fact.** Shift close: `shifts` becomes `CLOSED_LOCKED`, chained, and triggers refuse any later invoice/return/voucher into it (`schema.sql:777-778`, `:791-793`). Confirmed by `tests_stage5` (passed).
++- **Fact.** There is no day, month or year close in code (grep for `day_close`, `DAY_END`, `period` in non-test Rust finds none). `docs/F9_DAY_CLOSE_PLAN.md` is a plan waiting for four Owner answers (DECISIONS line 178).
++- **Why it matters.** In SAP, a closed posting period cannot receive postings, so reported figures stay fixed. Here:
++  - a secondary counter that was offline can sync yesterday's bills today;
++  - an Owner timezone change re-cuts past days (accepted decision);
++  - nothing records "the figures for 10 Dec as they were at close".
++- **Business impact.** Daily cash deposits, tax filings and the owner's daily report cannot be tied to a frozen number. Disputes about "what did we sell yesterday" have no locked answer.
++- **Correction.** Approve and build F9 (chained day-close row with totals; refuse postings dated into a closed day; correction only by a chained reopen).
++
++### T9 Configuration, not code (EA-40, LOW)
++
++- Thresholds above live as constants (examples: `core/src/backup_sched.rs:13-17`; `inventory.rs` list caps; Auto-PO windows in `po.rs`). Changing one needs a new release. For a single-country launch this is acceptable and some values are intentionally locked. Before more customers, decide which of these should become Owner settings.
++
++## Part 3. Overall answer for this file
++
++- **Fully implemented:** single source of truth, data integrity, controlled posting, audit trail, role-based authorization, standardized processes, traceability (with text-reference links), evidence before claims.
++- **Partly implemented:** master data control, reversal (stock holds and recalls), segregation of duties, approval workflows, reconciliation/control totals, exception management, change management, reliable reporting, configuration-not-code, one structure everywhere.
++- **Missing:** period (day/month) close.
++- **Out of scope by decision (not scored):** double-entry general ledger (`docs/BLUEPRINT.md:160`), cloud multi-branch sync and loyalty (`docs/BLUEPRINT.md` section 8), FBR connector (DECISIONS line 162).
+-- 
+2.43.0
+
+
+From a6bb01d8a2fa6d849ea6eb24065d3d94decba370 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:41:53 +0000
+Subject: [PATCH 05/12] Enterprise audit: testing and code quality
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ .../TESTING_AND_CODE_QUALITY_AUDIT.md         | 88 +++++++++++++++++++
+ 1 file changed, 88 insertions(+)
+ create mode 100644 audit/enterprise/TESTING_AND_CODE_QUALITY_AUDIT.md
+
+diff --git a/audit/enterprise/TESTING_AND_CODE_QUALITY_AUDIT.md b/audit/enterprise/TESTING_AND_CODE_QUALITY_AUDIT.md
+new file mode 100644
+index 0000000..d60e7e7
+--- /dev/null
++++ b/audit/enterprise/TESTING_AND_CODE_QUALITY_AUDIT.md
+@@ -0,0 +1,88 @@
++# Testing and Code Quality Audit
++
++Audit base: `main` at `cfb0e2f`. Read-only. Every command below was run by me in this Linux container on 11 Dec 2026 unless marked otherwise. Logs stayed in my scratch folder; only exit codes and counts are copied here.
++
++## 1. Gate results
++
++| # | Command | Exit | Result |
++|---|---|---|---|
++| 1 | `cargo fmt --all -- --check` (src-tauri) | **0** | clean |
++| 2 | `cargo clippy --all-targets -- -D warnings` (whole workspace) | **101** | **build failure, not a lint failure**: `gdk-sys` needs the GTK `gdk-3.0` system library for the Tauri app crate on Linux. Installing system packages is outside the audit rules. |
++| 3 | `cargo test --no-fail-fast` (whole workspace) | **101** | same build failure of the app crate |
++| 4 | `cargo clippy -p trezqora-core --all-targets -- -D warnings` | **0** | no warnings in the core crate and its tests |
++| 5 | `cargo test -p trezqora-core --no-fail-fast` | **0** | lib: 300 passed, 0 failed, 8 ignored; `tests/r2b0_pkr_baseline.rs`: 9 passed, 0 failed, 3 ignored; doc-tests 0 |
++| 6 | `npm ci --ignore-scripts` | **0** | locked dependencies only |
++| 7 | `npm run lint` (`tsc --noEmit`) | **0** | |
++| 8 | `npm test` (vitest) | **0** | 44 files, 186 tests passed |
++| 9 | `npm run build` | **0** | `tsc` + Vite; main chunk 473 kB (136 kB gzip) |
++| 10 | `npm audit --omit=dev --audit-level=high` | **0** | 0 vulnerabilities |
++| 11 | `TZ_PERF_FULL=1 cargo test --release -p trezqora-core --lib perf_scale -- --nocapture --test-threads=1` | **0** | 2 passed; 100,000 medicines / 200,000 batches / 100,000 invoices; timings in `ARCHITECTURE_AND_DATABASE_AUDIT.md` section 9 |
++| 12 | `cargo test --release -p trezqora-core --lib -- --ignored perf_section0_targets perf_fts_prefix_search_50k_skus perf_index_lookup_under_half_millisecond` | **0** | 3 passed; Blueprint section 0 benchmarks; numbers in the Architecture file section 9 |
++
++**External evidence (not run by me).** GitHub check runs for `cfb0e2f` (read through the GitHub API): "Verify (lint, test, frontend build)" on `windows-latest` = **success**; "Dependency audit" = **success**; "Build Windows installer (NSIS)" = in progress when read. Previous main commits show success.
++
++**Not run:** the 14 tests inside the Tauri app crate (`src-tauri/src/lan_net.rs` 6, `single_instance.rs` 4, `state.rs` 3, `tv_cmd.rs` 1) because the crate does not build here; `cargo audit`; coverage; mutation testing; any Windows, printer, USB or two-PC test.
++
++`pkr_golden.txt`: not modified; the golden test inside `r2b0_pkr_baseline` passed.
++
++## 2. Test inventory
++
++- **Rust:** 335 `#[test]` functions (321 in the core crate incl. `tests/`, 14 in the app crate). About 17,000 lines of test code against about 19,700 lines of non-test core code (rough line counts).
++- **Kinds of Rust tests:**
++  - Unit tests of pure rules (money, dose calculator, GS1 parsing, normalisation, retention plan).
++  - Integration tests through the real core functions on a real encrypted SQLite database (`tests_stage2` ... `tests_stage6`, `tests_e2e`, `tests_reconcile`).
++  - Red-team style tests: tamper detection (edit, delete, reorder, wrong key), trigger refusals (`tests_f8_triggers`), clock rollback (`tests_m2_clock`), restore rollback (`tests_m3_restore`), new-PC restore, LAN replay and wrong-code pairing.
++  - A source-scan test that fails if a posting path bypasses the guard (`b1_no_posting_path_bypasses_the_guard`).
++  - A deterministic concurrency test (Auto-PO frozen mid-read while 20 sales post; DECISIONS line 148).
++  - Golden-file test for PKR receipts (`pkr_golden.txt`).
++- **Ignored (11), with reasons printed:** 7 performance benchmarks "run on a reference machine, not on shared CI"; 1 Auto-PO concurrency benchmark; 3 R2-B / R2-C target tests that are "red today by design" because those features are on hold.
++- **TypeScript:** 44 vitest files, 186 tests. 21 of the 44 files are `*.build.test.ts`, which read source files as text and check their shape (for example "this screen calls this API", "these two lists are equal"). The rest test pure helpers (`table.ts`, `omnibar.ts`, `draft.ts`, `idle.ts`, `reports.ts`, the DEMO mock).
++
++## 3. Assessment by audit item
++
++| Item | Rating | Severity | Notes |
++|---|---|---|---|
++| Rust code quality | PASS | LOW | Clippy clean with `-D warnings`; `#![forbid(unsafe_code)]` in core; only two `expect` calls in non-test code (`core/src/crypto.rs:19` HKDF length, `src-tauri/src/lib.rs:174` app start); no `unwrap` in non-test code; no floats; checked money arithmetic; one `CoreError` type. |
++| React/TypeScript quality | PARTIAL | LOW | `strict: true`; no `any` in non-test code (grep); error boundary per module. Large screen files (`Ts01.tsx` 744 lines, `Tv01.tsx` 524). No component tests. |
++| Frontend/backend boundary | PASS | - | UI sends intent, Rust decides; prices, permissions, FEFO, totals never computed in production UI except display-only helpers (10 Dec report P1 table, still true). |
++| SQL quality | PASS | LOW | Parameterised queries everywhere I read (`params![]`); two `format!` SQL builders use constants, not user input (`inventory.rs:167` `LIMIT {MAX_ROWS}`; sync table names come from a fixed list). FTS5 prefix index; partial FEFO index. |
++| Automated test coverage | PARTIAL | MEDIUM | Strong in the core; weak at the UI and IPC layer (EA-17). No coverage number (no coverage tool installed; adding one is a new dependency): UNVERIFIED. |
++| Integration testing | PASS (core) / PARTIAL (app) | MEDIUM | End-to-end lifecycle tests exist in the core. The Tauri command layer (134 commands) has 14 tests and none of the permission checks in `commands.rs` are tested through IPC. |
++| Mutation testing | UNVERIFIED | - | No mutation tool in the project; adding one (e.g. `cargo-mutants`) needs approval. |
++| Regression protection | PASS | LOW | Golden file, red-first tests recorded per round, CI on Windows for every PR. Perf benchmarks are not in CI (Blueprint section 0 asks for a separate non-blocking job; DECISIONS line 63 "not added yet"). |
++| Performance and responsiveness | PARTIAL | MEDIUM | See Architecture file section 9. |
++| Memory and resource management | PARTIAL | MEDIUM | Backup holds the DB in memory ~3x (EA-06); `mmap_size` 256 MB per connection; `Zeroizing` for keys and PINs. |
++| Error and edge-case handling | PARTIAL | LOW | Errors are typed and returned as text; posting failures roll back fully. A panic while the state mutex is held would poison it (EA-04); no panic path was found. |
++
++## 4. Findings
++
++### EA-17 Thin test layer above the core (MEDIUM, Confirmed)
++
++- **Fact.** No React component or screen is rendered in any test (no testing library in `package.json`; 21 of 44 vitest files are text/shape checks of source files).
++- **Fact.** The Tauri command layer, which does the session check for 134 commands (`src-tauri/src/commands.rs`, `tv_cmd.rs`, `settings_cmd.rs`), has no test that calls a command as a cashier and expects a refusal. The core functions underneath do check permissions and are tested; the command layer's own `require_owner` checks (for example `chain_health`, `run_backup_now`, `lan_status`) are not.
++- **Business impact.** A future edit that drops a `require_owner` line in a command would pass every test. A screen that sends the wrong field name would pass every test and fail only in the shop.
++- **Correction.** (a) A Rust test module in the app crate that builds `Inner` with a cashier session and calls each command function directly (no Tauri runtime needed for most). (b) A small set of rendered-screen tests for TS01 post, TS02 return and TF01 close. (b) needs a test library (new dev dependency: Owner approval).
++
++### EA-04 State mutex poisoning would stop the app until restart (LOW, Partially verified)
++
++- **Fact.** All commands share `AppState(Mutex<Inner>)` (`src-tauri/src/state.rs:35`). If any code panics while holding the guard, every later `lock()` returns "internal error: state is unavailable" (`src-tauri/src/commands.rs:39-41`) until the app restarts. A SAVEPOINT opened by `db::atomic` would also stay open on the shared connection (`core/src/db.rs:88-103`).
++- **Likelihood.** Low: there is no `unwrap` in non-test code and arithmetic is checked. Third-party crates can still panic.
++- **Correction.** Recover from a poisoned lock (`into_inner`) after rolling back any open SAVEPOINT, or wrap command bodies in `catch_unwind`. Small change.
++
++### EA-03 "Verify hash chain" runs on the counter's lock (MEDIUM, Confirmed in code)
++
++- **Fact.** `chain_health` calls `chain::verify_all` while holding the application mutex (`src-tauri/src/commands.rs:280-300`; `core/src/chain.rs:648-661`). It is reached from the Owner's "Verify hash chain" button on the front page and the Owner panel (`src/screens/Tx01.tsx:283`, `src/screens/Owner.tsx:32`).
++- **Why it matters.** R0 moved the full verifier off the lock because it takes seconds on a large database (DECISIONS line 135; LAST_RUN: verifier 22.5 s at 100k scale). This second path was not moved. While it runs, every counter command on that PC waits, and so does the LAN server that serves the second counter.
++- **Correction.** Run `chain_health` through the same prepare / off-lock / finish pattern as `tv_verify`, or remove it in favour of `tv_verify`.
++
++## 5. Code-quality notes (no finding)
++
++- Consistent module per business area in `core/src` (pos, custret, grn, returns, finance, shift, inventory, po, sync, verifier ...). One shared posting gate. Clear comments that cite Blueprint and DECISIONS lines.
++- Hand-written ESC/POS and PDF writers avoid extra crates; non-ASCII prints as `?` in PDFs (DECISIONS line 34), acceptable for English-only output.
++- `rusqlite` with bundled SQLCipher and vendored OpenSSL: one native build, no system SQLite surprises.
++
++## 6. What the Owner should know
++
++- The core is unusually well tested for a product of this size, and I could reproduce the project's own claims (309 core tests pass, clippy clean).
++- The parts that are *not* covered by tests are the parts closest to the user: screens and the Tauri command wrapper. They are the most likely place for a pilot bug.
++- Windows-only behaviour (printing, registry, machine ID, installer, two PCs) is covered only by the GitHub Windows CI build and the installer smoke check, not by functional tests.
+-- 
+2.43.0
+
+
+From 7463c94323373d4bd835f79d7f96e03644ef5e41 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:42:57 +0000
+Subject: [PATCH 06/12] Enterprise audit: architecture and database, 100k speed
+ run
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ .../ARCHITECTURE_AND_DATABASE_AUDIT.md        | 152 ++++++++++++++++++
+ 1 file changed, 152 insertions(+)
+ create mode 100644 audit/enterprise/ARCHITECTURE_AND_DATABASE_AUDIT.md
+
+diff --git a/audit/enterprise/ARCHITECTURE_AND_DATABASE_AUDIT.md b/audit/enterprise/ARCHITECTURE_AND_DATABASE_AUDIT.md
+new file mode 100644
+index 0000000..23c79c0
+--- /dev/null
++++ b/audit/enterprise/ARCHITECTURE_AND_DATABASE_AUDIT.md
+@@ -0,0 +1,152 @@
++# Architecture and Database Audit
++
++Audit base: `main` at `cfb0e2f`. Read-only. Rating and status words as in `SECURITY_AND_ACCESS_CONTROL_AUDIT.md`.
++
++## 1. Summary
++
++| Area | Rating | Severity of worst gap |
++|---|---|---|
++| A. Modular architecture, separation of concerns | PASS | LOW |
++| A. Single source of truth, data ownership | PASS | LOW |
++| A. Scalability and maintainability | PARTIAL | MEDIUM |
++| A. Offline-first | PASS | - |
++| A. Multi-user / multi-branch readiness | PARTIAL (multi-user) / OUT OF SCOPE (multi-branch) | MEDIUM |
++| A. Dependency management | PARTIAL | MEDIUM |
++| A. Error handling and recovery | PARTIAL | LOW |
++| B. Transaction safety, atomic operations | PASS | LOW |
++| B. SQLite / SQLCipher implementation | PASS | LOW |
++| B. Foreign keys and constraints | PASS | LOW |
++| B. Migration safety and rollback | PARTIAL | LOW |
++| B. Concurrent access | PASS (one PC) / UNVERIFIED (two PCs) | LOW |
++| B. Corruption prevention | PARTIAL | MEDIUM |
++| B. Backup/restore integrity, DR readiness | see `BACKUP_AND_DISASTER_RECOVERY_AUDIT.md` | MEDIUM |
++| Speed at 100,000 medicines | PASS for counter actions; PARTIAL overall | MEDIUM |
++
++## 2. Shape of the system (facts)
++
++- **Two Rust crates** (`src-tauri/Cargo.toml` workspace):
++  - `trezqora-core` (`src-tauri/core`): all business rules, database, crypto, licensing, sync. No Tauri dependency. `#![forbid(unsafe_code)]`. About 19,700 non-test lines.
++  - `trezqora-app` (`src-tauri/src`): thin Tauri v2 shell; 134 commands that check the session and call the core; workers for backup and LAN.
++- **Frontend** (`src/`): React 19, TypeScript strict, Vite, Tailwind, Zustand. About 5,100 lines of screens. It calls Rust through `invoke` only (`src/lib/invoke.ts`); in a plain browser it uses a DEMO mock that is not in the desktop bundle (DECISIONS line 88).
++- **Data:** one SQLCipher database per PC (`trezqora.db`), keyring file beside it, external anchors in ProgramData and HKCU (Blueprint 1.6).
++- **Multi-counter:** star topology over the shop LAN; each PC has its own full database; secondaries push their outbox to the primary and pull (DECISIONS line 79).
++
++## 3. Enterprise architecture
++
++### 3.1 Modularity and separation of concerns (PASS)
++- One core module per business area (`pos.rs`, `custret.rs`, `grn.rs`, `po.rs`, `returns.rs`, `finance.rs`, `shift.rs`, `inventory.rs`, `reports.rs`, `verifier.rs`, `sync.rs`, ...). Shared services: `db::posting` gate, `chain`, `stock::append_movement`, `ledger::append`, `audit::log`, `perms`.
++- The UI never decides money, stock or rights (10 Dec gap report P1 table; re-checked for `pos.rs` quote/post).
++- **Limit:** the core is one crate with one `CoreContext` that owns the single connection; modules call each other directly. Fine at this size.
++
++### 3.2 Single source of truth and data ownership (PASS)
++- `schema.sql` (v5.2.0) + numbered migrations are the data model; `schema_migrations` records versions (`core/src/migrations.rs:23-76`).
++- Master data is authored on the primary counter only; a secondary's master rows are ignored and logged `LAN_SYNC_IGNORED` (DECISIONS line 79). Transactions are owned by the counter that posted them (per-counter id ranges and chains, Blueprint 1.2, 1.4).
++- Caches (`remaining_ea`, party balances, `returned_ea`) are always written in the same transaction as their source rows and reconciled by the verifier.
++
++### 3.3 Scalability and maintainability (PARTIAL, MEDIUM)
++- Scale proven for one shop: 100,000 medicines, 200,000 batches, 100,000 invoices (section 9).
++- **Design limit:** every command, including LAN requests from the second counter, goes through one `Mutex<Inner>` and one SQLite connection (`src-tauri/src/state.rs:21-35`). Heavy work was moved off the lock in R0 (backup, verifier, Auto-PO), but `chain_health` still runs on it (**EA-03**).
++- Maintainability is helped by short focused modules, typed errors and DECISIONS cross-references; hurt by very large screen files (`Ts01.tsx` 744 lines) and the duplicated DEMO mock (**EA-37**).
++
++### 3.4 Offline-first (PASS)
++- No HTTP client crate in the dependency list (`src-tauri/core/Cargo.toml`, `src-tauri/Cargo.toml`); axum/tokio serve only the shop LAN. Licence check is offline Ed25519 (`core/src/license.rs`). FBR transport is `NotConfigured` and never blocks a sale (DECISIONS line 74). Printing runs after commit on a background thread (`src-tauri/src/commands.rs:825-837`).
++- A secondary sells from its own database when the primary is down (Blueprint 1.7).
++
++### 3.5 Multi-user and multi-branch (PARTIAL / OUT OF SCOPE)
++- Multi-user on one PC: sign-in per user, per-user shifts, Lock Shield. **EA-08**: several users can have open shifts on the same PC at once.
++- Two counters: built and tested in code (pairing, sync, quarantine); **two real PCs UNVERIFIED**. Customer-credit limits are best-effort across counters until sync (Blueprint 1.7).
++- Multi-branch / cloud sync: **OUT OF SCOPE BY DECISION** (Blueprint section 8 non-goal). Business impact: a pharmacy chain cannot use one TREZQORA installation across branches; each branch is a separate shop with no consolidated reporting.
++
++### 3.6 Dependency management (PARTIAL, MEDIUM)
++- 495 crates in `src-tauri/Cargo.lock`; 113 npm packages in `package-lock.json`. Exact pins for sensitive crates (`icu_normalizer =2.4.0`, `printers =2.3.0`, `winreg =0.56.0`, `spake2 =0.5.0-pre.0`). Toolchain pinned (`rust-toolchain.toml`, 1.97.0).
++- Every new crate has a DECISIONS line (Blueprint 1.10 rule) except the CI `cargo audit` exception **RUSTSEC-2026-0543** (**EA-15**).
++- Blueprint stack names `@tanstack/react-virtual`, Radix and `genpdf`; they are not used (lists are capped instead, a built-in PDF writer is used). Not a defect; the Blueprint text is out of date on this point.
++
++### 3.7 Error handling and recovery (PARTIAL, LOW)
++- One `CoreError` enum (`core/src/error.rs:5`); commands turn it into a message; the UI maps known messages to the field to fix (`errorTarget` in `Ts01.tsx`).
++- Posting failures roll back the whole SAVEPOINT (`core/src/db.rs:88-125`).
++- **EA-04** mutex poisoning (LOW); **EA-36** interrupted restore (LOW).
++
++## 4. Database transaction safety and atomic operations (PASS)
++
++- `db::atomic` opens `SAVEPOINT tz_atomic`, runs the work, and either releases or rolls back (`core/src/db.rs:88-103`). `db::posting` adds the posting guard before and `clock::record_tx` after, inside the same savepoint (`db.rs:109-125`).
++- A sale writes invoice, lines, payments, movements, batch cache, narcotics rows, ledger row, refill rows, FBR queue row, audit row and draft deletion in that one savepoint (`core/src/pos.rs:630-915`), then re-computes the line digest from the stored rows and rolls back on any difference (`pos.rs:888-893`).
++- PIN checks that must survive a rollback run in their own step (`keep_on_err`, DECISIONS line 18).
++- Tested: atomic rollback on failure (`tests_stage4`), refusal paths roll back with no partial rows (`tests_audit`).
++
++## 5. SQLite / SQLCipher implementation (PASS)
++
++- `PRAGMA key` with a raw 32-byte hex key, then a read of `sqlite_master` to detect a wrong key (`core/src/db.rs:11-19`).
++- `journal_mode = WAL`, `synchronous = FULL`, `foreign_keys = ON`, `temp_store = MEMORY`, `mmap_size = 268435456`, `cache_size = -64000`, `busy_timeout = 5000` (`db.rs:21-33`). `synchronous = FULL` is the right choice for "a printed receipt must never refer to a lost sale" (DECISIONS line 2).
++- Read-only second connections for backup/verifier/Auto-PO use `SQLITE_OPEN_READ_ONLY` and `query_only` (`db.rs:59-86`).
++- `rusqlite 0.43` with `bundled-sqlcipher-vendored-openssl`: SQLCipher and OpenSSL are compiled in, so the shop PC needs no system library.
++- Note: with `mmap_size` 256 MB on each connection, a backup or verifier connection maps the file again. Combined with EA-06 this raises memory use on a 4 GB PC (section 9).
++
++## 6. Foreign keys and constraints (PASS)
++
++- 94 `REFERENCES` clauses in `schema.sql`; `foreign_keys = ON` on every connection that writes.
++- 134 `CHECK` constraints, including invoice arithmetic, non-negative money, allowed enums, `returned_ea <= sold_ea`, GLOB date formats, one OPEN shift per cashier/counter (`schema.sql:692`).
++- Immutability triggers on every posted table (see Financial audit A.3) plus migration 0008 guards.
++- **EA-39 (LOW).** `stock_movements.ref_number`, `party_ledger_entries.ref_number` and `narcotics_register.ref_number` are text references; `party_ledger_entries.party_id` and `ledger_vouchers.party_id` have no FK (polymorphic customer/supplier). Rust is the only writer. A DB-level FK is not possible for polymorphic ids without schema change; the A4 reconciliation test covers documents vs movements.
++
++## 7. Migration safety and rollback (PARTIAL, LOW)
++
++- **Good.** Baseline + 8 additive migrations (`core/src/migrations.rs:23-76`). Before upgrading an existing DB: WAL checkpoint, file copy, open with the key, `PRAGMA quick_check`, size compare; any failure stops the upgrade (`migrations.rs:103-107`; `app.rs:611-624`). Each migration is one transaction (`migrations.rs:109-117`). Upgrades were tested on fresh and upgraded databases (DECISIONS lines 80, 94, 175).
++- **EA-20 (LOW).** No automated "down" migration. Rollback is a manual SQL recipe in each migration header and `docs/R0-R1-RUNBOOK.md`, or putting back the `premigrate-<stamp>` copy by hand.
++- **EA-19 (LOW).** The runner applies what is missing but never refuses a database that has versions it does not know (`migrations.rs:92-101`). An older app installed over a newer database, or a backup made by a newer version restored with an older one, would open and run against a schema it does not expect.
++- Several pending migrations commit one by one; a crash between them leaves a valid intermediate version, which the next start continues. Acceptable.
++
++## 8. Concurrency and corruption prevention
++
++- **One PC (PASS).** One writer connection behind one mutex; read-only connections in WAL never block it. Test `r0_auto_po_frozen_mid_read_never_blocks_billing` proves a frozen Auto-PO read does not block 20 sales (DECISIONS line 148; passed).
++- **Two PCs (UNVERIFIED on hardware).** Per-counter id ranges and chains avoid write conflicts; rows that break a constraint are held in quarantine rather than lost (DECISIONS lines 92-93, 175). Convergence tests passed in code.
++- **Corruption prevention (PARTIAL, MEDIUM).** SQLite with WAL and FULL sync is robust. The weak points are outside SQLite: keyring, backup and anchor files are written without a flush (**EA-05**), and an interrupted restore is not detected (**EA-36**). No `PRAGMA integrity_check` runs on a schedule on the live database; it runs on backups and before restore (`backup.rs:562`, `restore.rs:150`). The verifier checks business consistency, not page-level integrity.
++
++## 9. Speed at 100,000 medicines (measured)
++
++**How measured.** `TZ_PERF_FULL=1 cargo test --release -p trezqora-core --lib perf_scale -- --nocapture --test-threads=1` (exit 0) and the ignored Blueprint section 0 benchmarks (exit 0). Machine: this Linux container, 4 vCPU Intel Xeon 2.3 GHz, 15 GB RAM, SSD-backed storage. **Not** the Owner's Windows PC and not a 4 GB machine, so these numbers are a best case.
++
++**Data:** 100,000 medicines (1.0 s to load), 200,000 batches through real GRNs (39 s), 100,000 invoices through real `post_sale` (213 s). The database file was 256 MB (`trezqora.db`, observed while the test ran); the backup file was the same size. Peak resident memory of the test process was about 0.87 GB (includes the 256 MB memory map and the test's own data).
++
++| Action | p95 ms | Audit target | Blueprint section 0 target | Verdict |
++|---|---|---|---|---|
++| Add line: quote of a 5-line bill | 0.64 | < 100 | - | PASS |
++| Scan to priced line (benchmark) | 0.069 | < 100 | <= 5 | PASS |
++| Barcode lookup (in-memory index) | 0.001 | - | < 0.5 | PASS |
++| Search: TD01 text, 20 hits | 50.9 | < 150 | <= 50 (at 50,000 SKUs) | PASS vs audit; at the Blueprint limit (with 2x the SKUs) |
++| Search: generic name picker | 14.7 | < 150 | <= 50 | PASS |
++| FTS prefix search, 50,000 SKUs (benchmark) | 2.66 | < 150 | <= 50 | PASS |
++| Post a 3-line cash bill (quote + post) | 3.4 | < 1,000 | - | PASS |
++| Ctrl+S (10 lines) to print job (benchmark) | 4.3 | < 1,000 | <= 300 | PASS |
++| GRN, 20 lines | 69 | - | - | PASS |
++| Start: `open_app` (keyring, licence, clock, migrations check, index) | 273 | < 5,000 | <= 3,000 cold start | PARTIAL: excludes the Windows PowerShell hardware probe and WebView start-up; full cold start **UNVERIFIED** |
++| TS04 invoice list (today / all dates) | 2.8 / 2.0 | < 3,000 | - | PASS |
++| TF04 sales report, 365 days | 611 | < 3,000 | - | PASS (slowest report) |
++| Dashboard | 33 | < 3,000 | - | PASS |
++| TI01 stock radar, all | 212 | < 3,000 | - | PASS |
++| TI01 expiry radar 90 days / dead stock 90 days | 13 / 142 | < 3,000 | - | PASS |
++| Shift close | not measured at scale | < 3,000 | - | UNVERIFIED (functional tests pass; not timed with 100k invoices) |
++| Backup: under the lock (prepare + finish) | 2 + 119 | - | - | PASS (counter is blocked about 0.12 s) |
++| Backup: snapshot + write (off the lock) | 2,761 | - | - | PASS (does not block selling) |
++| Full verifier (off the lock) | 15,636 | (Owner check) | - | Acceptable off the lock; the same chain walk **on** the lock is EA-03 |
++
++**Conclusions.**
++- Every counter action is far inside both the audit targets and the Blueprint targets on this machine.
++- The one Blueprint target at its limit is TD01 text search (50.9 ms p95), measured with twice the Blueprint's 50,000 SKUs.
++- Cold start on Windows and shift close at scale were not measured: UNVERIFIED.
++- A 4 GB Windows PC with a hard disk (not SSD) can be several times slower; the Owner must re-run the same test on the pilot PC (the command is in `tests_perf_scale.rs:5-6`).
++
++## 10. Half-built or unused parts
++
++| Item | Evidence | Impact |
++|---|---|---|
++| `supplier_payment_allocations` table never written | grep, DECISIONS lines 69, 184 | No supplier ageing (EA-11) |
++| `cloud_credentials_enc` column never used; cloud layer 4 not built | `schema.sql:50`; DECISIONS line 136 | EA-16 |
++| `QUARANTINE`, `EXPIRED_BLOCKED` batch statuses never set | grep in non-test code | EA-12 |
++| FBR connector | compile-time `false` (`core/src/test_seams.rs:15-19`); DECISIONS line 162 | OUT OF SCOPE BY DECISION for launch; a Tier-1 retailer cannot use the product for FBR integration |
++| `vendor` feature for `tools/trezqora-keygen` | `core/Cargo.toml` `[features] vendor`; `.gitignore` names `tools/trezqora-keygen`; the folder does not exist | Superseded by the offline console (DECISIONS line 163); dead configuration |
++| LAN quarantine resolution | view-only (DECISIONS line 92) | Held rows need a later feature |
++| LD-4 migration plan file | named in `CLAUDE.md` and DECISIONS line 145; `audit/R0_R1_LD4_MIGRATION_PLAN.md` is not in the repository | EA-32 (documentation gap) |
++| Performance CI job | DECISIONS line 63 "not added yet" | Speed regressions are not caught automatically |
++| F9 day close | plan only (`docs/F9_DAY_CLOSE_PLAN.md`) | EA-02 |
++| R3 | "not defined anywhere in this repo" (CLAUDE.md) | Roadmap item without a definition |
+-- 
+2.43.0
+
+
+From 9b9bc5b26d8930f8e85d8fa5524ab8e256950dce Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:43:56 +0000
+Subject: [PATCH 07/12] Enterprise audit: findings register; CI result update
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ audit/enterprise/FINDINGS_REGISTER.md         | 82 +++++++++++++++++++
+ .../TESTING_AND_CODE_QUALITY_AUDIT.md         |  2 +-
+ 2 files changed, 83 insertions(+), 1 deletion(-)
+ create mode 100644 audit/enterprise/FINDINGS_REGISTER.md
+
+diff --git a/audit/enterprise/FINDINGS_REGISTER.md b/audit/enterprise/FINDINGS_REGISTER.md
+new file mode 100644
+index 0000000..83f3586
+--- /dev/null
++++ b/audit/enterprise/FINDINGS_REGISTER.md
+@@ -0,0 +1,82 @@
++# Findings Register
++
++Audit base: `main` at `cfb0e2f` (11 Dec 2026). Independent, read-only. No source code changed.
++**Status:** Confirmed = read in code and/or proven by a command I ran. Partially verified = read in code, effect not reproduced. Unverified = needs Windows, hardware, two PCs or a regulator.
++**OOS** = OUT OF SCOPE BY DECISION: explained, not counted in the defect score.
++No CRITICAL finding was found: nothing lets a cashier change money or posted records without a trace, and no posted record can be silently lost through the app.
++
++## 1. Register
++
++| ID | Sev | Status | Area | Finding (short) | Evidence | Practical correction | Owner decision? |
++|---|---|---|---|---|---|---|---|
++| EA-01 | HIGH | Confirmed | Security | Daily DB key is derived from hardware IDs any local user can read; key file sits beside the DB; method is public (repo public). A stolen PC exposes patient CNIC/phone (narcotics) and business data. | `core/src/keyring.rs:64-68`, `:168-176`; `core/src/app.rs:493-498`; DECISIONS line 141 | Wrap with Windows DPAPI (approved `windows` crate) or require BitLocker | Yes (locked decision 1.9) |
++| EA-02 | HIGH | Confirmed | Finance / principles | No day or period close; past days can change (late LAN sync, timezone re-cut); no frozen daily figure. | grep (no day close); `docs/F9_DAY_CLOSE_PLAN.md`; DECISIONS lines 145, 178 | Approve and build F9 | Yes (plan waits) |
++| EA-03 | MEDIUM | Confirmed (code) | Performance | "Verify hash chain" (`chain_health`) walks every chain while holding the app lock; counter and LAN wait. Full verifier took 15.6 s at 100k scale. | `src-tauri/src/commands.rs:280-300`; `core/src/chain.rs:648-661`; `src/screens/Tx01.tsx:283` | Run it off the lock like `tv_verify`, or remove it | No |
++| EA-04 | LOW | Partially verified | Resilience | A panic while holding the state mutex poisons it; every later command fails until restart; open SAVEPOINT left. | `src-tauri/src/state.rs:35`; `commands.rs:39-41`; `core/src/db.rs:88-103` | Recover poisoned lock after rollback, or `catch_unwind` | No |
++| EA-05 | MEDIUM | Partially verified | Backup / DB | Backup, keyring and anchor files written without `fsync`; read-back can come from cache; keyring loss after a power cut needs a restore (possible data loss up to 2 h). | `core/src/backup.rs:105-120`; `core/src/keyring.rs:168-172`; `core/src/anchor.rs:46-51` | `sync_all` before rename; keep `keyring.json.bak` | No |
++| EA-05b | LOW | Confirmed | Backup | Backup container has no own MAC; relies on SQLCipher page HMAC + integrity check + verifier. | `backup.rs:44-69` | None needed; note only | No |
++| EA-06 | MEDIUM | Partially verified | Resources | Backup holds the DB in memory about 3 times; DB was 256 MB at 100k scale; target PC has 4 GB. | `backup.rs:79-102`, `:44-53`, `:111`; measured DB size | Stream the container in chunks | No |
++| EA-07 | LOW | Partially verified | Finance | No server-side idempotency on `post_sale`; double post prevented only by a UI flag. | `core/src/pos.rs:622-628`; `src/screens/Ts01.tsx:259-264` | Client request id stored with the invoice; refuse repeats | No |
++| EA-08 | MEDIUM | Confirmed | Cash control / SoD | Several users can have OPEN shifts on the same PC (shared drawer); blind closing cannot reconcile a shared drawer. | `schema.sql:692` | One OPEN shift per counter, or a hand-over close | Yes (Stage 4 rule) |
++| EA-09 | MEDIUM | Confirmed | Exception mgmt | No Owner force-close of an abandoned shift; stale shift blocks timezone change and leaves cash unreconciled. | `core/src/shift.rs:46-48`; DECISIONS line 145 | Owner "close on behalf" with PIN + audit | Yes (new feature) |
++| EA-10 | MEDIUM | Confirmed | Purchasing | Supplier invoice number optional and not checked for duplicates; same bill can be received twice; no amount match. | `core/src/grn.rs:347`; `schema.sql` `grns` | Require number on paid GRNs; refuse repeats per supplier (Owner override) | Yes (changes GRN rule) |
++| EA-11 | MEDIUM | Confirmed | AP | `supplier_payment_allocations` never written: payments not matched to bills, no supplier ageing. | grep; DECISIONS lines 69, 184 | Allocate SPV to GRNs (FIFO default) | Yes (new feature) |
++| EA-12 | MEDIUM | Confirmed | Inventory | No batch hold/release: `QUARANTINE`/`EXPIRED_BLOCKED` never set; recall cannot be reversed. | `schema.sql` `stock_batches` CHECK; `core/src/returns.rs:632`; `migrations/0008...:56-60` | Chained hold/release and recall-release documents | Yes (new feature) |
++| EA-13 | LOW | Confirmed / regulatory Unverified | Tax | No input tax, discount or invoice total on purchases; tax reports are output-only. | `schema.sql` `grn_items`, `grns` | Confirm need with tax adviser; add columns if needed | Yes |
++| EA-14 | MEDIUM | Confirmed | Continuity | After restore on a new PC, selling waits for a vendor rehost licence; no grace. | `src-tauri/src/state.rs:103-108`; Blueprint 1.6 | Signed one-time emergency grace, or pre-issued backup licence | Yes (licensing decision) |
++| EA-15 | MEDIUM | Confirmed | Supply chain / change mgmt | CI ignores `RUSTSEC-2026-0543` with no DECISIONS entry, and a stale ignore for fixed `RUSTSEC-2026-0620`. | `.github/workflows/ci.yml:82`; DECISIONS line 33; `Cargo.lock` | Remove stale ignore; record or remove 0543 | Yes (security exception) |
++| EA-16 | MEDIUM | Confirmed | Backup | No cloud backup (Blueprint 1.9 layer 4) and no Google Drive / OneDrive integration; only a synced-folder path. | `schema.sql:50` unused; DECISIONS line 136 | Document/test synced-folder method now; connector later | Yes (cost/dependency) |
++| EA-17 | MEDIUM | Confirmed | Testing | No rendered UI tests; 21/44 vitest files are source-shape checks; command-layer permission checks untested via IPC. | `package.json`; `src/lib/*.build.test.ts`; `src-tauri/src/commands.rs` | Command-layer tests in Rust; a few screen tests (needs dev dependency) | Partly (dev dependency) |
++| EA-18 | LOW | Confirmed | Security | Anchor HMAC key is a program constant (forgeable, repo public); some MAC compares are not constant-time (local only). Documented as deterrence. | `core/src/anchor.rs:39-44`, `:87`; `core/src/receipt.rs:39` | Constant-time compare; accept documented limit | No |
++| EA-19 | LOW | Confirmed | Migrations | No refusal of a database newer than the app (downgrade). | `core/src/migrations.rs:90-101` | Refuse unknown versions with a clear message | No |
++| EA-20 | LOW | Confirmed | Migrations | Rollback is manual (SQL in headers, runbook, premigrate copy). | migration headers; `docs/R0-R1-RUNBOOK.md` | Scripted, tested rollback for each migration | No |
++| EA-21 | MEDIUM | Confirmed | SoD | Only OWNER and CASHIER; the Owner self-approves write-off, restore-with-rollback, credit limit; approvals are same-screen PIN only. | `schema.sql:76`; `core/src/perms.rs:7-52` | Manager role / second approver before multi-staff customers | Yes (new scope) |
++| EA-22 | LOW | Confirmed | Audit trail | F8 line-cancel audit call errors are ignored by the screen. | `src/screens/Ts01.tsx:286`, `:301` | Show an error and keep the line if logging fails | No |
++| EA-23 | MEDIUM | Confirmed / Unverified on PC | Performance | Speed targets differ between Blueprint section 0 and this audit; the repo's scale test asserts 200 ms only; cold start and shift close at scale not measured; no perf CI job. | `tests_perf_scale.rs:26-30`; Blueprint line 11; DECISIONS line 63 | Run the scale test on the pilot PC; add a non-blocking perf job | Yes (which targets apply) |
++| EA-24 | LOW | Confirmed / regulatory Unverified | Pharmacy | A pack can be sold on its expiry date; no minimum remaining shelf life. | `core/src/pos.rs:205`; DECISIONS line 51 | Optional "do not sell within N days of expiry" setting | Yes |
++| EA-25 | (OOS) | Confirmed | Accounting | No double-entry general ledger. Impact: no trial balance / P&L / balance sheet in-app. | `docs/BLUEPRINT.md:160`; DECISIONS line 104 | Accountant exports; integration later if wanted | Decision stands |
++| EA-26 | (OOS) | Confirmed | Regulatory | No FBR connector; switch-on refused. Impact: Tier-1 retailers cannot use FBR integration. | DECISIONS line 162; `core/src/test_seams.rs:15-19` | Separate approved project | Decision stands |
++| EA-27 | LOW | Confirmed | Security governance | Repository is public (GitHub API `private: false`). | GitHub API, 11 Dec 2026 | Make private (Owner) | Yes |
++| EA-28 | LOW | Confirmed | Supply chain | Pre-release crypto crate `spake2 =0.5.0-pre.0`. | `src-tauri/core/Cargo.toml`; DECISIONS line 76 | Move to stable when released | No (documented) |
++| EA-29 | LOW | Confirmed | Reconciliation | A2, A4, A6, A7 control totals exist only as tests on seeded data, not in the runtime verifier. | `core/src/tests_reconcile.rs`; `core/src/verifier.rs` | Add them to the verifier (read-only) | No |
++| EA-30 | LOW | Confirmed | Security | Pre-login `restore_from_backup` works in any non-Ready state; protected by the recovery code; M3 comparison skipped when the live DB cannot open. | `src-tauri/src/tv_cmd.rs:304-316`; DECISIONS line 157 | Accept; show a stronger warning | No |
++| EA-31 | LOW | Confirmed | Credit | Customer credit limit is best-effort across two counters until sync. | Blueprint 1.7 | Accept for two counters | No (documented) |
++| EA-32 | LOW | Confirmed | Documentation | `audit/R0_R1_LD4_MIGRATION_PLAN.md` is named in CLAUDE.md/DECISIONS but missing; vendor console compatibility unchecked; R3 undefined. | `CLAUDE.md`; DECISIONS line 145 | Add the plan or correct the references | Yes |
++| EA-33 | LOW | Confirmed | Authentication | 4-digit cashier PINs with a 60-minute lockout cap allow slow, endless guessing; no Owner alert. | `core/src/auth.rs:115-127`, `:143` | 6-digit minimum or lockout alert on TX01 | Yes (PIN rule) |
++| EA-34 | LOW | Unverified | Regulatory | Only controlled drugs capture prescription details; no record of pharmacist on duty or prescription-only medicines. | `core/src/pos.rs:643-652` | Ask a DRAP / provincial reviewer | Yes |
++| EA-35 | LOW | Confirmed | Master data | MRP typed on GRN has no sanity check against the last batch. | `core/src/grn.rs`; DECISIONS line 40 | Warn on large MRP change | No |
++| EA-36 | LOW | Partially verified | DR | Power cut mid-restore shows the First-Time Wizard; leftovers not detected. | `core/src/restore.rs:361-378`; `core/src/app.rs:45-47` | Detect `.pre-restore-*` at boot | No |
++| EA-37 | LOW | Confirmed | Maintainability | DEMO mock re-implements business rules (preview only). | `src/lib/mock.ts`; DECISIONS line 88 | Keep parity tests; or call a WASM build of the core later | No |
++| EA-38 | LOW | Confirmed | UX consistency | Shared `DataTable` in 3 screens; about 30 tables hand-built; old amber `bg-warn` on the shell banner. | `src/screens/*.tsx`; `src/screens/Shell.tsx:95`; DECISIONS lines 145, 185 | Move lists to `DataTable` over time | Partly (amber token) |
++| EA-39 | LOW | Confirmed | Traceability | Movements, party ledger and narcotics rows link to documents by text; polymorphic `party_id` has no FK. | `schema.sql` (those tables); 10 Dec report P2 | Keep A4 test; add runtime check (EA-29) | No |
++| EA-40 | LOW | Confirmed | Configuration | Many business thresholds are constants (backup interval, radar days, Auto-PO windows, list caps). Some are locked on purpose. | `core/src/backup_sched.rs:13-17`; `inventory.rs`; `po.rs` | Decide which become Owner settings | Yes |
++| EA-41 | MEDIUM | Unverified | UX | Professional UX, keyboard flow, validation messages and printing were not walked through in the real desktop app on Windows. | Tauri app not buildable here | Owner's Windows checklist (roadmap item 7) | No |
++
++## 2. Counts (defect findings only, OOS excluded)
++
++| Severity | Count | IDs |
++|---|---|---|
++| CRITICAL | 0 | - |
++| HIGH | 2 | EA-01, EA-02 |
++| MEDIUM | 15 | EA-03, 05, 06, 08, 09, 10, 11, 12, 14, 15, 16, 17, 21, 23, 41 |
++| LOW | 23 | EA-04, 05b, 07, 13, 18, 19, 20, 22, 24, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40 |
++| OOS | 2 | EA-25, EA-26 |
++
++
++## 3. Earlier findings re-checked against current code
++
++| Earlier finding (10 Dec gap report) | Today | Evidence |
++|---|---|---|
++| M1 cashier cash expense, no cap | **Fixed** | `tests_m1_expense.rs` passed; DECISIONS line 155 |
++| M2 in-session back-dating < 24 h | **Fixed** (WARNING + one audit row; no posting before shift open) | `tests_m2_clock.rs` passed; `core/src/shift.rs:52-60` |
++| M3 restore drops posted records silently | **Fixed** | `tests_m3_restore.rs` passed; `core/src/restore.rs:644-674` |
++| M4 no before/after in master logs | **Fixed** | `tests_m4_audit.rs` passed |
++| P1 tax mode in two places | **Fixed** (C2 check) | `r2b0_pkr_baseline` target test passes; DECISIONS line 168 |
++| F1-F4 self-approval paths | **Fixed** | `tests_f1_*`, `tests_f2_*`, `tests_f3_*`, `tests_f4_*` passed |
++| F6/F7 duplicate lists, false comment | **Fixed** | vitest `denominations.build.test.ts`, `shopday.comment.build.test.ts` passed |
++| F8 no DB guard on POs, counts, recalls | **Fixed** | migration 0008; `tests_f8_triggers.rs` passed |
++| F9 day close | **Open** (plan only) | EA-02 |
++| A1 returned_ea reconciliation | **Fixed** (runtime verifier) | `verifier.rs` `RETURNS` |
++| A2-A7 control totals | **Tests only** | EA-29 |
++| A5 vouchers outside closing | **Fixed** (report) | DECISIONS line 170 |
++| SAP-grade item 7 new-PC restore | **Confirmed working in a simulated machine ID** | `tests_new_pc_restore.rs` passed; EA-14 remains |
+diff --git a/audit/enterprise/TESTING_AND_CODE_QUALITY_AUDIT.md b/audit/enterprise/TESTING_AND_CODE_QUALITY_AUDIT.md
+index d60e7e7..17e3556 100644
+--- a/audit/enterprise/TESTING_AND_CODE_QUALITY_AUDIT.md
++++ b/audit/enterprise/TESTING_AND_CODE_QUALITY_AUDIT.md
+@@ -19,7 +19,7 @@ Audit base: `main` at `cfb0e2f`. Read-only. Every command below was run by me in
+ | 11 | `TZ_PERF_FULL=1 cargo test --release -p trezqora-core --lib perf_scale -- --nocapture --test-threads=1` | **0** | 2 passed; 100,000 medicines / 200,000 batches / 100,000 invoices; timings in `ARCHITECTURE_AND_DATABASE_AUDIT.md` section 9 |
+ | 12 | `cargo test --release -p trezqora-core --lib -- --ignored perf_section0_targets perf_fts_prefix_search_50k_skus perf_index_lookup_under_half_millisecond` | **0** | 3 passed; Blueprint section 0 benchmarks; numbers in the Architecture file section 9 |
+ 
+-**External evidence (not run by me).** GitHub check runs for `cfb0e2f` (read through the GitHub API): "Verify (lint, test, frontend build)" on `windows-latest` = **success**; "Dependency audit" = **success**; "Build Windows installer (NSIS)" = in progress when read. Previous main commits show success.
++**External evidence (not run by me).** GitHub check runs for `cfb0e2f` (read through the GitHub API): "Verify (lint, test, frontend build)" on `windows-latest` = **success**; "Dependency audit" = **success**; "Build Windows installer (NSIS)", which includes the install-run-uninstall smoke check, = **success** (read again after my runs). Previous main commits show success.
+ 
+ **Not run:** the 14 tests inside the Tauri app crate (`src-tauri/src/lan_net.rs` 6, `single_instance.rs` 4, `state.rs` 3, `tv_cmd.rs` 1) because the crate does not build here; `cargo audit`; coverage; mutation testing; any Windows, printer, USB or two-PC test.
+ 
+-- 
+2.43.0
+
+
+From 730928002de8caf08191c34eb98286cbf83ca1e5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:44:55 +0000
+Subject: [PATCH 08/12] Enterprise audit: standards scorecard
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ .../ENTERPRISE_STANDARDS_SCORECARD.md         | 82 +++++++++++++++++++
+ 1 file changed, 82 insertions(+)
+ create mode 100644 audit/enterprise/ENTERPRISE_STANDARDS_SCORECARD.md
+
+diff --git a/audit/enterprise/ENTERPRISE_STANDARDS_SCORECARD.md b/audit/enterprise/ENTERPRISE_STANDARDS_SCORECARD.md
+new file mode 100644
+index 0000000..6246f7b
+--- /dev/null
++++ b/audit/enterprise/ENTERPRISE_STANDARDS_SCORECARD.md
+@@ -0,0 +1,82 @@
++# Enterprise Standards Scorecard
++
++Audit base: `main` at `cfb0e2f` (11 Dec 2026). Independent, read-only.
++This is an engineering scorecard, not a certification. TREZQORA holds no SAP, ISO 9001, ISO/IEC 27001 or ISO/IEC 25010 certification, and no certification evidence exists in the repository.
++
++## 1. Scoring method (so the number can be checked)
++
++1. Each audited item gets a rating: **PASS = 1**, **PARTIAL = 0.5**, **FAIL = 0**, **UNVERIFIED = 0.5** (half credit, always flagged), **OUT OF SCOPE BY DECISION = not counted**. Items that pass on one PC but are unverified on two PCs count 0.75.
++2. Area score (0-10) = average item score x 10.
++3. **Cap:** an area with an open HIGH finding is capped at 7.0. An area whose user-facing behaviour was not seen running in the real desktop app is capped at 7.0.
++4. Weighted total over nine areas (weights below; they favour money, data and security, which matter most for a pharmacy).
++5. **Evidence adjustment:** -3 points because the product runs only on Windows and no part of it was observed running on Windows by me (only GitHub's Windows CI and installer smoke check, which passed).
++6. No points were added for documentation, plans or intentions. A feature that exists but is unsafe is PARTIAL or FAIL, not PASS.
++
++## 2. Area scores
++
++| Area | Weight | Items (PASS / PARTIAL / FAIL / UNVERIFIED; OOS) | Raw | Cap | Score | Main reasons |
++|---|---|---|---|---|---|---|
++| A. Enterprise architecture | 10 | 3 / 4 / 0 / 0; multi-branch OOS | 7.1 | - | **7.1** | Clean core/shell split, offline-first; single lock, EA-03, EA-04, EA-15 |
++| B. Database and data integrity | 15 | 4 / 4 / 0 / 0; concurrency 0.75 | 7.5 | - | **7.5** | Triggers, CHECKs, FKs, WAL FULL, atomic postings; EA-05, EA-19, EA-20, EA-36 |
++| C. Financial and accounting controls | 15 | 5 / 4 / 0 / 0; double entry OOS | 7.8 | 7.0 (EA-02) | **7.0** | Integer money, immutability, reversal; no period close, duplicate supplier bills, no AP matching |
++| D. Inventory and pharmacy controls | 10 | 5 / 3 / 0 / 0; negative stock 0.75 | 8.1 | - | **8.1** | FEFO exact, batch trace, blind count, narcotics; no hold/quarantine, MRP typo check |
++| E. Security and authorization | 15 | 5 / 4 / 0 / 0 | 7.8 | 7.0 (EA-01) | **7.0** | Server-side checks, argon2id, PIN approvals; hardware-derived key, Owner self-approval |
++| F. SAP-inspired + TREZQORA principles | 10 | SAP 15: 7 / 8 / 0 / 0 = 7.3; TREZQORA 12: 5 / 6 / 1 / 0 = 6.7 | 7.0 | 7.0 (EA-02) | **7.0** | Period close FAIL; others PASS or PARTIAL |
++| G. Software engineering quality | 10 | 4 / 5 / 0 / 1; integration 0.75 | 7.0 | - | **7.0** | 309 core + 186 UI tests pass, clippy clean; thin UI/IPC tests, no mutation testing |
++| H. Backup, recovery, continuity | 10 | 5 / 4 / 2 / 0 | 6.4 | - | **6.4** | Encrypted verified backups, tested restore; no fsync, no cloud, vendor-dependent rehost |
++| I. Professional ERP user experience | 5 | 5 / 3 / 0 / 0 (code reading) | 8.1 | 7.0 (not seen running) | **7.0** | Locked key-map, blocked-post messages, permissions in menus; not walked through on Windows |
++
++Weighted raw total = 7.1x10 + 7.5x15 + 7.0x15 + 8.1x10 + 7.0x15 + 7.0x10 + 7.0x10 + 6.4x10 + 7.0x5, divided by 10 = **71.4**.
++Evidence adjustment: **-3**.
++
++## 3. Overall score: **68 / 100**
++
++What 68 means here: the core engine is built with more discipline than most small-business POS software (immutable records, hash chain, integer money, server-side permission checks, strong tests). It is held back by operational controls an ERP is expected to have (period close, stock holds, supplier invoice control), by key custody for data at rest, by backup durability, and by the lack of any test of the real Windows application.
++
++## 4. Item ratings behind the scores
++
++### A. Enterprise architecture
++Modular PASS; single source of truth / data ownership PASS; scalability PARTIAL; offline-first PASS; multi-user PARTIAL (multi-branch OOS); dependency management PARTIAL; error handling and recovery PARTIAL.
++
++### B. Database and data integrity
++Transaction safety PASS; SQLCipher PASS; FKs and constraints PASS; migration safety PARTIAL; concurrency PASS one PC / UNVERIFIED two PCs (0.75); corruption prevention PARTIAL; atomic operations PASS; backup/restore integrity PARTIAL; DR readiness PARTIAL.
++
++### C. Financial and accounting controls
++Double entry OOS; debit/credit balancing (party ledger) PARTIAL; immutable postings PASS; reversal PASS; integer money PASS; precision PASS; tax PARTIAL; reconciliation PARTIAL; duplicate-posting prevention PARTIAL; auditability PASS.
++
++### D. Inventory and pharmacy
++Batch tracking PASS; FEFO PASS; expired/recalled/quarantined PARTIAL; adjustments/transfers PARTIAL; purchase and receiving PARTIAL; dead stock and expiry PASS; physical verification PASS; movement history PASS; negative stock PASS locally / PARTIAL after LAN merge (0.75).
++
++### E. Security and authorization
++RBAC PASS; backend enforcement PASS; authentication and session PARTIAL; PIN and approvals PASS; separation of duties PARTIAL; privileged actions PASS; encryption at rest PARTIAL; sensitive data PARTIAL; audit log protection PASS.
++
++### F. Principles
++See `SAP_INSPIRED_PRINCIPLES_AUDIT.md` tables.
++
++### G. Engineering quality
++Rust PASS; React/TS PARTIAL; boundaries PASS; SQL PASS; coverage PARTIAL; integration PASS core / PARTIAL app (0.75); mutation UNVERIFIED; regression PASS; performance PARTIAL; memory PARTIAL; edge cases PARTIAL.
++
++### H. Backup and continuity
++Local PASS; USB PASS; LAN/NAS PARTIAL; Google Drive/OneDrive FAIL; managed cloud FAIL; encryption PASS; verification PARTIAL; restore testing PASS; interrupted operations PARTIAL; no-internet continuity PASS; PC-loss continuity PARTIAL.
++
++### I. User experience (from code; not seen running)
++- Consistent workflows PASS: one T-code per view, same Ctrl+S post everywhere (DECISIONS line 106; Blueprint 3).
++- Clear validation messages PASS: blocked-post reasons on every post screen (DECISIONS line 186).
++- Reliable dashboards PARTIAL: live figures, no closed day (EA-02).
++- Reporting consistency PARTIAL: shared rules in Rust, tables not uniform (EA-38).
++- Permissions reflected in UI PASS: `src/lib/tcodes.ts` `need` lists hide what a user cannot open; Rust still refuses (10 Dec report P7, re-checked).
++- Keyboard efficiency PASS: locked key-map, Enter-to-next, barcode auto-trigger (Blueprint 3).
++- Professional transaction handling PASS: green flash, background print, reprint mark, crash-safe draft.
++- Error prevention PARTIAL: no idempotency (EA-07), no MRP sanity check (EA-35), ignored F8 log errors (EA-22).
++
++## 5. Benchmark view (what kind of standard each row is)
++
++| Reference | Type | How TREZQORA compares |
++|---|---|---|
++| SAP ERP / S/4HANA operating principles | Design principles (not a certification) | Strong on posting control, immutability, traceability; missing period close and a GL by decision |
++| Accounting internal controls (COSO-style) | General practice | Authorization and reversal good; segregation limited to two roles; reconciliation partial |
++| ISO 9001 | Certification of a company's quality system | Process evidence exists (DECISIONS, LAST_RUN, red-first tests); a vendor QMS is a company matter, not software |
++| ISO/IEC 27001 | Certification of an organisation's ISMS | Software supports access control and logging; key custody (EA-01) and public repository (EA-27) would be questioned |
++| ISO/IEC 25010 | Product quality model (not certified) | Functional suitability and reliability good in core; usability and portability not tested on Windows |
++| OWASP ASVS | Verification standard (general practice) | Meets most L1 intents; stored-crypto key protection does not |
++| Pakistan pharmacy rules (DRAP, provincial drug rules, FBR) | Regulatory | Narcotics register, recall, batch/expiry present; FBR integration out of scope; register format and Rx rules UNVERIFIED |
+-- 
+2.43.0
+
+
+From 224d9c69d8e1df33f69a43357e423b1e2397c534 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:45:19 +0000
+Subject: [PATCH 09/12] Enterprise audit: prioritized remediation roadmap
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ .../PRIORITIZED_REMEDIATION_ROADMAP.md        | 71 +++++++++++++++++++
+ 1 file changed, 71 insertions(+)
+ create mode 100644 audit/enterprise/PRIORITIZED_REMEDIATION_ROADMAP.md
+
+diff --git a/audit/enterprise/PRIORITIZED_REMEDIATION_ROADMAP.md b/audit/enterprise/PRIORITIZED_REMEDIATION_ROADMAP.md
+new file mode 100644
+index 0000000..c97f0f1
+--- /dev/null
++++ b/audit/enterprise/PRIORITIZED_REMEDIATION_ROADMAP.md
+@@ -0,0 +1,71 @@
++# Prioritized Remediation Roadmap
++
++Audit base: `main` at `cfb0e2f`. **This is a recommendation only. Nothing here is approved or started.** Each item needs the Owner's explicit approval, a plan, a red-first test and the normal gates, one item at a time (CLAUDE.md working rules).
++IDs refer to `FINDINGS_REGISTER.md`. Effort: S = about a day, M = a few days, L = a week or more (rough, for ordering only).
++
++## Phase 0. Before the single-PC pilot (operating rules, no code)
++
++| # | Action | Why | Findings |
++|---|---|---|---|
++| 0.1 | One OPEN shift per PC at a time; each cashier closes before the next opens | Shared drawer cannot be reconciled otherwise | EA-08 |
++| 0.2 | Turn on BitLocker (or at least a Windows password) on the pilot PC | Stolen PC = readable database today | EA-01 |
++| 0.3 | Keep the printed recovery code off-site; set USB and synced backup folders; check the cloud client weekly | Only off-site copy is outside the app's view | EA-16, EA-05 |
++| 0.4 | Agree with the vendor a same-day rehost licence promise | Selling stops on a new PC until rehost | EA-14 |
++| 0.5 | Always type the supplier invoice number on GRNs and check for repeats by hand | No duplicate check in code | EA-10 |
++| 0.6 | Run the 100k scale test and a cold-start stopwatch on the pilot PC | Speed measured only on a Linux server | EA-23 |
++| 0.7 | Walk through the Windows checklist (roadmap item 7): sale, return, closing, backup, restore on a spare PC, printing | Real app never observed in this audit | EA-41 |
++| 0.8 | Do not click "Verify hash chain" during trading; use TV01 "Verify now" | It blocks the counter | EA-03 |
++
++## Phase 1. Before commercial release (code; small, no new dependency unless stated)
++
++| Order | Item | Effort | Findings | Owner decision needed |
++|---|---|---|---|---|
++| 1 | Flush backup, keyring and anchor files before rename; keep `keyring.json.bak` | S | EA-05 | No |
++| 2 | Move `chain_health` off the application lock (or route the button to `tv_verify`) | S | EA-03 | No |
++| 3 | Fix CI: remove the stale `RUSTSEC-2026-0620` ignore; record or remove `RUSTSEC-2026-0543`; pin actions to SHAs | S | EA-15 | Yes (security exception) |
++| 4 | Day close (F9): chained day row, refuse postings into a closed day, chained reopen | L | EA-02 | Yes (plan's 4 questions) |
++| 5 | Shift controls: one OPEN shift per counter (or hand-over), Owner close-on-behalf with PIN | M | EA-08, EA-09 | Yes |
++| 6 | Supplier invoice number required on paid GRNs; refuse duplicates per supplier (Owner override) | S | EA-10 | Yes |
++| 7 | Batch hold/release and recall-release documents (use the existing `QUARANTINE` status) | M | EA-12 | Yes |
++| 8 | Stream the backup container instead of holding it in memory | S-M | EA-06 | No |
++| 9 | Command-layer permission tests (Rust, no new dependency) | M | EA-17 | No |
++| 10 | Key custody: DPAPI wrap of the hardware key (approved `windows` crate) | M | EA-01 | Yes (locked decision 1.9) |
++| 11 | Emergency rehost grace (signed, once per licence) | M | EA-14 | Yes (licensing) |
++| 12 | Detect an interrupted restore at boot instead of showing the Wizard | S | EA-36 | No |
++| 13 | Refuse a database newer than the app | S | EA-19 | No |
++| 14 | Idempotency key on `post_sale` | S | EA-07 | No |
++| 15 | Recover from a poisoned state lock | S | EA-04 | No |
++
++## Phase 2. After launch, before multi-staff or larger customers
++
++| Item | Effort | Findings | Owner decision |
++|---|---|---|---|
++| Supplier payment allocation and ageing (use `supplier_payment_allocations`) | M | EA-11 | Yes |
++| Manager role or second approver for write-off, restore-with-rollback, credit limit | M-L | EA-21 | Yes |
++| Runtime verifier checks for A2, A4, A6, A7 | S-M | EA-29, EA-39 | No |
++| Cloud backup connector (Google Drive / OneDrive API) | L, new dependency, may cost | EA-16 | Yes |
++| Rendered screen tests for TS01, TS02, TF01 | M, new dev dependency | EA-17 | Yes |
++| MRP change warning on GRN | S | EA-35 | No |
++| Cashier PIN minimum 6 digits or lockout alert | S | EA-33 | Yes |
++| Performance CI job on a reference Windows machine | M, may cost | EA-23 | Yes |
++| Scripted migration rollback per migration | M | EA-20 | No |
++| Move remaining lists to the shared `DataTable`; decide the amber banner token | M | EA-38 | Partly |
++| Decide which constants become Owner settings | S | EA-40 | Yes |
++| Constant-time MAC comparisons | S | EA-18 | No |
++
++## Phase 3. Regulatory and business decisions (not engineering alone)
++
++| Item | Who | Findings |
++|---|---|---|
++| Tax adviser: is input tax on purchases needed for this pharmacy's registration? | Owner + tax adviser | EA-13 |
++| DRAP / provincial inspector: narcotics register format; records for prescription-only medicines; pharmacist on duty; sale on expiry date | Owner + regulatory reviewer | EA-24, EA-34 |
++| FBR integration for Tier-1 retailers (separate approved project) | Owner | EA-26 (OOS) |
++| Whether to add accounting exports or a GL later | Owner + accountant | EA-25 (OOS) |
++| Make the repository private | Owner | EA-27 |
++| Restore the missing LD-4 migration plan file or correct the references; define R3 | Owner + developer | EA-32 |
++
++## Suggested order of the very next three approvals
++
++1. **EA-05** (flush files): smallest change that removes a real data-loss path in a power cut.
++2. **EA-03** (chain check off the lock): removes a way for the Owner to freeze the counter.
++3. **F9 day close (EA-02)**: answer the four questions in `docs/F9_DAY_CLOSE_PLAN.md`, then build.
+-- 
+2.43.0
+
+
+From 03a7b75743f5dcccbbbe88d5009a12cb8183cb09 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:45:48 +0000
+Subject: [PATCH 10/12] Enterprise audit: final readiness assessment
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ .../FINAL_ENTERPRISE_READINESS_ASSESSMENT.md  | 91 +++++++++++++++++++
+ 1 file changed, 91 insertions(+)
+ create mode 100644 audit/enterprise/FINAL_ENTERPRISE_READINESS_ASSESSMENT.md
+
+diff --git a/audit/enterprise/FINAL_ENTERPRISE_READINESS_ASSESSMENT.md b/audit/enterprise/FINAL_ENTERPRISE_READINESS_ASSESSMENT.md
+new file mode 100644
+index 0000000..530e170
+--- /dev/null
++++ b/audit/enterprise/FINAL_ENTERPRISE_READINESS_ASSESSMENT.md
+@@ -0,0 +1,91 @@
++# Final Enterprise Readiness Assessment
++
++Audit base: `main` at `cfb0e2f` (11 Dec 2026). Independent, evidence-based, read-only. No source code was changed. Facts, assumptions, recommendations and unknowns are kept apart below.
++
++## 1. Facts this verdict rests on
++
++- Core Rust gates on `cfb0e2f`: `cargo fmt --check` 0; `cargo clippy -p trezqora-core --all-targets -D warnings` 0; `cargo test -p trezqora-core` 0 (300 + 9 passed, 0 failed, 11 ignored with reasons).
++- Frontend: `npm run lint` 0, `npm test` 0 (186 passed), `npm run build` 0, `npm audit` 0 high.
++- 100k scale run in release: every counter action p95 under 5 ms except TD01 text search (51 ms); TF04 for a year 0.61 s; verifier 15.6 s off the lock.
++- GitHub CI on Windows for `cfb0e2f`: Verify, Dependency audit and Installer (with smoke check) = success (GitHub's result, read through the API).
++- Not run: the Tauri app crate here (needs GTK), anything on Windows, printers, USB, two PCs, coverage, mutation testing, `cargo audit`.
++
++## 2. Answers to the ten questions
++
++### 1. Is TREZQORA genuinely following SAP-inspired enterprise principles?
++**Mostly yes in the transaction engine; partly in operations.** The parts SAP is known for at the posting level are real and enforced in code and in the database: one posting gate, immutable posted records, reversal documents, a keyed hash chain, document links, server-side authorization. The parts SAP is known for at the *period and process* level are weaker: no period close, no stock hold, no supplier invoice control, approvals only as same-screen Owner PINs. It is not SAP-certified and must not be described that way.
++
++### 2. Which principles are fully implemented?
++Single source of truth; data integrity; controlled transaction posting; complete audit trail; role-based authorization; standardized business processes; traceability; evidence before claims; document flow. (Details: `SAP_INSPIRED_PRINCIPLES_AUDIT.md`.)
++
++### 3. Which principles are only partially implemented?
++Master data management; reversal instead of deletion (no hold/recall release); segregation of duties (two roles, Owner self-approves); approval workflows (same-screen PIN only); reconciliation and control totals (four checks are tests only); exception management; change management; reliable reporting; configuration-not-code; one structure everywhere.
++
++### 4. Which important enterprise controls are missing?
++- Day / period close (EA-02).
++- Batch quarantine / hold and release; recall reversal (EA-12).
++- Supplier invoice duplicate check and amount match (EA-10).
++- Supplier payment allocation and ageing (EA-11).
++- Owner close of an abandoned shift; one drawer per shift (EA-08, EA-09).
++- Off-site (cloud) backup the app can verify (EA-16).
++- Out of scope by decision, so not counted as missing: double-entry general ledger (EA-25), FBR connector (EA-26), multi-branch sync.
++
++### 5. Are there critical architectural or data-integrity risks?
++**No CRITICAL risk was found.** The two HIGH risks are:
++- **EA-01:** the database key can be rebuilt by anyone who has the PC (hardware IDs are not secrets; method is public). Data at rest is not protected against theft of the PC.
++- **EA-02:** no period close, so reported past figures can change.
++The most important MEDIUM data-integrity risk is **EA-05**: key and backup files are not flushed to disk; a power cut at the wrong moment can make the database unopenable until a restore, losing up to two hours.
++
++### 6. Is the accounting foundation reliable?
++**Reliable for what it is designed to be:** a sub-ledger of chained, immutable vouchers with integer money, exact rounding rules, party balances that always equal their ledger, and blind cash closing. Every number on a receipt can be traced to stored rows. **It is not a general ledger** (by decision): there is no trial balance, P&L or balance sheet, and the accountant must build the books from TF04, party statements and expense vouchers. Missing period close and supplier invoice control are the real weaknesses.
++
++### 7. Is the offline-first architecture professionally implemented?
++**Yes.** No internet dependency exists in selling, printing, licensing or backup to disk; there is no HTTP client in the code. The second counter keeps selling when the main PC is down, and conflicting rows are held in quarantine instead of lost. Two-PC behaviour on a real LAN is UNVERIFIED.
++
++### 8. Is the software ready for a real pharmacy pilot?
++**Yes, for a controlled single-PC pilot, with conditions.** Conditions (no code needed): one open shift per PC at a time; BitLocker or a Windows password; recovery code stored away from the PC; USB backup taken home daily; supplier invoice numbers checked by hand; the Owner's Windows checklist and a restore rehearsal on a spare PC done first; the "Verify hash chain" button not used during trading. A **two-counter** pilot should wait until two-PC sync has been tested on real Windows PCs.
++
++### 9. What must be fixed before commercial release?
++In this order (details in `PRIORITIZED_REMEDIATION_ROADMAP.md` Phase 1):
++1. Flush backup, keyring and anchor files (EA-05).
++2. Move the chain check off the counter lock (EA-03).
++3. Clean the CI security exceptions (EA-15).
++4. Day close F9 (EA-02).
++5. Shift controls (EA-08, EA-09).
++6. Supplier invoice duplicate check (EA-10).
++7. Batch hold/release (EA-12).
++8. Streamed backups (EA-06).
++9. Command-layer permission tests (EA-17).
++10. A decision on key custody (EA-01) and on rehost continuity (EA-14).
++Plus: the Windows test checklist, the cashier/Owner manuals, and the regulatory questions in Phase 3.
++
++### 10. What is the realistic enterprise-readiness level today?
++**Overall score: 68 / 100** (method in `ENTERPRISE_STANDARDS_SCORECARD.md`: item ratings averaged per area, HIGH findings cap an area at 7, weighted total 71.4, minus 3 because nothing was observed running on Windows).
++
++Readiness scale used here:
++
++| Level | Meaning | TREZQORA |
++|---|---|---|
++| 1 | Prototype | passed |
++| 2 | Functionally complete | passed |
++| 3 | Controlled pilot (one site, close supervision) | **here today, with the Phase 0 conditions** |
++| 4 | Commercial release (many independent customers) | needs Phase 1 |
++| 5 | Enterprise (multi-site, segregated duties, closed periods, certified processes) | not the product's goal today |
++
++## 3. Assumptions
++
++- The pilot runs on one Windows PC in Pakistan, PKR, tax-inclusive MRP, English receipts, as stated in the launch scope.
++- The Owner is present daily and is the only approver.
++- The vendor (who holds the signing key offline) can issue licences quickly.
++
++## 4. Unknowns (UNVERIFIED)
++
++- Real Windows behaviour: cold start, printing, registry anchor, machine-ID probe, single-instance lock, installer on a clean PC beyond the CI smoke check.
++- Two-PC LAN sync, pairing and quarantine on real hardware.
++- Speed on a 4 GB Windows PC with a hard disk.
++- Regulatory fit: DRAP / provincial narcotics register format, prescription-only medicine records, sale on expiry date, input tax.
++- Vendor console compatibility with `docs/ENTITLEMENT_CONTRACT.md` (console not in this repository).
++
++## 5. Auditor's statement
++
++I did not write this code and I changed none of it. Every PASS above is backed by code I read and, where possible, by a test I ran. The product's own previous audit claims that I could re-run were reproduced; I found no false claim of a passing check. One documentation reference points to a file that does not exist (EA-32). The score is not inflated: it would rise to the high 70s with Phase 1 done and a successful Windows walk-through, and into the 80s with period close, stock holds and verified key custody.
+-- 
+2.43.0
+
+
+From ed79e98152037689dff0c9da5d91b2e0aeb26fbf Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:46:11 +0000
+Subject: [PATCH 11/12] Enterprise audit: executive summary (11 of 11 files)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ audit/enterprise/EXECUTIVE_SUMMARY.md | 115 ++++++++++++++++++++++++++
+ 1 file changed, 115 insertions(+)
+ create mode 100644 audit/enterprise/EXECUTIVE_SUMMARY.md
+
+diff --git a/audit/enterprise/EXECUTIVE_SUMMARY.md b/audit/enterprise/EXECUTIVE_SUMMARY.md
+new file mode 100644
+index 0000000..f78a878
+--- /dev/null
++++ b/audit/enterprise/EXECUTIVE_SUMMARY.md
+@@ -0,0 +1,115 @@
++# Executive Summary: TREZQORA Enterprise Standards Audit
++
++- **What was audited:** `main` at commit `cfb0e2f`, 11 December 2026.
++- **How:** independent, read-only. I read the code, ran the project's own tests, and ran a 100,000-medicine speed test. No source code was changed.
++- **Branch:** `claude/enterprise-audit`. The 11 files are in `audit/enterprise/`.
++
++## Verdict in one paragraph
++
++TREZQORA's transaction engine is built with real enterprise discipline:
++- Money is in integer paisa.
++- Posted records cannot be edited or deleted; triggers and a keyed hash chain protect them.
++- Every posting goes through one guarded gate.
++- Permissions are checked in Rust on every command.
++- Corrections are made with reversal documents.
++- 309 core tests and 186 screen-logic tests pass.
++
++It works fully offline, and counter actions take milliseconds at 100,000 medicines.
++
++The weaknesses are mostly in operational controls that a full ERP has and TREZQORA does not yet have:
++- no day or period close;
++- no stock hold or quarantine;
++- no duplicate check on supplier invoices;
++- supplier payments are not matched to bills;
++- two users can share one drawer with separate shifts.
++
++There are also weaknesses in key custody and backup durability:
++- the database key can be rebuilt from the PC's hardware IDs;
++- backup and key files are not flushed to disk.
++
++Finally, nothing was seen running on Windows; the only Windows evidence is GitHub's Windows build and installer smoke check, which passed.
++
++**Overall score: 68 / 100.** Ready for a **controlled single-PC pilot** with a few operating rules. **Not yet ready for commercial release.**
++
++## Scores by area (0-10)
++
++| Area | Score |
++|---|---|
++| Inventory and pharmacy controls | 8.1 |
++| Database and data integrity | 7.5 |
++| Enterprise architecture | 7.1 |
++| Financial and accounting controls | 7.0 (capped: no period close) |
++| Security and authorization | 7.0 (capped: key custody) |
++| SAP-inspired and TREZQORA principles | 7.0 (capped: no period close) |
++| Software engineering quality | 7.0 |
++| User experience (code only, not seen running) | 7.0 (capped) |
++| Backup, recovery and continuity | 6.4 |
++
++Method: `ENTERPRISE_STANDARDS_SCORECARD.md`.
++
++## Findings at a glance
++
++- **CRITICAL:** none.
++- **HIGH (2):**
++  - **EA-01:** the database can be read by anyone who has the PC, because the key comes from hardware IDs.
++  - **EA-02:** there is no day or period close.
++- **MEDIUM (15):** for example:
++  - the "Verify hash chain" button freezes the counter (EA-03);
++  - files are not flushed to disk (EA-05);
++  - the backup holds the database in memory three times (EA-06);
++  - a shared drawer across shifts (EA-08);
++  - no force-close of an abandoned shift (EA-09);
++  - duplicate supplier bills are possible (EA-10);
++  - no supplier ageing (EA-11);
++  - no stock hold (EA-12);
++  - selling on a new PC waits for the vendor (EA-14);
++  - an undocumented CI security exception (EA-15);
++  - no cloud backup (EA-16);
++  - thin UI and command-layer tests (EA-17);
++  - two roles only (EA-21);
++  - speed not measured on the pilot PC (EA-23);
++  - no Windows walk-through (EA-41).
++- **LOW:** 23 items.
++- **Out of scope by decision (not scored):**
++  - double-entry general ledger;
++  - FBR connector;
++  - multi-branch cloud sync.
++
++Every finding has file:line evidence in `FINDINGS_REGISTER.md`.
++
++## Earlier audit findings: all re-checked
++
++The four pre-pilot fixes M1-M4 are closed in the current code and their tests pass. So are the tax-mode check C2, the self-approval fixes F1-F4 and the database guards F8. Day close F9 is still only a plan.
++
++## What the Owner needs to decide
++
++1. Approve the first three fixes: file flushing (EA-05), chain check off the lock (EA-03), and day close F9 (EA-02, answer its four questions).
++2. Choose key protection: DPAPI in code, or BitLocker as a rule (EA-01). This touches a locked decision.
++3. Shift rule: one open shift per PC (EA-08). This changes a Stage 4 rule.
++4. The CI security exception `RUSTSEC-2026-0543` (EA-15).
++5. Make the repository private (EA-27).
++
++## What was not verified
++
++- Anything on Windows: start-up time, printing, registry, installer on a clean PC, USB/NAS backups.
++- Two real PCs on a LAN.
++- The Tauri app crate. It does not build in this Linux container without GTK, and installing it is outside the audit rules.
++- Coverage and mutation testing (no tool installed).
++- `cargo audit` locally. GitHub's audit job passed.
++- Regulatory fit (DRAP, provincial rules, FBR, tax).
++
++## Files in this folder
++
++1. `EXECUTIVE_SUMMARY.md` (this file)
++2. `ENTERPRISE_STANDARDS_SCORECARD.md`
++3. `SAP_INSPIRED_PRINCIPLES_AUDIT.md`
++4. `ARCHITECTURE_AND_DATABASE_AUDIT.md`
++5. `SECURITY_AND_ACCESS_CONTROL_AUDIT.md`
++6. `FINANCIAL_AND_INVENTORY_CONTROLS_AUDIT.md`
++7. `TESTING_AND_CODE_QUALITY_AUDIT.md`
++8. `BACKUP_AND_DISASTER_RECOVERY_AUDIT.md`
++9. `FINDINGS_REGISTER.md`
++10. `PRIORITIZED_REMEDIATION_ROADMAP.md`
++11. `FINAL_ENTERPRISE_READINESS_ASSESSMENT.md`
++
++**Audit only. No fixes were made. Nothing will be changed without the Owner's explicit approval.**
+-- 
+2.43.0
+
+
+From b46ce200bc69c7b081688a7a342b650b0ae7ad93 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 17:46:27 +0000
+Subject: [PATCH 12/12] Enterprise audit: LAST_RUN report
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVp8Sd6EDP6NdAQnud4
+---
+ audit/LAST_RUN.md | 26 +++++++++++---------------
+ 1 file changed, 11 insertions(+), 15 deletions(-)
+
+diff --git a/audit/LAST_RUN.md b/audit/LAST_RUN.md
+index 4df3032..b2bd76e 100644
+--- a/audit/LAST_RUN.md
++++ b/audit/LAST_RUN.md
+@@ -1,20 +1,16 @@
+-# LAST RUN: SAP-grade round (items 1-8), 11 Dec 2026
++# LAST RUN: Independent enterprise standards audit (read-only), 11 Dec 2026
+ 
+-Branch `claude/charming-babbage-us5z7a`, draft PR #35 (not merged). Patch `audit/sap-grade-round.patch` = commits b71b0b0..2072148 (9 commits), SHA-256 `1c514d2d730afeb894e67e6ca85260fbb032cde9d5e6bf71c7ad9042f19d54e5`.
++Branch `claude/enterprise-audit` from `main` at `cfb0e2f`. Audit only: no source code, test, schema or setting changed; only files under `audit/` were added. Nothing was pushed: the repository is public, so per the Owner's instruction the commits stay local until it is private. No draft PR for the same reason. Patch: `audit/enterprise-audit.patch` (all audit commits on top of `cfb0e2f`); its SHA-256 is given in the chat reply, because a file cannot contain its own hash.
+ 
+-## Items
+-1. Speed (`core/src/tests_perf_scale.rs`). Full run `TZ_PERF_FULL=1` (release, Linux dev container, not the Owner PC): 100,000 medicines, 200,000 batches, 100,000 invoices. p95 ms: open 259, TD01 search 61, barcode scan 0.001, generic search 23, quote 5 lines 0.9, post bill 4.7, GRN 20 lines 106, TS04 today 4.0, TS04 all dates 2.9, TF04 365 days 752, Dashboard 26, stock radar 239, expiry 13, dead stock 150, backup prepare 3.7 / write 3,702 (off lock) / finish 193 (under lock), verifier 22,485 (off lock, clean). Every counter action is under 200 ms, so no product code changed. TF04 is the slowest report; two SQL rewrites were measured (CTE joins, per-day GROUP BY in SQL) and gave no gain (the time is SQLCipher page reads), so neither was kept. The new test bounds counter actions at 200 ms and TF04 at 1 s; a first red run with a 500 ms TF04 bound failed as expected (734 ms).
+-7. New-PC disaster recovery. Verified: Wizard had no restore; after a new-PC restore boot showed a dead end (licence WrongMachine mapped to Failed, rehost refused). Fix: Wizard "Restore from backup" (shared form), WrongMachine -> rehost screen (`src-tauri/src/state.rs` boot_result). Red first: state test failed without the mapping; newpc UI test failed on old Wizard. Whole path tested on a different machine ID (`tests_new_pc_restore.rs`): wrong code refused, restore, old licence refused, new licence rehost, sign-in, data present, RESTORE/REHOST audit rows, verifier ok. NOT possible: checking the offline vendor console's rehost token format, because the console and its documentation are not in this repo; Rust rehost takes a normal licence key (docs/ENTITLEMENT_CONTRACT.md).
+-2. Start screen: static screen in index.html before any script, then StartScreen until boot READY; sign-in only after. PowerShell probe kept (native WMI would need unsafe bindings; byte-identical machine ID unproven). No check removed.
+-3. Window opens maximized; sign-in scrolls inside its own box. The stray scrollbar was not reproduced in Chromium (12 sizes); needs the Owner's look on Windows.
+-4. Document flow (`core/src/docflow.rs`, command `doc_flow`, "Flow" buttons): read-only, rights checked per document in Rust, hidden documents counted not shown. Limit: payment allocations are never written by the app, so payments show no links.
+-5. Shared list (DataTable): filter, sort, totals, CSV with formula-injection guard; on TS04 invoices, TI01 stock, expiry and blocked batches. One existing source-shape assertion in `localtime.build.test.ts` was rewritten for the new markup (same intent, label and formatter checked together).
+-6. Blocked-post messages on bill, return, closing, vouchers, PO save/approve, GRN, urgent GRN, supplier return, write-off, cycle-count approve; Ctrl+S shows the reason.
+-8. Auto-lock after 5 idle minutes via the existing lock; draft flushed first, bill kept under the Lock Shield. Unused `src/screens/moduleIcon.tsx` deleted (no importer).
++## Deliverables
++`audit/enterprise/`: EXECUTIVE_SUMMARY, ENTERPRISE_STANDARDS_SCORECARD, SAP_INSPIRED_PRINCIPLES_AUDIT, ARCHITECTURE_AND_DATABASE_AUDIT, SECURITY_AND_ACCESS_CONTROL_AUDIT, FINANCIAL_AND_INVENTORY_CONTROLS_AUDIT, TESTING_AND_CODE_QUALITY_AUDIT, BACKUP_AND_DISASTER_RECOVERY_AUDIT, FINDINGS_REGISTER, PRIORITIZED_REMEDIATION_ROADMAP, FINAL_ENTERPRISE_READINESS_ASSESSMENT. One commit per file.
+ 
+-## Gates on 2072148
+-cargo fmt --all --check 0; cargo clippy --workspace --all-targets -D warnings 0; cargo test --workspace 0 (323 passed, 0 failed; full-scale perf run is opt-in and was run separately); npm run lint 0; npm test 0 (186 passed); npm run build 0. pkr_golden.txt unchanged.
+-NOT run: Windows build/installer, real Windows machine-ID check, GitHub CI result (pending at write time), manual UI walk-through in the desktop app.
++## Result
++Score 68/100. Controlled single-PC pilot: yes, with operating rules. Commercial release: not yet. 0 CRITICAL, 2 HIGH (EA-01 key derivable from hardware IDs; EA-02 no day/period close), 15 MEDIUM, 23 LOW, 2 out of scope by decision. Earlier M1-M4, C2, F1-F4, F8 confirmed fixed; F9 still a plan.
++
++## Gates on cfb0e2f (run in a Linux container)
++cargo fmt --all --check 0; cargo clippy --all-targets -D warnings 101 and cargo test (workspace) 101: both are a build failure of the Tauri app crate (gdk-sys needs GTK system libraries, not installed; installing packages is outside the audit rules), not a lint or test failure; cargo clippy -p trezqora-core --all-targets -D warnings 0; cargo test -p trezqora-core 0 (300 + 9 passed, 0 failed, 11 ignored); npm ci 0; npm run lint 0; npm test 0 (186 passed); npm run build 0; npm audit --omit=dev high 0; full 100k scale test (release) 0; ignored Blueprint section 0 benchmarks 0. pkr_golden.txt unchanged. GitHub CI on cfb0e2f (GitHub's result, read through the API): Verify, Dependency audit and Installer with smoke check all success.
++NOT run: Tauri app crate tests (14), cargo audit, coverage, mutation testing, anything on Windows, printers, USB/NAS, two PCs, regulatory review.
+ 
+ ## Needs the Owner
+-Look at items 3 and 6 on the Windows PC; approve or reject TF04 at ~0.75 s for a year of 100k bills; vendor console rehost format check needs its documentation; merge decision. Item 9 not started (waits for the Owner).
++Make the repository private so the branch can be pushed and a draft PR opened; approve (or not) the first fixes in PRIORITIZED_REMEDIATION_ROADMAP.md (EA-05 file flush, EA-03 chain check off the lock, F9 day close); decide key custody (EA-01), one open shift per PC (EA-08) and the CI exception RUSTSEC-2026-0543 (EA-15). Scheduled reminders to this session: 13 Dec 15:15, 13 Dec 20:15, 14 Dec 15:15 (Asia/Karachi).
+-- 
+2.43.0
+
