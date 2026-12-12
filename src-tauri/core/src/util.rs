@@ -30,6 +30,31 @@ pub fn hex_decode(s: &str) -> Result<Vec<u8>> {
     s.as_bytes().chunks(2).map(|p| Ok((nib(p[0])? << 4) | nib(p[1])?)).collect()
 }
 
+/// EA-05: writes `data` to `tmp`, flushes it to disk (fsync), then renames it over `path`, so a power cut never leaves
+/// an empty or half-written `path`: the old file or the complete new one is there. On Unix the folder entry is
+/// flushed too (best effort). On Windows the rename itself is journaled by NTFS; folders cannot be fsynced there.
+pub fn write_durable(path: &std::path::Path, tmp: &std::path::Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    {
+        let mut f = std::fs::File::create(tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+    }
+    crate::test_seams::durable_synced(tmp);
+    std::fs::rename(tmp, path)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        if let Ok(d) = std::fs::File::open(if dir.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            dir
+        }) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
+}
+
 pub fn parse_ts(s: &str) -> Result<NaiveDateTime> {
     NaiveDateTime::parse_from_str(s, TS_FMT).map_err(|_| CoreError::Invalid(format!("bad timestamp: {s}")))
 }

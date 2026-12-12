@@ -106,8 +106,8 @@ fn write_verified(dir: &Path, name: &str, data: &[u8]) -> Result<(PathBuf, Strin
     std::fs::create_dir_all(dir)?;
     let final_path = dir.join(name);
     let tmp = dir.join(format!("{name}.tmp"));
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, &final_path)?;
+    // EA-05: flushed to disk before the rename, so a power cut never leaves a half-written backup under its real name.
+    crate::util::write_durable(&final_path, &tmp, data)?;
     let back = std::fs::read(&final_path)?;
     let (want, got) = (sha256_hex(data), sha256_hex(&back));
     if want != got {

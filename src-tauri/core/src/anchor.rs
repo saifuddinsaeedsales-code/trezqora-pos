@@ -45,10 +45,8 @@ fn mac_for(data: &AnchorData) -> Result<String> {
 
 pub fn write(dir: &Path, data: &AnchorData) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join("anchor.json.tmp");
-    std::fs::write(&tmp, seal_record(data)?)?;
-    std::fs::rename(&tmp, path(dir))?;
-    Ok(())
+    // EA-05: flushed to disk before it replaces the old anchor.
+    crate::util::write_durable(&path(dir), &dir.join("anchor.json.tmp"), seal_record(data)?.as_bytes())
 }
 
 /// `Ok(None)` when no anchor exists yet; `Err(Crypto)` when the file was edited or damaged.

@@ -43,7 +43,8 @@ impl AppPaths {
 }
 
 pub fn is_initialized(paths: &AppPaths) -> bool {
-    paths.keyring_path().exists() && paths.db_path().exists()
+    // EA-05: `keyring.json.bak` alone (keyring.json lost to a power cut) still counts; `Keyring::load` falls back to it.
+    (paths.keyring_path().exists() || crate::keyring::bak_path(&paths.keyring_path()).exists()) && paths.db_path().exists()
 }
 
 #[derive(Deserialize, Clone, Debug)]
