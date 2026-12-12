@@ -703,6 +703,14 @@ pub async fn grn_post(state: State<'_, AppState>, input: GrnInput) -> Cmd<GrnRes
     grn::post(ctx, &u, &input, &now_of(&g)).map_err(err)
 }
 
+/// EA-35: read-only MRP sanity check before posting a GRN (warning only; Rust re-checks the right).
+#[tauri::command]
+pub async fn grn_mrp_check(state: State<'_, AppState>, lines: Vec<grn::MrpLine>) -> Cmd<Vec<String>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    grn::mrp_check(ctx, &u, &lines).map_err(err)
+}
+
 #[tauri::command]
 pub async fn grn_post_urgent(state: State<'_, AppState>, input: UrgentInput) -> Cmd<GrnResult> {
     let g = lock(&state)?;

@@ -332,6 +332,23 @@ function expiryIso(s: string) {
   m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t);
   return m ? t : fail(`expiry "${s}" is not MM/YY or YYYY-MM-DD`);
 }
+/** EA-35 parity with `grn::mrp_check`: more than 20 % from the last paid batch MRP is warned, never blocked. */
+function grnMrpCheck(a: Args) {
+  need("tm_grn");
+  const rs = (p: number) => `${Math.trunc(p / 100)}.${String(p % 100).padStart(2, "0")}`; // as Rust money::format_paisa
+  const out: string[] = [];
+  for (const l of (a.lines ?? []) as { medicineId: number; mrpPerEaPaisa: number }[]) {
+    if (l.mrpPerEaPaisa <= 0) continue;
+    const last = [...BATCHES].reverse().find((b) => b.medicineId === l.medicineId && !b.isFoc && b.mrpPerEaPaisa > 0);
+    if (!last) continue;
+    const diffBp = Math.trunc(((l.mrpPerEaPaisa - last.mrpPerEaPaisa) * 10_000) / last.mrpPerEaPaisa);
+    if (Math.abs(diffBp) > 2_000) {
+      out.push(`${medOf(l.medicineId).brandName}: MRP Rs ${rs(l.mrpPerEaPaisa)} per EA is ${Math.trunc(Math.abs(diffBp) / 100)}% ${diffBp > 0 ? "above" : "below"} the last batch (Rs ${rs(last.mrpPerEaPaisa)}); check it before posting`);
+    }
+  }
+  return out;
+}
+
 function grnPost(a: Args) {
   need("tm_grn");
   const i = a.input as { poId: number; supplierInvoiceNo: string; lines: { poItemId: number; batchNumber: string; expiry: string; receivedEa: number; receivedFocEa: number; costPerEaPaisa: number; mrpPerEaPaisa: number }[] };
@@ -547,6 +564,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   po_share: () => fail("DEMO DATA preview: WhatsApp and PDF run in the desktop app"),
   po_pending_shares: () => [],
   grn_post: (a) => grnPost(a),
+  grn_mrp_check: (a) => grnMrpCheck(a),
   grn_get: (a) => grnView(GRNS.find((g) => g.grnNumber === String(a.number ?? "").trim().toUpperCase()) ?? fail(`GRN ${String(a.number)} not found`)),
   claims_list: () => [],
   recall_radar: () => [],

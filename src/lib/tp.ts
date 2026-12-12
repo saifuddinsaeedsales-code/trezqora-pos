@@ -75,6 +75,8 @@ export const tp = {
 export const tm = {
   post: (input: GrnInput) => invoke<GrnResult>("grn_post", { input }),
   postUrgent: (input: UrgentInput) => invoke<GrnResult>("grn_post_urgent", { input }),
+  /** EA-35: warnings for an MRP far from the medicine's last batch (never blocks the GRN). */
+  mrpCheck: (lines: { medicineId: number; mrpPerEaPaisa: number }[]) => invoke<string[]>("grn_mrp_check", { lines }),
   get: (number: string) => invoke<GrnView>("grn_get", { number }),
   returnToSupplier: (grnNumber: string, lines: { batchId: number; returnedEa: number }[], ownerPin = "") => invoke<ReturnResult>("ret_post", { grnNumber, lines, ownerPin }),
   claims: (pendingOnly: boolean) => invoke<Claim[]>("claims_list", { pendingOnly }),

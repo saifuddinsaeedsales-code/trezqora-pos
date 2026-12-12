@@ -90,6 +90,7 @@ pub fn run() {
             commands::po_pending_shares,
             commands::grn_post,
             commands::grn_post_urgent,
+            commands::grn_mrp_check,
             commands::grn_get,
             commands::doc_flow,
             commands::ret_post,

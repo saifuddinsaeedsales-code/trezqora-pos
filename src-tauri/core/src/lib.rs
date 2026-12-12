@@ -87,6 +87,8 @@ mod tests_ea19_newer_db;
 #[cfg(test)]
 mod tests_ea30_prelogin_restore;
 #[cfg(test)]
+mod tests_ea35_mrp_warning;
+#[cfg(test)]
 mod tests_ea36_interrupted_restore;
 #[cfg(test)]
 mod tests_f1_self_return;
