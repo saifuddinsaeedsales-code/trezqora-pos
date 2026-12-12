@@ -38,3 +38,6 @@ cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warni
 - EA-20 `rollback_last` is a tested core function only; no screen or command calls it; migrations 5.2.0 to 5.2.3 are refused (would destroy data).
 - EA-17 guard check is a source-text check (td_ctx / require_user / require_owner), not a type-level proof; 13 pre-login commands are listed with reasons.
 - EA-35 threshold 20 % is a new constant (DECISIONS); EA-07 request id length is bytes in Rust and UTF-16 units in the mock (same for the UUIDs the screen sends).
+
+## Patch
+`audit/enterprise-fixes.patch` = commits eb87cbb..11ee29d (17 commits on cfb0e2f), SHA-256 `eb2a0daa2379229f4957cdb8dc1578c801189cac9c1139cf1d7fe89e7187f2ec`. The commit that adds the patch and this section is not inside the patch.

@@ -1,0 +1,3914 @@
+From eb87cbbd9d76aa4004548e1bbc0ee2a6e976e455 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:27:14 +0000
+Subject: [PATCH 01/17] EA-05: fsync backup, keyring and anchor before rename;
+ keep keyring.json.bak
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/core/src/anchor.rs             |   6 +-
+ src-tauri/core/src/app.rs                |   3 +-
+ src-tauri/core/src/backup.rs             |   4 +-
+ src-tauri/core/src/keyring.rs            |  36 +++++-
+ src-tauri/core/src/lib.rs                |   2 +
+ src-tauri/core/src/test_seams.rs         |  22 ++++
+ src-tauri/core/src/tests_ea05_durable.rs | 136 +++++++++++++++++++++++
+ src-tauri/core/src/util.rs               |  25 +++++
+ 8 files changed, 222 insertions(+), 12 deletions(-)
+ create mode 100644 src-tauri/core/src/tests_ea05_durable.rs
+
+diff --git a/src-tauri/core/src/anchor.rs b/src-tauri/core/src/anchor.rs
+index 627c972..97804a9 100644
+--- a/src-tauri/core/src/anchor.rs
++++ b/src-tauri/core/src/anchor.rs
+@@ -45,10 +45,8 @@ fn mac_for(data: &AnchorData) -> Result<String> {
+ 
+ pub fn write(dir: &Path, data: &AnchorData) -> Result<()> {
+     std::fs::create_dir_all(dir)?;
+-    let tmp = dir.join("anchor.json.tmp");
+-    std::fs::write(&tmp, seal_record(data)?)?;
+-    std::fs::rename(&tmp, path(dir))?;
+-    Ok(())
++    // EA-05: flushed to disk before it replaces the old anchor.
++    crate::util::write_durable(&path(dir), &dir.join("anchor.json.tmp"), seal_record(data)?.as_bytes())
+ }
+ 
+ /// `Ok(None)` when no anchor exists yet; `Err(Crypto)` when the file was edited or damaged.
+diff --git a/src-tauri/core/src/app.rs b/src-tauri/core/src/app.rs
+index 6538709..5c8de75 100644
+--- a/src-tauri/core/src/app.rs
++++ b/src-tauri/core/src/app.rs
+@@ -43,7 +43,8 @@ impl AppPaths {
+ }
+ 
+ pub fn is_initialized(paths: &AppPaths) -> bool {
+-    paths.keyring_path().exists() && paths.db_path().exists()
++    // EA-05: `keyring.json.bak` alone (keyring.json lost to a power cut) still counts; `Keyring::load` falls back to it.
++    (paths.keyring_path().exists() || crate::keyring::bak_path(&paths.keyring_path()).exists()) && paths.db_path().exists()
+ }
+ 
+ #[derive(Deserialize, Clone, Debug)]
+diff --git a/src-tauri/core/src/backup.rs b/src-tauri/core/src/backup.rs
+index a02180e..cb63e2b 100644
+--- a/src-tauri/core/src/backup.rs
++++ b/src-tauri/core/src/backup.rs
+@@ -106,8 +106,8 @@ fn write_verified(dir: &Path, name: &str, data: &[u8]) -> Result<(PathBuf, Strin
+     std::fs::create_dir_all(dir)?;
+     let final_path = dir.join(name);
+     let tmp = dir.join(format!("{name}.tmp"));
+-    std::fs::write(&tmp, data)?;
+-    std::fs::rename(&tmp, &final_path)?;
++    // EA-05: flushed to disk before the rename, so a power cut never leaves a half-written backup under its real name.
++    crate::util::write_durable(&final_path, &tmp, data)?;
+     let back = std::fs::read(&final_path)?;
+     let (want, got) = (sha256_hex(data), sha256_hex(&back));
+     if want != got {
+diff --git a/src-tauri/core/src/keyring.rs b/src-tauri/core/src/keyring.rs
+index 51e587c..93008bc 100644
+--- a/src-tauri/core/src/keyring.rs
++++ b/src-tauri/core/src/keyring.rs
+@@ -26,6 +26,11 @@ pub struct Keyring {
+     recovery: String,
+ }
+ 
++/// EA-05: the previous good keyring, next to `keyring.json`.
++pub fn bak_path(path: &Path) -> std::path::PathBuf {
++    path.with_extension("json.bak")
++}
++
+ /// 128-bit recovery code as 26 base32 characters in groups of 4 (e.g. `ABCD-EFGH-...`).
+ pub fn generate_recovery_code() -> String {
+     let bytes = random_bytes::<16>();
+@@ -165,15 +170,36 @@ impl Keyring {
+         }
+     }
+ 
++    /// EA-05: flushed to disk before it replaces the old file. The previous good keyring is kept as
++    /// `keyring.json.bak` (the new one when there is no good previous file), so losing `keyring.json` to a power cut
++    /// does not need a restore. A damaged `keyring.json` never overwrites a good `.bak`.
+     pub fn save(&self, path: &Path) -> Result<()> {
+-        let tmp = path.with_extension("json.tmp");
+-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+-        std::fs::rename(&tmp, path)?;
+-        Ok(())
++        let bytes = serde_json::to_vec_pretty(self)?;
++        let bak = bak_path(path);
++        let previous = std::fs::read(path).ok().filter(|b| serde_json::from_slice::<Keyring>(b).is_ok());
++        let bak_good = std::fs::read(&bak)
++            .ok()
++            .is_some_and(|b| serde_json::from_slice::<Keyring>(&b).is_ok());
++        match previous {
++            Some(prev) => crate::util::write_durable(&bak, &path.with_extension("json.bak.tmp"), &prev)?,
++            None if !bak_good || !path.exists() => crate::util::write_durable(&bak, &path.with_extension("json.bak.tmp"), &bytes)?,
++            None => {}
++        }
++        crate::util::write_durable(path, &path.with_extension("json.tmp"), &bytes)
+     }
+ 
++    /// Reads `keyring.json`; when it is missing or damaged, the `keyring.json.bak` copy (EA-05).
+     pub fn load(path: &Path) -> Result<Keyring> {
+-        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
++        let main = std::fs::read(path)
++            .map_err(CoreError::from)
++            .and_then(|b| Ok(serde_json::from_slice(&b)?));
++        match main {
++            Ok(k) => Ok(k),
++            Err(e) => match std::fs::read(bak_path(path)) {
++                Ok(b) => serde_json::from_slice(&b).map_err(|_| e),
++                Err(_) => Err(e),
++            },
++        }
+     }
+ 
+     pub fn to_bytes(&self) -> Result<Vec<u8>> {
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index f68c307..c154508 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -75,6 +75,8 @@ mod tests_drafts;
+ #[cfg(test)]
+ mod tests_e2e;
+ #[cfg(test)]
++mod tests_ea05_durable;
++#[cfg(test)]
+ mod tests_f1_self_return;
+ #[cfg(test)]
+ mod tests_f2_urgent;
+diff --git a/src-tauri/core/src/test_seams.rs b/src-tauri/core/src/test_seams.rs
+index a5def06..2b21e3a 100644
+--- a/src-tauri/core/src/test_seams.rs
++++ b/src-tauri/core/src/test_seams.rs
+@@ -21,6 +21,14 @@ pub(crate) fn fbr_connector_available() -> bool {
+ #[cfg(test)]
+ pub(crate) use imp::{fbr_connector_available, set_fbr_connector_for_test};
+ 
++/// EA-05: called by `util::write_durable` right after a file's data was flushed to disk (fsync), before the rename.
++#[cfg(not(test))]
++#[inline(always)]
++pub(crate) fn durable_synced(_path: &std::path::Path) {}
++
++#[cfg(test)]
++pub(crate) use imp::{durable_synced, take_durable_synced};
++
+ #[cfg(test)]
+ mod imp {
+     use std::cell::RefCell;
+@@ -64,6 +72,20 @@ mod imp {
+         FBR_CONNECTOR.with(|c| c.get())
+     }
+ 
++    thread_local! {
++        // EA-05: files flushed to disk on THIS thread, so parallel tests never see each other's writes.
++        static SYNCED: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
++    }
++
++    pub(crate) fn durable_synced(path: &std::path::Path) {
++        SYNCED.with(|s| s.borrow_mut().push(path.to_path_buf()));
++    }
++
++    /// Tests only: the files flushed to disk on this thread since the last call.
++    pub(crate) fn take_durable_synced() -> Vec<std::path::PathBuf> {
++        SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()))
++    }
++
+     thread_local! {
+         // Armed per thread, so tests running in parallel never pause each other's Auto-PO runs.
+         static ARMED: RefCell<Option<Arc<Gate>>> = const { RefCell::new(None) };
+diff --git a/src-tauri/core/src/tests_ea05_durable.rs b/src-tauri/core/src/tests_ea05_durable.rs
+new file mode 100644
+index 0000000..bb09b8b
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea05_durable.rs
+@@ -0,0 +1,136 @@
++//! EA-05 (enterprise audit): the backup file, the keyring and the external anchor are flushed to disk (fsync) before
++//! they replace the old file, so a power cut right after a write cannot leave an empty or half-written file behind.
++//! The keyring also keeps the previous good copy as `keyring.json.bak`, used when `keyring.json` is missing or damaged.
++//! All data is synthetic.
++use crate::anchor::{self, AnchorData};
++use crate::app;
++use crate::backup::{self, BackupDirs};
++use crate::keyring::Keyring;
++use crate::machine::{MachineId, MachineParts};
++use crate::test_seams::take_durable_synced;
++use crate::tests_stage2::fx;
++use crate::util::Clock;
++use std::path::Path;
++
++fn machine() -> MachineId {
++    MachineId::from_parts(&MachineParts {
++        board: Some("BOARD-EA05".into()),
++        cpu: Some("CPU-EA05".into()),
++        disk: Some("DISK-EA05".into()),
++    })
++}
++
++fn synced_names() -> Vec<String> {
++    take_durable_synced()
++        .iter()
++        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
++        .collect()
++}
++
++#[test]
++fn keyring_save_is_flushed_to_disk_and_keeps_the_previous_copy() {
++    let dir = tempfile::tempdir().unwrap();
++    let path = dir.path().join("keyring.json");
++    let (kr, _key, _code) = Keyring::create(&machine()).unwrap();
++    let _ = take_durable_synced();
++    kr.save(&path).unwrap();
++    let names = synced_names();
++    assert!(
++        names.iter().any(|n| n == "keyring.json.tmp"),
++        "keyring must be fsynced before rename: {names:?}"
++    );
++    let bak = dir.path().join("keyring.json.bak");
++    assert!(bak.exists(), "a first save also writes keyring.json.bak");
++    assert!(
++        names.iter().any(|n| n.starts_with("keyring.json.bak")),
++        "the .bak copy is fsynced too: {names:?}"
++    );
++
++    // A second save keeps the previous good file as the .bak.
++    let before = std::fs::read(&path).unwrap();
++    let (kr2, _, _) = Keyring::create(&machine()).unwrap();
++    kr2.save(&path).unwrap();
++    assert_eq!(std::fs::read(&bak).unwrap(), before, ".bak holds the previous keyring");
++}
++
++#[test]
++fn keyring_load_falls_back_to_the_bak_copy_when_the_main_file_is_lost_or_damaged() {
++    let dir = tempfile::tempdir().unwrap();
++    let path = dir.path().join("keyring.json");
++    let m = machine();
++    let (kr, key, _code) = Keyring::create(&m).unwrap();
++    kr.save(&path).unwrap();
++
++    // Damaged (a power cut left an empty file): the .bak copy unlocks the same database key.
++    std::fs::write(&path, b"").unwrap();
++    let loaded = Keyring::load(&path).expect("damaged keyring.json falls back to .bak");
++    assert_eq!(loaded.unwrap_hw(&m).unwrap().0.as_slice(), key.as_slice());
++
++    // Missing: same, and the installation still counts as set up.
++    std::fs::remove_file(&path).unwrap();
++    let loaded = Keyring::load(&path).expect("missing keyring.json falls back to .bak");
++    assert_eq!(loaded.unwrap_hw(&m).unwrap().0.as_slice(), key.as_slice());
++    let paths = app::AppPaths {
++        data_dir: dir.path().to_path_buf(),
++        anchor_dir: dir.path().join("anchor"),
++        fallback_backup_dir: dir.path().join("bk"),
++    };
++    std::fs::write(paths.db_path(), b"x").unwrap();
++    assert!(app::is_initialized(&paths), "keyring.json.bak alone keeps the install recognised");
++
++    // A damaged keyring.json never overwrites a good .bak.
++    std::fs::write(&path, b"{damaged").unwrap();
++    let bak_before = std::fs::read(path.with_extension("json.bak")).unwrap();
++    loaded.save(&path).unwrap();
++    assert_eq!(std::fs::read(path.with_extension("json.bak")).unwrap(), bak_before);
++}
++
++#[test]
++fn anchor_file_is_flushed_to_disk_before_rename() {
++    let dir = tempfile::tempdir().unwrap();
++    let _ = take_durable_synced();
++    anchor::write(
++        dir.path(),
++        &AnchorData {
++            highest_tx_timestamp: "2026-12-12 10:00:00".into(),
++            trial_started: None,
++            counter: 1,
++            highest_issued_at: None,
++        },
++    )
++    .unwrap();
++    let names = synced_names();
++    assert!(
++        names.iter().any(|n| n == "anchor.json.tmp"),
++        "anchor must be fsynced before rename: {names:?}"
++    );
++}
++
++#[test]
++fn backup_file_is_flushed_to_disk_before_rename() {
++    let f = fx();
++    let now = f.clock.now_utc();
++    let job = backup::prepare_job(
++        "MANUAL",
++        &f.ctx.conn,
++        &f.ctx.env,
++        &f.ctx.paths.db_path(),
++        &f.ctx.db_key,
++        &f.ctx.keyring,
++        BackupDirs {
++            local_dir: None,
++            fallback_dir: f._dir.path().join("fallback"),
++            usb_dir: None,
++            sync_dir: None,
++        },
++        &f.ctx.paths.tmp_dir(),
++        &now,
++    )
++    .unwrap();
++    let _ = take_durable_synced();
++    let out = job.execute();
++    assert!(out[0].ok, "{out:?}");
++    let names = synced_names();
++    let want = format!("{}.tmp", Path::new(&out[0].path).file_name().unwrap().to_string_lossy());
++    assert!(names.contains(&want), "backup must be fsynced before rename: {names:?}");
++}
+diff --git a/src-tauri/core/src/util.rs b/src-tauri/core/src/util.rs
+index 8d49682..82b8681 100644
+--- a/src-tauri/core/src/util.rs
++++ b/src-tauri/core/src/util.rs
+@@ -30,6 +30,31 @@ pub fn hex_decode(s: &str) -> Result<Vec<u8>> {
+     s.as_bytes().chunks(2).map(|p| Ok((nib(p[0])? << 4) | nib(p[1])?)).collect()
+ }
+ 
++/// EA-05: writes `data` to `tmp`, flushes it to disk (fsync), then renames it over `path`, so a power cut never leaves
++/// an empty or half-written `path`: the old file or the complete new one is there. On Unix the folder entry is
++/// flushed too (best effort). On Windows the rename itself is journaled by NTFS; folders cannot be fsynced there.
++pub fn write_durable(path: &std::path::Path, tmp: &std::path::Path, data: &[u8]) -> Result<()> {
++    use std::io::Write;
++    {
++        let mut f = std::fs::File::create(tmp)?;
++        f.write_all(data)?;
++        f.sync_all()?;
++    }
++    crate::test_seams::durable_synced(tmp);
++    std::fs::rename(tmp, path)?;
++    #[cfg(unix)]
++    if let Some(dir) = path.parent() {
++        if let Ok(d) = std::fs::File::open(if dir.as_os_str().is_empty() {
++            std::path::Path::new(".")
++        } else {
++            dir
++        }) {
++            let _ = d.sync_all();
++        }
++    }
++    Ok(())
++}
++
+ pub fn parse_ts(s: &str) -> Result<NaiveDateTime> {
+     NaiveDateTime::parse_from_str(s, TS_FMT).map_err(|_| CoreError::Invalid(format!("bad timestamp: {s}")))
+ }
+-- 
+2.43.0
+
+
+From 4605042a32cff731eb24be457ea5167c739c6285 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:29:12 +0000
+Subject: [PATCH 02/17] EA-03: run chain_health on a read-only job off the app
+ lock
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/core/src/lib.rs                     |  2 ++
+ src-tauri/core/src/tests_ea03_chain_health.rs | 26 +++++++++++++++++++
+ src-tauri/core/src/verifier.rs                |  7 +++++
+ src-tauri/src/commands.rs                     | 17 ++++++++----
+ 4 files changed, 47 insertions(+), 5 deletions(-)
+ create mode 100644 src-tauri/core/src/tests_ea03_chain_health.rs
+
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index c154508..814a87c 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -75,6 +75,8 @@ mod tests_drafts;
+ #[cfg(test)]
+ mod tests_e2e;
+ #[cfg(test)]
++mod tests_ea03_chain_health;
++#[cfg(test)]
+ mod tests_ea05_durable;
+ #[cfg(test)]
+ mod tests_f1_self_return;
+diff --git a/src-tauri/core/src/tests_ea03_chain_health.rs b/src-tauri/core/src/tests_ea03_chain_health.rs
+new file mode 100644
+index 0000000..33fd0e5
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea03_chain_health.rs
+@@ -0,0 +1,26 @@
++//! EA-03 (enterprise audit): "Verify hash chain" (`chain_health`) must not hold the application lock while it walks
++//! every chain. Like the full verifier, it runs on its own read-only connection prepared under the lock, so the
++//! counter keeps posting meanwhile. Owner-only. All data is synthetic.
++use crate::tests_stage2::fx;
++use crate::verifier;
++
++#[test]
++fn chain_health_runs_on_its_own_read_connection_while_the_writer_is_busy() {
++    let f = fx();
++    let job = verifier::prepare(&f.ctx, &f.owner).unwrap();
++    // The writer connection holds an open write transaction (a bill being posted) while the check runs.
++    f.ctx.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
++    let reports = std::thread::spawn(move || job.chain_health()).join().unwrap().unwrap();
++    f.ctx.conn.execute_batch("ROLLBACK").unwrap();
++    assert!(!reports.is_empty(), "every chain of every counter is reported");
++    assert!(crate::chain::is_healthy(&reports), "a fresh shop is healthy");
++}
++
++#[test]
++fn chain_health_job_is_owner_only() {
++    let f = fx();
++    assert!(
++        verifier::prepare(&f.ctx, &f.cashier).is_err(),
++        "a cashier cannot prepare the chain check"
++    );
++}
+diff --git a/src-tauri/core/src/verifier.rs b/src-tauri/core/src/verifier.rs
+index af271d1..217935a 100644
+--- a/src-tauri/core/src/verifier.rs
++++ b/src-tauri/core/src/verifier.rs
+@@ -183,6 +183,13 @@ impl VerifyJob {
+         let conn = self.read.open()?;
+         verify(&conn, &crate::chain::ChainKey::derive(&self.chain_secret))
+     }
++
++    /// EA-03: the TX01 "Verify hash chain" check (every chain of every counter), on the same read-only connection,
++    /// so it runs without the application lock.
++    pub fn chain_health(&self) -> Result<Vec<crate::chain::ChainReport>> {
++        let conn = self.read.open()?;
++        crate::chain::verify_all(&conn, &crate::chain::ChainKey::derive(&self.chain_secret))
++    }
+ }
+ 
+ /// Writes the VERIFIER_OK / TAMPER_ALERT audit row (the Red Tamper Alert), under the application lock.
+diff --git a/src-tauri/src/commands.rs b/src-tauri/src/commands.rs
+index 40a2cb5..58c6aa1 100644
+--- a/src-tauri/src/commands.rs
++++ b/src-tauri/src/commands.rs
+@@ -4,7 +4,6 @@ use serde::Serialize;
+ use tauri::{AppHandle, Emitter, State};
+ use trezqora_core::app::{self, SetupInput};
+ use trezqora_core::auth::{self, AuthUser, Permissions};
+-use trezqora_core::chain;
+ use trezqora_core::customers::{self, Customer, CustomerInput};
+ use trezqora_core::custret::{self, CustomerReturnInput, CustomerReturnResult, InvoiceView};
+ use trezqora_core::discount::{DiscountInput, DiscountRule};
+@@ -278,10 +277,18 @@ pub struct ChainHealthDto {
+ 
+ #[tauri::command]
+ pub async fn chain_health(state: State<'_, AppState>) -> Cmd<ChainHealthDto> {
+-    let g = lock(&state)?;
+-    g.session.require_owner().map_err(err)?;
+-    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+-    let reports = chain::verify_all(&ctx.conn, &ctx.env.chain_key).map_err(err)?;
++    // EA-03: the lock is held only to check the Owner and prepare a read-only job; the walk over every chain runs on
++    // a worker thread, so the counter and LAN sync keep working meanwhile.
++    let job = {
++        let g = lock(&state)?;
++        let u = g.session.require_owner().map_err(err)?;
++        let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
++        trezqora_core::verifier::prepare(ctx, u).map_err(err)?
++    };
++    let reports = tauri::async_runtime::spawn_blocking(move || job.chain_health())
++        .await
++        .map_err(|e| e.to_string())?
++        .map_err(err)?;
+     let issues = reports
+         .iter()
+         .filter(|r| !r.ok())
+-- 
+2.43.0
+
+
+From 59a50d488903ca94594b2134ab18ad5a28817679 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:32:00 +0000
+Subject: [PATCH 03/17] EA-04: recover a poisoned state lock after rolling back
+ the open transaction
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/core/src/db.rs                |  9 +++++
+ src-tauri/core/src/lib.rs               |  2 ++
+ src-tauri/core/src/tests_ea04_poison.rs | 21 ++++++++++++
+ src-tauri/src/backup_worker.rs          |  2 +-
+ src-tauri/src/commands.rs               |  2 +-
+ src-tauri/src/lan_net.rs                | 18 +++++-----
+ src-tauri/src/state.rs                  | 45 +++++++++++++++++++++++++
+ 7 files changed, 88 insertions(+), 11 deletions(-)
+ create mode 100644 src-tauri/core/src/tests_ea04_poison.rs
+
+diff --git a/src-tauri/core/src/db.rs b/src-tauri/core/src/db.rs
+index 222ddc0..27a9275 100644
+--- a/src-tauri/core/src/db.rs
++++ b/src-tauri/core/src/db.rs
+@@ -85,6 +85,15 @@ impl ReadHandle {
+     }
+ }
+ 
++/// EA-04: after a panic in a command that held this connection, rolls back any transaction or SAVEPOINT it left
++/// open, so the half-done work is dropped and the next command does not run nested inside it.
++pub fn recover_after_panic(conn: &Connection) -> Result<()> {
++    if !conn.is_autocommit() {
++        conn.execute_batch("ROLLBACK")?;
++    }
++    Ok(())
++}
++
+ /// Runs `f` inside a SAVEPOINT (works whether or not an outer transaction exists). The work is kept when `f`
+ /// succeeds or when `keep_on_err` says the error still has effects that must persist (e.g. a failed-PIN counter);
+ /// otherwise it is rolled back. Keeps multi-statement writes atomic without needing `&mut Connection`.
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index 814a87c..5e9b14a 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -77,6 +77,8 @@ mod tests_e2e;
+ #[cfg(test)]
+ mod tests_ea03_chain_health;
+ #[cfg(test)]
++mod tests_ea04_poison;
++#[cfg(test)]
+ mod tests_ea05_durable;
+ #[cfg(test)]
+ mod tests_f1_self_return;
+diff --git a/src-tauri/core/src/tests_ea04_poison.rs b/src-tauri/core/src/tests_ea04_poison.rs
+new file mode 100644
+index 0000000..3daff04
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea04_poison.rs
+@@ -0,0 +1,21 @@
++//! EA-04 (enterprise audit): after a panic in a command that held the database connection, any transaction or
++//! SAVEPOINT it left open is rolled back before the next command runs, so no half-done work is kept or silently
++//! nested under the next command's work. All data is synthetic.
++use crate::db;
++use crate::tests_stage2::fx;
++
++#[test]
++fn recovery_rolls_back_a_savepoint_left_open_by_a_panic() {
++    let f = fx();
++    let c = &f.ctx.conn;
++    c.execute_batch("CREATE TEMP TABLE ea04(x INTEGER)").unwrap();
++    // A command opened its SAVEPOINT, wrote, then panicked before RELEASE / ROLLBACK.
++    c.execute_batch("SAVEPOINT tz_atomic; INSERT INTO ea04 VALUES (1);").unwrap();
++    assert!(!c.is_autocommit());
++    db::recover_after_panic(c).unwrap();
++    assert!(c.is_autocommit(), "no transaction is left open");
++    let n: i64 = c.query_row("SELECT count(*) FROM ea04", [], |r| r.get(0)).unwrap();
++    assert_eq!(n, 0, "the half-done write is rolled back");
++    // With nothing open it is a no-op.
++    db::recover_after_panic(c).unwrap();
++}
+diff --git a/src-tauri/src/backup_worker.rs b/src-tauri/src/backup_worker.rs
+index a19e55a..23093ef 100644
+--- a/src-tauri/src/backup_worker.rs
++++ b/src-tauri/src/backup_worker.rs
+@@ -60,7 +60,7 @@ fn tick(app: &AppHandle) {
+     };
+     let outcomes = job.execute();
+     let failure = {
+-        let Ok(g) = state.0.lock() else { return };
++        let Ok(g) = state.lock() else { return };
+         let Some(ctx) = g.ctx.as_ref() else { return };
+         match ctx.finish_backup(&job, &outcomes, &g.clock) {
+             Err(e) => Some(e.to_string()),
+diff --git a/src-tauri/src/commands.rs b/src-tauri/src/commands.rs
+index 58c6aa1..07eddd9 100644
+--- a/src-tauri/src/commands.rs
++++ b/src-tauri/src/commands.rs
+@@ -36,7 +36,7 @@ use trezqora_core::CoreError;
+ pub(crate) type Cmd<T> = Result<T, String>;
+ 
+ pub(crate) fn lock<'a>(s: &'a State<'_, AppState>) -> Cmd<std::sync::MutexGuard<'a, Inner>> {
+-    s.0.lock().map_err(|_| "internal error: state is unavailable".to_string())
++    s.lock().map_err(|_| "internal error: state is unavailable".to_string())
+ }
+ 
+ pub(crate) fn err(e: CoreError) -> String {
+diff --git a/src-tauri/src/lan_net.rs b/src-tauri/src/lan_net.rs
+index 4354cf0..6b9c228 100644
+--- a/src-tauri/src/lan_net.rs
++++ b/src-tauri/src/lan_net.rs
+@@ -105,7 +105,7 @@ struct AppBackend {
+ impl Backend for AppBackend {
+     fn sync(&self, path: &'static str, req: lan::Authed) -> Response {
+         let state = self.app.state::<AppState>();
+-        let Ok(g) = state.0.lock() else { return forbidden() };
++        let Ok(g) = state.lock() else { return forbidden() };
+         let now = g.clock.now_utc();
+         let Some(ctx) = g.ctx.as_ref() else { return forbidden() };
+         match sync::serve_authed(ctx, path, req, &now) {
+@@ -116,7 +116,7 @@ impl Backend for AppBackend {
+ 
+     fn pair(&self, confirm: bool, body: &[u8]) -> Response {
+         let state = self.app.state::<AppState>();
+-        let Ok(mut g) = state.0.lock() else { return forbidden() };
++        let Ok(mut g) = state.lock() else { return forbidden() };
+         let now = g.clock.now_utc();
+         let crate::state::Inner { ctx, pairing, .. } = &mut *g;
+         let (Some(ctx), Some(session)) = (ctx.as_ref(), pairing.as_mut()) else {
+@@ -478,7 +478,7 @@ fn post_sync(address: &str, path: &str, req: &lan::WireRequest) -> Result<Vec<u8
+ /// One sync round on a secondary. The state lock is released while the network call runs.
+ fn sync_once(app: &AppHandle) -> Result<(usize, usize), String> {
+     let state = app.state::<AppState>();
+-    let lock = || state.0.lock().map_err(|_| "state is unavailable".to_string());
++    let lock = || state.lock().map_err(|_| "state is unavailable".to_string());
+     let (client, address) = {
+         let g = lock()?;
+         let ctx = g.ctx.as_ref().ok_or("not ready")?;
+@@ -539,7 +539,7 @@ fn sync_once(app: &AppHandle) -> Result<(usize, usize), String> {
+ pub fn sync_now(app: &AppHandle) -> SyncStatus {
+     let r = sync_once(app);
+     let state = app.state::<AppState>();
+-    let now = state.0.lock().map(|g| g.clock.now_utc()).unwrap_or_default();
++    let now = state.lock().map(|g| g.clock.now_utc()).unwrap_or_default();
+     let st = match r {
+         Ok((pushed, pulled)) => SyncStatus {
+             at: now,
+@@ -556,7 +556,7 @@ pub fn sync_now(app: &AppHandle) -> SyncStatus {
+             error,
+         },
+     };
+-    if let Ok(mut g) = state.0.lock() {
++    if let Ok(mut g) = state.lock() {
+         g.last_sync = Some(st.clone());
+     }
+     st
+@@ -577,7 +577,7 @@ pub struct Found {
+ fn send_beacon(app: &AppHandle) {
+     let state = app.state::<AppState>();
+     let payload = {
+-        let Ok(g) = state.0.lock() else { return };
++        let Ok(g) = state.lock() else { return };
+         let Some(ctx) = g.ctx.as_ref() else { return };
+         let Ok(l) = sync::lan_local(&ctx.conn) else { return };
+         if !l.is_primary || !l.listen_lan {
+@@ -603,7 +603,7 @@ pub fn discover(app: &AppHandle) -> Result<Vec<Found>, String> {
+     sock.set_read_timeout(Some(Duration::from_millis(300))).map_err(|e| e.to_string())?;
+     let secret = {
+         let state = app.state::<AppState>();
+-        let g = state.0.lock().map_err(|_| "state is unavailable".to_string())?;
++        let g = state.lock().map_err(|_| "state is unavailable".to_string())?;
+         g.ctx.as_ref().and_then(|c| c.chain_master_secret().ok())
+     };
+     let mut out: Vec<Found> = Vec::new();
+@@ -637,7 +637,7 @@ fn supervise(app: &AppHandle, tick: u64) {
+     let state = app.state::<AppState>();
+     let mut run_sync = false;
+     {
+-        let Ok(mut g) = state.0.lock() else { return };
++        let Ok(mut g) = state.lock() else { return };
+         ensure_boot(&mut g);
+         if g.boot != Boot::Ready {
+             return;
+@@ -701,7 +701,7 @@ pub fn spawn_workers(app: AppHandle) {
+ /// Restarts the server on the next tick (after the Owner changes the LAN switch).
+ pub fn restart_server(app: &AppHandle) {
+     let state = app.state::<AppState>();
+-    if let Ok(mut g) = state.0.lock() {
++    if let Ok(mut g) = state.lock() {
+         if let Some(old) = g.server.take() {
+             let _ = old.stop.send(());
+         }
+diff --git a/src-tauri/src/state.rs b/src-tauri/src/state.rs
+index 3ccebbd..a753a72 100644
+--- a/src-tauri/src/state.rs
++++ b/src-tauri/src/state.rs
+@@ -35,6 +35,30 @@ pub struct Inner {
+ pub struct AppState(pub Mutex<Inner>);
+ 
+ impl AppState {
++    /// EA-04: the state lock for every command, LAN handler and worker. A panic while another caller held it
++    /// poisons the mutex; instead of failing every later command until a restart, the lock is taken back, any
++    /// transaction the panicking command left open is rolled back, and the poison mark is cleared. If that rollback
++    /// fails the installation is closed (not ready, restart needed) so no later write can run inside the left-over
++    /// transaction. Never returns `Err`; the `LockResult` keeps the call sites unchanged.
++    pub fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Inner>> {
++        match self.0.lock() {
++            Ok(g) => Ok(g),
++            Err(poisoned) => {
++                let mut g = poisoned.into_inner();
++                let failed = g
++                    .ctx
++                    .as_ref()
++                    .is_some_and(|ctx| trezqora_core::db::recover_after_panic(&ctx.conn).is_err());
++                if failed {
++                    g.ctx = None;
++                    g.boot = Boot::Failed("an internal error stopped the database; please restart TREZQORA".into());
++                }
++                self.0.clear_poison();
++                Ok(g)
++            }
++        }
++    }
++
+     pub fn new(paths: AppPaths) -> Self {
+         AppState(Mutex::new(Inner {
+             paths,
+@@ -186,4 +210,25 @@ mod tests {
+         assert!(g.machine.is_some());
+         let _ = std::fs::remove_dir_all(&base);
+     }
++
++    /// EA-04: a panic while a command held the state lock poisons it. The next caller gets the lock back instead of
++    /// "state is unavailable" on every command until a restart.
++    #[test]
++    fn a_poisoned_state_lock_is_recovered_by_the_next_caller() {
++        let (base, g) = inner("poison");
++        let state = std::sync::Arc::new(AppState(Mutex::new(g)));
++        let s2 = state.clone();
++        let r = std::thread::spawn(move || {
++            let _g = s2.0.lock().unwrap();
++            panic!("simulated panic inside a command");
++        })
++        .join();
++        assert!(r.is_err(), "the helper thread panicked while holding the lock");
++        assert!(state.0.is_poisoned());
++        let g = state.lock().expect("the next command gets the state back");
++        assert_eq!(g.boot, Boot::NotBooted, "the state is the same as before the panic");
++        drop(g);
++        assert!(!state.0.is_poisoned(), "the poison mark is cleared");
++        let _ = std::fs::remove_dir_all(&base);
++    }
+ }
+-- 
+2.43.0
+
+
+From 2119d13247a654f4cf06cc46f9964e2c5eed55d0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:33:48 +0000
+Subject: [PATCH 04/17] EA-19: refuse a database or backup written by a newer
+ app
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/core/src/lib.rs                 |  2 ++
+ src-tauri/core/src/migrations.rs          | 24 ++++++++++++++
+ src-tauri/core/src/restore.rs             |  5 +++
+ src-tauri/core/src/tests_ea19_newer_db.rs | 40 +++++++++++++++++++++++
+ 4 files changed, 71 insertions(+)
+ create mode 100644 src-tauri/core/src/tests_ea19_newer_db.rs
+
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index 5e9b14a..ed7787c 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -81,6 +81,8 @@ mod tests_ea04_poison;
+ #[cfg(test)]
+ mod tests_ea05_durable;
+ #[cfg(test)]
++mod tests_ea19_newer_db;
++#[cfg(test)]
+ mod tests_f1_self_return;
+ #[cfg(test)]
+ mod tests_f2_urgent;
+diff --git a/src-tauri/core/src/migrations.rs b/src-tauri/core/src/migrations.rs
+index e8be5cd..133c169 100644
+--- a/src-tauri/core/src/migrations.rs
++++ b/src-tauri/core/src/migrations.rs
+@@ -84,10 +84,34 @@ fn has_migration_table(conn: &Connection) -> Result<bool> {
+     Ok(n > 0)
+ }
+ 
++/// EA-19: refuses a database that holds a migration this app does not know (written by a newer TREZQORA): an older
++/// app must not open data whose rules it does not know. `Ok` for an empty or older database.
++pub fn check_not_newer(conn: &Connection) -> Result<()> {
++    if !has_migration_table(conn)? {
++        return Ok(());
++    }
++    let known = all();
++    let mut st = conn.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
++    let rows = st.query_map([], |r| r.get::<_, String>(0))?;
++    let unknown: Vec<String> = rows
++        .collect::<std::result::Result<Vec<_>, _>>()?
++        .into_iter()
++        .filter(|v| !known.iter().any(|m| m.version == v))
++        .collect();
++    if unknown.is_empty() {
++        return Ok(());
++    }
++    Err(crate::CoreError::Invalid(format!(
++        "this database was written by a newer version of TREZQORA (schema {}); install that version or newer, this one cannot open it",
++        unknown.join(", ")
++    )))
++}
++
+ /// Applies every pending migration, each in its own transaction. If the database already holds data
+ /// (some migration applied) and something is pending, `pre_migrate` must succeed first (verified backup);
+ /// if it fails nothing is changed. Returns the versions applied.
+ pub fn run(conn: &mut Connection, pre_migrate: &dyn Fn() -> Result<()>) -> Result<Vec<String>> {
++    check_not_newer(conn)?;
+     let initialized = has_migration_table(conn)?;
+     let applied: Vec<String> = if initialized {
+         let mut st = conn.prepare("SELECT version FROM schema_migrations")?;
+diff --git a/src-tauri/core/src/restore.rs b/src-tauri/core/src/restore.rs
+index 85e12e9..2e2e845 100644
+--- a/src-tauri/core/src/restore.rs
++++ b/src-tauri/core/src/restore.rs
+@@ -151,6 +151,11 @@ fn verify_into(
+     if !check(checks, "integrity", integrity == "ok", integrity.clone()) {
+         return Ok(None);
+     }
++    // EA-19: a backup written by a newer TREZQORA is refused before anything is switched.
++    if let Err(e) = crate::migrations::check_not_newer(&conn) {
++        check(checks, "schema", false, e.to_string());
++        return Ok(None);
++    }
+     let secret = match load_secret(&conn, &master, "chain_master_secret") {
+         Ok(s) => s,
+         Err(e) => {
+diff --git a/src-tauri/core/src/tests_ea19_newer_db.rs b/src-tauri/core/src/tests_ea19_newer_db.rs
+new file mode 100644
+index 0000000..29f5904
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea19_newer_db.rs
+@@ -0,0 +1,40 @@
++//! EA-19 (enterprise audit): a database written by a NEWER TREZQORA (it has a migration this app does not know) is
++//! refused with a clear message, at boot and when a backup is checked or restored, instead of being opened by an
++//! older app that does not know its rules. All data is synthetic.
++use crate::db;
++use crate::migrations;
++use crate::restore;
++use crate::tests_stage6::shop;
++
++#[test]
++fn migration_runner_refuses_a_database_from_a_newer_app() {
++    let mut c = db::open_in_memory(&[3u8; 32]).unwrap();
++    migrations::run(&mut c, &|| Ok(())).unwrap();
++    c.execute(
++        "INSERT INTO schema_migrations(version, description) VALUES ('9.9.9', 'from a newer TREZQORA')",
++        [],
++    )
++    .unwrap();
++    let e = migrations::run(&mut c, &|| Ok(())).expect_err("a newer database must be refused");
++    let msg = e.to_string();
++    assert!(msg.contains("newer version of TREZQORA") && msg.contains("9.9.9"), "{msg}");
++}
++
++#[test]
++fn a_backup_from_a_newer_app_is_refused_by_the_backup_check() {
++    let s = shop(1);
++    s.f.ctx
++        .conn
++        .execute(
++            "INSERT INTO schema_migrations(version, description) VALUES ('9.9.9', 'from a newer TREZQORA')",
++            [],
++        )
++        .unwrap();
++    s.f.clock.advance(60);
++    let out = s.f.ctx.run_backup(&s.f.clock).unwrap();
++    let path = std::path::PathBuf::from(&out.iter().find(|o| o.ok).unwrap().path);
++    let rep = restore::check_backup(&s.paths, &path, &s.recovery_code, None, &s.probe).unwrap();
++    assert!(!rep.ok, "a newer backup must not pass the check: {:?}", rep.checks);
++    let c = rep.checks.iter().find(|c| c.name == "schema").expect("a schema check is reported");
++    assert!(!c.ok && c.detail.contains("9.9.9"), "{}", c.detail);
++}
+-- 
+2.43.0
+
+
+From c1291afc56e2862662db759a7cbe9cc36464b61d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:35:37 +0000
+Subject: [PATCH 05/17] EA-36: detect an interrupted restore at boot; refuse
+ first-time setup over it
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/core/src/app.rs                     | 26 ++++++++
+ src-tauri/core/src/lib.rs                     |  2 +
+ .../src/tests_ea36_interrupted_restore.rs     | 59 +++++++++++++++++++
+ src-tauri/src/state.rs                        | 22 ++++++-
+ 4 files changed, 108 insertions(+), 1 deletion(-)
+ create mode 100644 src-tauri/core/src/tests_ea36_interrupted_restore.rs
+
+diff --git a/src-tauri/core/src/app.rs b/src-tauri/core/src/app.rs
+index 5c8de75..82234ec 100644
+--- a/src-tauri/core/src/app.rs
++++ b/src-tauri/core/src/app.rs
+@@ -47,6 +47,29 @@ pub fn is_initialized(paths: &AppPaths) -> bool {
+     (paths.keyring_path().exists() || crate::keyring::bak_path(&paths.keyring_path()).exists()) && paths.db_path().exists()
+ }
+ 
++/// EA-36: a restore cut by a power failure can leave the previous database / keyring renamed `*.pre-restore-<time>`
++/// with no live database. Returns the message to show instead of the First-Time Wizard, or `None` when the folder
++/// is set up or holds no such leftovers.
++pub fn interrupted_restore(paths: &AppPaths) -> Option<String> {
++    if is_initialized(paths) {
++        return None;
++    }
++    let mut found: Vec<String> = std::fs::read_dir(&paths.data_dir)
++        .ok()?
++        .flatten()
++        .map(|e| e.file_name().to_string_lossy().into_owned())
++        .filter(|n| n.starts_with("trezqora.pre-restore-") || n.starts_with("keyring.pre-restore-"))
++        .collect();
++    if found.is_empty() {
++        return None;
++    }
++    found.sort();
++    Some(format!(
++        "A restore was interrupted (for example by a power cut). The previous data is kept in the data folder ({}). Run Restore from backup again with the same backup file and recovery code. Do not set this computer up as new.",
++        found.join(", ")
++    ))
++}
++
+ #[derive(Deserialize, Clone, Debug)]
+ pub struct SetupInput {
+     pub license_key: String,
+@@ -203,6 +226,9 @@ pub fn first_time_setup(
+     clock: &dyn Clock,
+ ) -> Result<(CoreContext, SetupResult)> {
+     require(!is_initialized(paths), "this computer is already set up")?;
++    if let Some(m) = interrupted_restore(paths) {
++        return Err(CoreError::Invalid(m));
++    }
+     require(!input.pharmacy_name.trim().is_empty(), "pharmacy name is required")?;
+     require(
+         !input.owner_username.trim().is_empty() && !input.owner_full_name.trim().is_empty(),
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index ed7787c..7fd4741 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -83,6 +83,8 @@ mod tests_ea05_durable;
+ #[cfg(test)]
+ mod tests_ea19_newer_db;
+ #[cfg(test)]
++mod tests_ea36_interrupted_restore;
++#[cfg(test)]
+ mod tests_f1_self_return;
+ #[cfg(test)]
+ mod tests_f2_urgent;
+diff --git a/src-tauri/core/src/tests_ea36_interrupted_restore.rs b/src-tauri/core/src/tests_ea36_interrupted_restore.rs
+new file mode 100644
+index 0000000..0e77a28
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea36_interrupted_restore.rs
+@@ -0,0 +1,59 @@
++//! EA-36 (enterprise audit): a power cut in the middle of a restore can leave the data folder with the previous
++//! database and keyring renamed to `*.pre-restore-<time>` and no live database. That must not look like a new
++//! computer: the First-Time Wizard (a NEW empty installation) is refused and the start screen says what happened.
++//! All data is synthetic.
++use crate::app::{self, AppPaths, SetupInput};
++use crate::machine::{FixedProbe, MachineParts};
++use crate::util::FixedClock;
++
++fn paths(root: &std::path::Path) -> AppPaths {
++    AppPaths {
++        data_dir: root.join("data"),
++        anchor_dir: root.join("anchor"),
++        fallback_backup_dir: root.join("backups"),
++    }
++}
++
++fn input() -> SetupInput {
++    serde_json::from_value(serde_json::json!({
++        "license_key": "not-a-real-licence",
++        "pharmacy_name": "Test Pharmacy",
++        "owner_username": "owner",
++        "owner_full_name": "Test Owner",
++        "owner_pin": "123456"
++    }))
++    .unwrap()
++}
++
++#[test]
++fn leftovers_of_an_interrupted_restore_are_detected_and_setup_is_refused() {
++    let dir = tempfile::tempdir().unwrap();
++    let p = paths(dir.path());
++    std::fs::create_dir_all(&p.data_dir).unwrap();
++    // The restore had moved the previous data aside, then the power went before the restored file was put in place.
++    std::fs::write(p.data_dir.join("trezqora.pre-restore-20261212100000"), b"old db").unwrap();
++    std::fs::write(p.data_dir.join("keyring.pre-restore-20261212100000"), b"{}").unwrap();
++    assert!(!app::is_initialized(&p));
++    let msg = app::interrupted_restore(&p).expect("the leftovers are detected");
++    assert!(
++        msg.contains("restore was interrupted") && msg.contains("trezqora.pre-restore-20261212100000"),
++        "{msg}"
++    );
++
++    let pk = crate::vendor::new_signing_key().verifying_key();
++    let probe = FixedProbe(MachineParts::default());
++    let e = app::first_time_setup(&p, &input(), &probe, &pk, &FixedClock::new("2026-12-12 10:00:00"))
++        .err()
++        .expect("setup must be refused");
++    assert!(e.to_string().contains("restore was interrupted"), "{e}");
++}
++
++#[test]
++fn a_clean_new_computer_is_not_flagged() {
++    let dir = tempfile::tempdir().unwrap();
++    let p = paths(dir.path());
++    assert!(app::interrupted_restore(&p).is_none());
++    std::fs::create_dir_all(&p.data_dir).unwrap();
++    std::fs::write(p.data_dir.join("other.txt"), b"x").unwrap();
++    assert!(app::interrupted_restore(&p).is_none());
++}
+diff --git a/src-tauri/src/state.rs b/src-tauri/src/state.rs
+index a753a72..8451a03 100644
+--- a/src-tauri/src/state.rs
++++ b/src-tauri/src/state.rs
+@@ -106,7 +106,11 @@ fn ensure_boot_with(g: &mut Inner, probe: &dyn HardwareProbe) {
+     g.machine = Some(MachineId::from_parts(&parts));
+     let probe = FixedProbe(parts);
+     if !app::is_initialized(&g.paths) {
+-        g.boot = Boot::NotSetup;
++        // EA-36: leftovers of an interrupted restore are not a new computer.
++        g.boot = match app::interrupted_restore(&g.paths) {
++            Some(m) => Boot::Failed(m),
++            None => Boot::NotSetup,
++        };
+         return;
+     }
+     let pk = match license::vendor_public_key() {
+@@ -231,4 +235,20 @@ mod tests {
+         assert!(!state.0.is_poisoned(), "the poison mark is cleared");
+         let _ = std::fs::remove_dir_all(&base);
+     }
++
++    /// EA-36: leftovers of a restore cut by a power failure (previous data renamed `*.pre-restore-*`, no live
++    /// database) must not open the First-Time Wizard; the start screen explains and offers Restore from backup.
++    #[test]
++    fn an_interrupted_restore_is_not_shown_as_a_new_computer() {
++        let (base, mut g) = inner("interrupted");
++        std::fs::create_dir_all(&g.paths.data_dir).unwrap();
++        std::fs::write(g.paths.data_dir.join("trezqora.pre-restore-20261212100000"), b"old").unwrap();
++        let probe = CountingProbe(AtomicUsize::new(0));
++        ensure_boot_with(&mut g, &probe);
++        match &g.boot {
++            Boot::Failed(m) => assert!(m.contains("restore was interrupted"), "{m}"),
++            other => panic!("expected the interrupted-restore message, got {other:?}"),
++        }
++        let _ = std::fs::remove_dir_all(&base);
++    }
+ }
+-- 
+2.43.0
+
+
+From b1bfc3259f4130ee937dfe22affa1d872e36b1c2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:39:38 +0000
+Subject: [PATCH 06/17] EA-07: server-side idempotency key on post_sale
+ (migration 5.2.9, local table)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ .../migrations/0010_sale_post_requests.sql    | 15 ++++
+ src-tauri/core/src/lib.rs                     |  2 +
+ src-tauri/core/src/migrations.rs              |  6 ++
+ src-tauri/core/src/pos.rs                     | 29 ++++++
+ src-tauri/core/src/tests.rs                   |  7 +-
+ src-tauri/core/src/tests_audit.rs             |  6 +-
+ src-tauri/core/src/tests_ea07_idempotency.rs  | 88 +++++++++++++++++++
+ src-tauri/core/src/tests_r0.rs                |  2 +-
+ src-tauri/core/src/tests_r2a.rs               |  2 +-
+ src-tauri/core/src/tests_stage6.rs            |  9 +-
+ src/lib/mock.ts                               | 11 ++-
+ src/lib/ts.ts                                 |  5 ++
+ src/screens/Ts01.tsx                          |  9 +-
+ 13 files changed, 177 insertions(+), 14 deletions(-)
+ create mode 100644 src-tauri/core/migrations/0010_sale_post_requests.sql
+ create mode 100644 src-tauri/core/src/tests_ea07_idempotency.rs
+
+diff --git a/src-tauri/core/migrations/0010_sale_post_requests.sql b/src-tauri/core/migrations/0010_sale_post_requests.sql
+new file mode 100644
+index 0000000..c575cc8
+--- /dev/null
++++ b/src-tauri/core/migrations/0010_sale_post_requests.sql
+@@ -0,0 +1,15 @@
++-- v5.2.9 (EA-07, enterprise audit): additive. One new local table; no existing table, column, trigger, chained field or
++-- stored value changes. The POS screen sends one request id per bill with "post"; the id is stored here in the same
++-- transaction as the invoice, so a second post of the same bill (double key press, retry after a lost reply) is refused
++-- with the invoice already posted instead of selling twice. Local to this install: not chained, not synced. Rows are
++-- immutable.
++-- Rollback (no data loss; posting then has only the screen's own double-post guard, as before):
++--   DROP TABLE IF EXISTS sale_post_requests;
++--   DELETE FROM schema_migrations WHERE version = '5.2.9';
++CREATE TABLE IF NOT EXISTS sale_post_requests (
++    request_id TEXT PRIMARY KEY CHECK (length(request_id) BETWEEN 8 AND 64),
++    invoice_id INTEGER NOT NULL REFERENCES sales_invoices(id),
++    created_at TEXT NOT NULL
++);
++CREATE TRIGGER IF NOT EXISTS imm_sale_post_requests_upd BEFORE UPDATE ON sale_post_requests BEGIN SELECT RAISE(ABORT, 'TREZQORA: immutable record'); END;
++CREATE TRIGGER IF NOT EXISTS imm_sale_post_requests_del BEFORE DELETE ON sale_post_requests BEGIN SELECT RAISE(ABORT, 'TREZQORA: immutable record'); END;
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index 7fd4741..4acd1e6 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -81,6 +81,8 @@ mod tests_ea04_poison;
+ #[cfg(test)]
+ mod tests_ea05_durable;
+ #[cfg(test)]
++mod tests_ea07_idempotency;
++#[cfg(test)]
+ mod tests_ea19_newer_db;
+ #[cfg(test)]
+ mod tests_ea36_interrupted_restore;
+diff --git a/src-tauri/core/src/migrations.rs b/src-tauri/core/src/migrations.rs
+index 133c169..df20afa 100644
+--- a/src-tauri/core/src/migrations.rs
++++ b/src-tauri/core/src/migrations.rs
+@@ -19,6 +19,7 @@ const M0006: &str = include_str!("../migrations/0006_perf_indexes.sql");
+ const M0007: &str = include_str!("../migrations/0007_entitlements.sql");
+ const M0008: &str = include_str!("../migrations/0008_immutability_guards.sql");
+ const M0009: &str = include_str!("../migrations/0009_supplier_return_pin_limit.sql");
++const M0010: &str = include_str!("../migrations/0010_sale_post_requests.sql");
+ 
+ pub fn all() -> Vec<Migration> {
+     let baseline: String = BASELINE
+@@ -72,6 +73,11 @@ pub fn all() -> Vec<Migration> {
+             description: "F4: Owner PIN limit for supplier returns (app_settings column)",
+             sql: M0009.to_string(),
+         },
++        Migration {
++            version: "5.2.9",
++            description: "EA-07: one post per bill request id (sale idempotency)",
++            sql: M0010.to_string(),
++        },
+     ]
+ }
+ 
+diff --git a/src-tauri/core/src/pos.rs b/src-tauri/core/src/pos.rs
+index d0fd26b..f34dccf 100644
+--- a/src-tauri/core/src/pos.rs
++++ b/src-tauri/core/src/pos.rs
+@@ -77,6 +77,10 @@ pub struct SaleInput {
+     /// Phone for refill reminders (courses of 15+ days); falls back to the customer's phone.
+     #[serde(default)]
+     pub refill_phone: String,
++    /// EA-07: one id per bill, made by the screen. A second post with the same id is refused (no double sale).
++    /// Empty = no check (older callers).
++    #[serde(default)]
++    pub request_id: String,
+ }
+ 
+ struct Med {
+@@ -630,6 +634,24 @@ pub fn post_sale(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str)
+ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> Result<SaleResult> {
+     let conn = &ctx.conn;
+     let env = &ctx.env;
++    let request_id = input.request_id.trim();
++    if !request_id.is_empty() {
++        if !(8..=64).contains(&request_id.len()) {
++            return Err(CoreError::Invalid("the bill request id is not valid; reopen the bill".into()));
++        }
++        let done: Option<String> = conn
++            .query_row(
++                "SELECT i.invoice_number FROM sale_post_requests r JOIN sales_invoices i ON i.id = r.invoice_id WHERE r.request_id = ?1",
++                [request_id],
++                |r| r.get(0),
++            )
++            .optional()?;
++        if let Some(n) = done {
++            return Err(CoreError::Invalid(format!(
++                "this bill was already posted as {n}; it was not posted again"
++            )));
++        }
++    }
+     let shift = shift::require_open(conn, env.counter_id, u.id)?;
+     shift::ensure_not_before_open(&shift, now)?;
+     let today = local_today(conn, now)?;
+@@ -766,6 +788,13 @@ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) ->
+             now
+         ],
+     )?;
++    if !request_id.is_empty() {
++        // EA-07: same transaction as the invoice, so a refused or failed post never uses up the id.
++        conn.execute(
++            "INSERT INTO sale_post_requests(request_id, invoice_id, created_at) VALUES (?1, ?2, ?3)",
++            params![request_id, invoice_id, now],
++        )?;
++    }
+     crate::tv::fbr_on_sale(conn, invoice_id, &invoice_number, now)?;
+     let patient = PatientRef {
+         name: pat.name.trim(),
+diff --git a/src-tauri/core/src/tests.rs b/src-tauri/core/src/tests.rs
+index 31e97d9..7a069b1 100644
+--- a/src-tauri/core/src/tests.rs
++++ b/src-tauri/core/src/tests.rs
+@@ -310,7 +310,7 @@ fn schema_loads_with_guards_fts_and_immutability() {
+     let applied = migrations::run(&mut c, &|| Ok(())).unwrap();
+     assert_eq!(
+         applied,
+-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
++        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
+     );
+     assert!(migrations::run(&mut c, &|| Ok(())).unwrap().is_empty()); // idempotent
+     c.execute(
+@@ -355,7 +355,10 @@ fn migration_runner_takes_safety_backup_first() {
+         .unwrap();
+     assert_eq!(secrets, 0, "a failed safety backup must leave the database untouched");
+     let done = migrations::run(&mut c, &|| Ok(())).unwrap();
+-    assert_eq!(done, vec!["5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]);
++    assert_eq!(
++        done,
++        vec!["5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
++    );
+ }
+ 
+ // ---------------------------------------------------------------------- ids
+diff --git a/src-tauri/core/src/tests_audit.rs b/src-tauri/core/src/tests_audit.rs
+index eb88c78..30fb512 100644
+--- a/src-tauri/core/src/tests_audit.rs
++++ b/src-tauri/core/src/tests_audit.rs
+@@ -826,7 +826,7 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
+     let applied = crate::migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
+     assert_eq!(
+         applied,
+-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
++        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
+     );
+     assert!(has_table(&fresh, "lan_sync_quarantine") && has_table(&fresh, "chain_heads"));
+ 
+@@ -841,10 +841,10 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
+     })
+     .unwrap();
+     assert!(called.get());
+-    assert_eq!(applied, vec!["5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]);
++    assert_eq!(applied, vec!["5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]);
+     assert_eq!(
+         versions(&old),
+-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
++        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
+     );
+     let head = |c: &rusqlite::Connection, counter: i64| -> (i64, String) {
+         c.query_row(
+diff --git a/src-tauri/core/src/tests_ea07_idempotency.rs b/src-tauri/core/src/tests_ea07_idempotency.rs
+new file mode 100644
+index 0000000..d5f862b
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea07_idempotency.rs
+@@ -0,0 +1,88 @@
++//! EA-07 (enterprise audit): `post_sale` is idempotent per bill on the server side. The screen sends one request id
++//! per bill; a second post with the same id (double Ctrl+S, a retry after a lost reply) is refused with the invoice
++//! number already posted, and nothing is posted twice. All data is synthetic.
++use crate::pos::SaleInput;
++use crate::tests_stage2::fx;
++use crate::tests_stage4::{line, medicine, open, sale, sell, stock};
++
++fn with_request_id(input: SaleInput, id: &str) -> SaleInput {
++    let mut v = serde_json::to_value(input).unwrap();
++    v["requestId"] = serde_json::Value::String(id.into());
++    serde_json::from_value(v).unwrap()
++}
++
++fn count(f: &crate::tests_stage2::Fx, sql: &str) -> i64 {
++    f.ctx.conn.query_row(sql, [], |r| r.get(0)).unwrap()
++}
++
++#[test]
++fn the_same_request_id_posts_only_once() {
++    let f = fx();
++    let med = medicine(&f, "Idemprofen", "TABLET", 0, false);
++    stock(&f, med, &[("ID-1", "12/28", 100, 0, 1_000, 2_000)]);
++    open(&f, &f.owner);
++    let input = with_request_id(sale(vec![line(med, 2)]), "8d2f6c1e-ea07-4a51-9c3e-000000000001");
++    let first = sell(&f, &f.owner, input.clone()).unwrap();
++    let again = sell(&f, &f.owner, input).expect_err("a repeated request id must be refused");
++    let msg = again.to_string();
++    assert!(msg.contains("already posted") && msg.contains(&first.invoice_number), "{msg}");
++    assert_eq!(count(&f, "SELECT count(*) FROM sales_invoices"), 1, "only one invoice exists");
++    assert_eq!(
++        count(&f, "SELECT COALESCE(SUM(remaining_ea), 0) FROM stock_batches"),
++        98,
++        "stock left once"
++    );
++
++    // Another bill (new id) and a caller that sends no id still post as before.
++    sell(
++        &f,
++        &f.owner,
++        with_request_id(sale(vec![line(med, 1)]), "8d2f6c1e-ea07-4a51-9c3e-000000000002"),
++    )
++    .unwrap();
++    sell(&f, &f.owner, sale(vec![line(med, 1)])).unwrap();
++    assert_eq!(count(&f, "SELECT count(*) FROM sales_invoices"), 3);
++}
++
++#[test]
++fn a_refused_post_does_not_use_up_its_request_id() {
++    let f = fx();
++    let med = medicine(&f, "Retryzole", "TABLET", 0, false);
++    stock(&f, med, &[("RT-1", "12/28", 100, 0, 1_000, 2_000)]);
++    let input = with_request_id(sale(vec![line(med, 1)]), "8d2f6c1e-ea07-4a51-9c3e-000000000003");
++    // No shift open yet: refused and rolled back, so the same bill can post once the shift is open.
++    assert!(sell(&f, &f.owner, input.clone()).is_err());
++    open(&f, &f.owner);
++    sell(&f, &f.owner, input).unwrap();
++}
++
++#[test]
++fn migration_529_upgrades_a_database_with_data() {
++    let f = fx();
++    let med = medicine(&f, "Upgradol", "TABLET", 0, false);
++    stock(&f, med, &[("UP-1", "12/28", 100, 0, 1_000, 2_000)]);
++    open(&f, &f.owner);
++    sell(&f, &f.owner, sale(vec![line(med, 3)])).unwrap();
++    // Make it an older install's database: no 5.2.9 row and no table.
++    f.ctx
++        .conn
++        .execute_batch("DROP TABLE sale_post_requests; DELETE FROM schema_migrations WHERE version = '5.2.9';")
++        .unwrap();
++    let before = count(&f, "SELECT count(*) FROM sales_invoices") * 1000 + count(&f, "SELECT count(*) FROM audit_log");
++    let path = f.ctx.paths.db_path();
++    let key = *f.ctx.db_key;
++    let mut conn = crate::db::open(&path, &key).unwrap();
++    let done = crate::migrations::run(&mut conn, &|| crate::app::conn_checkpoint_copy(&path, &key, "2026-12-12 10:00:00")).unwrap();
++    drop(conn);
++    assert_eq!(done, vec!["5.2.9"]);
++    let after = count(&f, "SELECT count(*) FROM sales_invoices") * 1000 + count(&f, "SELECT count(*) FROM audit_log");
++    assert_eq!(before, after, "existing data is untouched");
++    assert_eq!(
++        count(&f, "SELECT count(*) FROM sale_post_requests"),
++        0,
++        "the new table starts empty"
++    );
++    let input = with_request_id(sale(vec![line(med, 1)]), "8d2f6c1e-ea07-4a51-9c3e-000000000004");
++    sell(&f, &f.owner, input.clone()).unwrap();
++    assert!(sell(&f, &f.owner, input).is_err());
++}
+diff --git a/src-tauri/core/src/tests_r0.rs b/src-tauri/core/src/tests_r0.rs
+index fdc9cc1..0d48da7 100644
+--- a/src-tauri/core/src/tests_r0.rs
++++ b/src-tauri/core/src/tests_r0.rs
+@@ -159,7 +159,7 @@ fn r0_migration_525_upgrades_with_a_verified_backup_keeps_data_and_rolls_back()
+     })
+     .unwrap();
+     assert!(called.get(), "a verified safety copy is taken before the upgrade");
+-    assert_eq!(applied, vec!["5.2.5", "5.2.6", "5.2.7", "5.2.8"]); // 5.2.6 = R2-A entitlement state, 5.2.7 = F8 guards, 5.2.8 = F4 limit, applied in the same run
++    assert_eq!(applied, vec!["5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]); // 5.2.6 = R2-A entitlement state, 5.2.7 = F8 guards, 5.2.8 = F4 limit, 5.2.9 = EA-07 request ids, applied in the same run
+     assert!(NEW_INDEXES.iter().all(|i| index_names(&old).iter().any(|n| n == i)));
+     // Data untouched.
+     let n: i64 = old.query_row("SELECT count(*) FROM medicines", [], |r| r.get(0)).unwrap();
+diff --git a/src-tauri/core/src/tests_r2a.rs b/src-tauri/core/src/tests_r2a.rs
+index b8ee628..1960968 100644
+--- a/src-tauri/core/src/tests_r2a.rs
++++ b/src-tauri/core/src/tests_r2a.rs
+@@ -968,7 +968,7 @@ fn r2a_migration_526_is_additive_verified_backed_up_rolls_back_and_reapplies_on_
+     })
+     .unwrap();
+     assert!(called.get(), "a verified safety copy is taken before the upgrade");
+-    assert_eq!(applied, vec!["5.2.6", "5.2.7", "5.2.8"]);
++    assert_eq!(applied, vec!["5.2.6", "5.2.7", "5.2.8", "5.2.9"]);
+     assert!(has_table(&old, NEW_TABLE));
+     // Data untouched; the new table starts empty.
+     let counts = |c: &rusqlite::Connection| -> (i64, i64, i64) {
+diff --git a/src-tauri/core/src/tests_stage6.rs b/src-tauri/core/src/tests_stage6.rs
+index 782da14..194fef2 100644
+--- a/src-tauri/core/src/tests_stage6.rs
++++ b/src-tauri/core/src/tests_stage6.rs
+@@ -981,7 +981,7 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
+     let applied = migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
+     assert_eq!(
+         applied,
+-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
++        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
+     );
+     assert_eq!(
+         fresh
+@@ -1002,10 +1002,13 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
+     })
+     .unwrap();
+     assert!(called.get());
+-    assert_eq!(applied, vec!["5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]);
++    assert_eq!(
++        applied,
++        vec!["5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
++    );
+     assert_eq!(
+         versions(&old),
+-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
++        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
+     );
+     assert_eq!(
+         old.query_row("SELECT username FROM users WHERE id = 1", [], |r| r.get::<_, String>(0))
+diff --git a/src/lib/mock.ts b/src/lib/mock.ts
+index adf58a8..97f216a 100644
+--- a/src/lib/mock.ts
++++ b/src/lib/mock.ts
+@@ -111,7 +111,7 @@ const onHand = (medicineId: number) => BATCHES.filter((b) => b.medicineId === me
+ // ------------------------------------------------------------------ POS: quote / post (FEFO, MRP tax-inclusive)
+ 
+ interface SaleLine { medicineId: number; qtyEa: number; dosePattern: string; durationCode: string; verify?: string[] }
+-interface SaleIn { customerId: number | null; lines: SaleLine[]; payments?: { channel: string; amountPaisa: number }[]; patient?: Record<string, string>; refillPhone?: string }
++interface SaleIn { customerId: number | null; lines: SaleLine[]; payments?: { channel: string; amountPaisa: number }[]; patient?: Record<string, string>; refillPhone?: string; requestId?: string }
+ 
+ function plan(input: SaleIn) {
+   const taken = new Map<number, number>();
+@@ -180,10 +180,16 @@ const HELD: { id: number; holdCode: string; customerId: number | null; cartJson:
+ const DRAFTS = new Map<number, { draft: SaleIn & { cartJson: string }; total: number | null; updatedAt: string }>();
+ const draftTotal = (d: SaleIn) => { try { return quote({ ...d, payments: [] }).q.grandTotalPaisa; } catch { return null; } };
+ 
++/** EA-07 parity: request ids already posted in this demo session (Rust keeps them in `sale_post_requests`). */
++const POSTED_REQUESTS = new Map<string, string>();
++
+ function postSale(a: Args) {
+   need("pos_sale");
+-  const shift = requireShift();
+   const input = a.input as SaleIn;
++  const rid = (input.requestId ?? "").trim();
++  const prior = rid ? POSTED_REQUESTS.get(rid) : undefined;
++  if (prior) fail(`this bill was already posted as ${prior}; it was not posted again`);
++  const shift = requireShift();
+   if (!input.lines.length) fail("the bill is empty");
+   const { q, p } = quote(input);
+   const pays = (input.payments ?? []).filter((x) => x.amountPaisa > 0);
+@@ -207,6 +213,7 @@ function postSale(a: Args) {
+     payments: pays, shiftId: shift.id, cashier: me().fullName, returned: [],
+   };
+   INVOICES.push(inv);
++  if (rid) POSTED_REQUESTS.set(rid, number);
+   if (credit > 0 && cust) { cust.currentBalancePaisa += credit; ledger("CUSTOMER", cust.id, "INVOICE", number, credit, 0); }
+   DRAFTS.delete(me().id);
+   return { invoiceId: n, invoiceNumber: number, grandTotalPaisa: q.grandTotalPaisa, roundingDiffPaisa: q.roundingDiffPaisa, qrPayload: `TZQ1|${number}|demo`, createdAt: inv.createdAt, refillsRegistered: 0, refillSkipped: false };
+diff --git a/src/lib/ts.ts b/src/lib/ts.ts
+index c2b13d0..5cc98e6 100644
+--- a/src/lib/ts.ts
++++ b/src/lib/ts.ts
+@@ -12,6 +12,8 @@ export interface PaymentInput { channel: string; amountPaisa: number }
+ export interface PatientInput { name: string; idPhone: string; doctor: string; prescriptionRef: string }
+ export interface SaleInput {
+   customerId: number | null; lines: SaleLineInput[]; payments: PaymentInput[]; patient: PatientInput; refillPhone: string;
++  /** EA-07: one id per bill; Rust refuses a second post with the same id (no double sale). */
++  requestId?: string;
+ }
+ export interface QuoteLine {
+   lineNo: number; medicineId: number; label: string; qtyEa: number; grossPaisa: number; discountPaisa: number; taxPaisa: number;
+@@ -82,6 +84,9 @@ export function unitName(form: string | undefined): string {
+   return "EA";
+ }
+ 
++/** EA-07: a fresh id for one bill's post (random, never reused for another bill). */
++export const newRequestId = (): string => crypto.randomUUID();
++
+ export const emptyPatient = (): PatientInput => ({ name: "", idPhone: "", doctor: "", prescriptionRef: "" });
+ 
+ export function toSaleInput(
+diff --git a/src/screens/Ts01.tsx b/src/screens/Ts01.tsx
+index e9c10a4..bd4072f 100644
+--- a/src/screens/Ts01.tsx
++++ b/src/screens/Ts01.tsx
+@@ -6,7 +6,7 @@ import { isTauri } from "../lib/invoke";
+ import { formatPaisa, td, type MedicineHit } from "../lib/td";
+ import { rupeesToPaisa } from "../lib/tp";
+ import {
+-  CHANNELS, changeDue, refundModesFor, emptyPatient, errorTarget, fillPayments, looksLikeCode, toSaleInput, ts, unitName,
++  CHANNELS, changeDue, refundModesFor, emptyPatient, errorTarget, fillPayments, looksLikeCode, newRequestId, toSaleInput, ts, unitName,
+   type CartLine, type Channel, type Customer, type HeldBill, type InvoiceView, type PatientInput, type Quote, type Receipt, type SaleResult, type Shift,
+ } from "../lib/ts";
+ import { parseOmni } from "../lib/omnibar";
+@@ -151,6 +151,9 @@ function Sale({ onError }: ErrProps) {
+   const setOnCounter = useApp((s) => s.setOnCounter);
+   const scanRef = useRef<HTMLInputElement>(null);
+   const busy = useRef(false);
++  // EA-07: one request id per bill, kept across retries of the same bill and dropped once the bill is posted or emptied.
++  const requestId = useRef<string | null>(null);
++  useEffect(() => { if (cart.length === 0) requestId.current = null; }, [cart.length]);
+ 
+   const addMedicine = useCallback(async (medicineId: number, qty: number) => {
+     const m = await td.get(medicineId);
+@@ -263,7 +266,9 @@ function Sale({ onError }: ErrProps) {
+     busy.current = true;
+     try {
+       await draftQueue.flush(); // CP-30: no older save may land after the sale has deleted the draft
+-      const r = await ts.post(input0);
++      requestId.current ??= newRequestId();
++      const r = await ts.post({ ...input0, requestId: requestId.current });
++      requestId.current = null;
+       setDone(r); setFlash(true); setTimeout(() => setFlash(false), 600);
+       setMoment({ changePaisa: change ?? 0, totalPaisa: r.grandTotalPaisa, invoice: r.invoiceNumber });
+       setCart(() => []); setCustomer(null); setLegs({}); setTendered(""); setPatient(emptyPatient()); setRefillPhone("");
+-- 
+2.43.0
+
+
+From 04b5540434db2e7b47f0f5e7732dd9f795173bca Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:40:27 +0000
+Subject: [PATCH 07/17] EA-22: keep the line and show the error when the F8
+ line-cancel audit row fails
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src/lib/lineCancel.test.ts | 25 +++++++++++++++++++++++++
+ src/lib/ts.ts              | 21 +++++++++++++++++++++
+ src/screens/Ts01.tsx       | 23 +++++++++++++----------
+ 3 files changed, 59 insertions(+), 10 deletions(-)
+ create mode 100644 src/lib/lineCancel.test.ts
+
+diff --git a/src/lib/lineCancel.test.ts b/src/lib/lineCancel.test.ts
+new file mode 100644
+index 0000000..7e1657a
+--- /dev/null
++++ b/src/lib/lineCancel.test.ts
+@@ -0,0 +1,25 @@
++import { describe, expect, it } from "vitest";
++import { cancelLogged, type CartLine } from "./ts";
++
++// EA-22 (enterprise audit): F8 / Clear bill remove a line only after Rust has written its LINE_CANCELLED_F8 audit
++// row. If logging fails the line stays on the bill and the cashier sees why.
++const line = (key: number, medicineId: number, qtyEa: number): CartLine => ({
++  key, medicineId, label: `Med ${medicineId}`, qtyEa, dosePattern: "", durationCode: "", verify: [], formula: "f", form: "TABLET",
++});
++
++describe("EA-22 line cancel is logged before the line leaves the bill", () => {
++  it("a logged line is removed", async () => {
++    const logged: [number, number][] = [];
++    const r = await cancelLogged([line(1, 3, 2)], async (m, q) => { logged.push([m, q]); });
++    expect(logged).toEqual([[3, 2]]);
++    expect([...r.removed]).toEqual([1]);
++    expect(r.error).toBe("");
++  });
++
++  it("a line whose audit row fails stays on the bill and the error is shown", async () => {
++    const r = await cancelLogged([line(1, 3, 2), line(2, 4, 1)], async (m) => { if (m === 4) throw "database is locked"; });
++    expect([...r.removed]).toEqual([1]);
++    expect(r.error).toContain("not removed");
++    expect(r.error).toContain("database is locked");
++  });
++});
+diff --git a/src/lib/ts.ts b/src/lib/ts.ts
+index 5cc98e6..f262b3f 100644
+--- a/src/lib/ts.ts
++++ b/src/lib/ts.ts
+@@ -84,6 +84,27 @@ export function unitName(form: string | undefined): string {
+   return "EA";
+ }
+ 
++/**
++ * EA-22: F8 / Clear bill. Each line is removed only after Rust has written its LINE_CANCELLED_F8 audit row (one at a
++ * time, in order). Returns the keys of the logged lines; a line whose logging failed stays on the bill and `error`
++ * says why.
++ */
++export async function cancelLogged(
++  lines: CartLine[], log: (medicineId: number, qtyEa: number) => Promise<void>,
++): Promise<{ removed: Set<number>; error: string }> {
++  const removed = new Set<number>();
++  for (const l of lines) {
++    try {
++      await log(l.medicineId, l.qtyEa);
++      removed.add(l.key);
++    } catch (e) {
++      const why = typeof e === "string" ? e : e instanceof Error ? e.message : "unexpected error";
++      return { removed, error: `Line not removed: the removal could not be recorded in the audit log (${why}).` };
++    }
++  }
++  return { removed, error: "" };
++}
++
+ /** EA-07: a fresh id for one bill's post (random, never reused for another bill). */
+ export const newRequestId = (): string => crypto.randomUUID();
+ 
+diff --git a/src/screens/Ts01.tsx b/src/screens/Ts01.tsx
+index bd4072f..141083a 100644
+--- a/src/screens/Ts01.tsx
++++ b/src/screens/Ts01.tsx
+@@ -6,7 +6,7 @@ import { isTauri } from "../lib/invoke";
+ import { formatPaisa, td, type MedicineHit } from "../lib/td";
+ import { rupeesToPaisa } from "../lib/tp";
+ import {
+-  CHANNELS, changeDue, refundModesFor, emptyPatient, errorTarget, fillPayments, looksLikeCode, newRequestId, toSaleInput, ts, unitName,
++  CHANNELS, cancelLogged, changeDue, refundModesFor, emptyPatient, errorTarget, fillPayments, looksLikeCode, newRequestId, toSaleInput, ts, unitName,
+   type CartLine, type Channel, type Customer, type HeldBill, type InvoiceView, type PatientInput, type Quote, type Receipt, type SaleResult, type Shift,
+ } from "../lib/ts";
+ import { parseOmni } from "../lib/omnibar";
+@@ -285,12 +285,14 @@ function Sale({ onError }: ErrProps) {
+     }
+   }, [cart.length, payments, input0, setCart, onError, change]);
+ 
+-  const removeLine = useCallback((i: number) => {
++  // EA-22: the line leaves the bill only after its audit row is written; otherwise it stays and the error is shown.
++  const removeLine = useCallback(async (i: number) => {
+     const l = useApp.getState().cart[i];
+     if (!l) return;
+-    void ts.lineCancel(l.medicineId, l.qtyEa).catch(() => undefined);
+-    setCart((c) => c.filter((_, j) => j !== i));
+-  }, [setCart]);
++    const r = await cancelLogged([l], ts.lineCancel);
++    setCart((c) => c.filter((x) => !r.removed.has(x.key)));
++    if (r.error) onError(r.error);
++  }, [setCart, onError]);
+ 
+   const holdBill = useCallback(() => {
+     const c = useApp.getState().cart;
+@@ -298,13 +300,14 @@ function Sale({ onError }: ErrProps) {
+     draftQueue.flush().then(() => ts.hold(customer?.id ?? null, JSON.stringify(c))).then(() => { setCart(() => []); setCustomer(null); onError(""); refreshHeld(); }).catch((er) => onError(message(er)));
+   }, [customer, setCart, onError, refreshHeld]);
+   const showHeld = useCallback(() => { ts.held().then(setHeld).catch((er) => onError(message(er))); }, [onError]);
+-  const removeSelected = useCallback(() => removeLine(badLine ?? useApp.getState().cart.length - 1), [removeLine, badLine]);
++  const removeSelected = useCallback(() => { void removeLine(badLine ?? useApp.getState().cart.length - 1); }, [removeLine, badLine]);
+ 
+   /** Second click confirms; every removed line is audit-logged like F8. */
+-  function clearCart() {
++  async function clearCart() {
+     if (!confirmClear) { setConfirmClear(true); return; }
+-    for (const l of useApp.getState().cart) void ts.lineCancel(l.medicineId, l.qtyEa).catch(() => undefined);
+-    setCart(() => []); setBadLine(null); setConfirmClear(false); scanRef.current?.focus();
++    setConfirmClear(false);
++    const r = await cancelLogged(useApp.getState().cart, ts.lineCancel); // EA-22: unlogged lines stay on the bill
++    setCart((c) => c.filter((x) => !r.removed.has(x.key))); setBadLine(null); if (r.error) onError(r.error); scanRef.current?.focus();
+   }
+ 
+   // Locked key-map for this screen.
+@@ -488,7 +491,7 @@ function Sale({ onError }: ErrProps) {
+           <button onClick={showHeld}>F3 Recall{heldCount === null ? "" : ` (${heldCount})`}</button>
+           <button onClick={removeSelected} disabled={!cart.length}>F8 Remove line</button>
+           {canOpenCode("TS03") && <button onClick={() => openTcode("TS03")}>Sale return</button>}
+-          <button onClick={clearCart} disabled={!cart.length} className={confirmClear ? "text-danger" : ""}>{confirmClear ? "Click again to clear" : "Clear bill"}</button>
++          <button onClick={() => void clearCart()} disabled={!cart.length} className={confirmClear ? "text-danger" : ""}>{confirmClear ? "Click again to clear" : "Clear bill"}</button>
+           {canOpenCode("TI01") && <button onClick={() => openTcode("TI01")}>Stock query</button>}
+         </div>
+         <FKeyBar keys={[{ k: "Ctrl+S", label: "post & print" }, { k: "F2", label: "hold" }, { k: "F3", label: "held bills" }, { k: "F8", label: "remove line" }, { k: "Ctrl+L", label: "lock" }, { k: "Esc", label: "front page", run: () => goHome() }]} />
+-- 
+2.43.0
+
+
+From 8793efe7df77aeae879acf58bac2d63a6a3bf0a1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:41:35 +0000
+Subject: [PATCH 08/17] EA-30: stronger warning and explicit tick for the
+ pre-login restore
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/core/src/lib.rs                     |  2 +
+ src-tauri/core/src/restore.rs                 |  5 ++-
+ .../core/src/tests_ea30_prelogin_restore.rs   | 43 +++++++++++++++++++
+ src/lib/restoreWarning.build.test.ts          | 22 ++++++++++
+ src/screens/Recovery.tsx                      |  7 ++-
+ 5 files changed, 77 insertions(+), 2 deletions(-)
+ create mode 100644 src-tauri/core/src/tests_ea30_prelogin_restore.rs
+ create mode 100644 src/lib/restoreWarning.build.test.ts
+
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index 4acd1e6..b9d52ac 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -85,6 +85,8 @@ mod tests_ea07_idempotency;
+ #[cfg(test)]
+ mod tests_ea19_newer_db;
+ #[cfg(test)]
++mod tests_ea30_prelogin_restore;
++#[cfg(test)]
+ mod tests_ea36_interrupted_restore;
+ #[cfg(test)]
+ mod tests_f1_self_return;
+diff --git a/src-tauri/core/src/restore.rs b/src-tauri/core/src/restore.rs
+index 2e2e845..a4dde71 100644
+--- a/src-tauri/core/src/restore.rs
++++ b/src-tauri/core/src/restore.rs
+@@ -639,7 +639,10 @@ fn compare_with_live(
+                 checks,
+                 "rollback",
+                 true,
+-                format!("this computer's database cannot be opened ({e}); its files are kept beside the restored one"),
++                // EA-30: allowed (disaster path), but said plainly: nothing on this computer could be compared.
++                format!(
++                    "WARNING: this computer's database cannot be opened ({e}), so it could not be compared with the backup. Bills and other records posted on this computer after the backup may be lost. Its files are kept beside the restored one (*.pre-restore-*)"
++                ),
+             );
+             (true, Loss::default())
+         }
+diff --git a/src-tauri/core/src/tests_ea30_prelogin_restore.rs b/src-tauri/core/src/tests_ea30_prelogin_restore.rs
+new file mode 100644
+index 0000000..8bf6cc2
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea30_prelogin_restore.rs
+@@ -0,0 +1,43 @@
++//! EA-30 (enterprise audit): the pre-login "Restore from backup" (recovery code only) cannot compare the backup with
++//! this computer's data when that data does not open. The restore is still allowed (it is the disaster path), but
++//! the report must carry a clear WARNING that records posted after the backup cannot be checked and may be lost, and
++//! where the old files are kept. All data is synthetic.
++use crate::restore;
++use crate::tests_stage4::{line, medicine, open, sale, sell, stock};
++use crate::tests_stage6::shop;
++use crate::util::FixedClock;
++
++#[test]
++fn prelogin_restore_over_unreadable_data_reports_a_strong_warning() {
++    let s = shop(1);
++    let med = medicine(&s.f, "Warnacet", "TABLET", 0, false);
++    stock(&s.f, med, &[("WN-1", "12/28", 100, 0, 1_000, 2_000)]);
++    open(&s.f, &s.f.owner);
++    s.f.clock.advance(60);
++    let out = s.f.ctx.run_backup(&s.f.clock).unwrap();
++    let path = std::path::PathBuf::from(&out.iter().find(|o| o.ok).unwrap().path);
++    sell(&s.f, &s.f.owner, sale(vec![line(med, 1)])).unwrap(); // posted after the backup
++    let now = {
++        use crate::util::Clock;
++        s.f.clock.now_utc()
++    };
++    let crate::tests_stage6::Shop {
++        f,
++        paths,
++        probe,
++        recovery_code,
++        ..
++    } = s;
++    let crate::tests_stage2::Fx { _dir, ctx, .. } = f;
++    drop(ctx);
++    // This computer's data no longer opens (keyring damaged, no .bak copy).
++    std::fs::write(paths.keyring_path(), b"{damaged").unwrap();
++    let _ = std::fs::remove_file(crate::keyring::bak_path(&paths.keyring_path()));
++    let clock = FixedClock::new(&now);
++    clock.advance(60);
++    let rep = restore::restore_from_backup(&paths, &path, &recovery_code, &probe, &clock).unwrap();
++    assert!(rep.ok && rep.restored, "{:?}", rep.checks);
++    let c = rep.checks.iter().find(|c| c.name == "rollback").unwrap();
++    assert!(c.detail.starts_with("WARNING"), "{}", c.detail);
++    assert!(c.detail.contains("may be lost") && c.detail.contains("kept"), "{}", c.detail);
++}
+diff --git a/src/lib/restoreWarning.build.test.ts b/src/lib/restoreWarning.build.test.ts
+new file mode 100644
+index 0000000..e1b979c
+--- /dev/null
++++ b/src/lib/restoreWarning.build.test.ts
+@@ -0,0 +1,22 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++
++const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
++
++// EA-30 (enterprise audit): the pre-login restore (recovery code only) replaces this computer's data. The form says
++// so plainly and the button stays off until the Owner ticks that they understand. Rust adds a WARNING line to the
++// report when this computer's data could not be compared (core/src/tests_ea30_prelogin_restore.rs).
++describe("EA-30 pre-login restore warning", () => {
++  const rec = read("../screens/Recovery.tsx");
++  const form = rec.slice(rec.indexOf("export function RestoreFromBackup"));
++  it("shows a warning that records posted after the backup may be lost", () => {
++    expect(form).toContain('role="alert"');
++    expect(form).toContain("replaces the data on this computer");
++    expect(form).toContain("posted after this backup may be lost");
++  });
++  it("the restore button needs an explicit tick", () => {
++    expect(form).toContain('aria-label="I understand the restore replaces this computer\'s data"');
++    expect(form).toMatch(/disabled=\{busy \|\| !path\.trim\(\) \|\| !code\.trim\(\) \|\| !understood\}/);
++  });
++});
+diff --git a/src/screens/Recovery.tsx b/src/screens/Recovery.tsx
+index 8e03d15..eac5b93 100644
+--- a/src/screens/Recovery.tsx
++++ b/src/screens/Recovery.tsx
+@@ -127,6 +127,7 @@ export function RestoreFromBackup() {
+   const [r, setR] = useState<RestoreReport | null>(null);
+   const [err, setErr] = useState("");
+   const [busy, setBusy] = useState(false);
++  const [understood, setUnderstood] = useState(false);
+   async function go() {
+     setErr(""); setBusy(true);
+     try { const x = await tv.restoreFromBackup(path.trim(), code.trim()); setR(x); await refresh(); } catch (e) { setErr(message(e)); } finally { setBusy(false); }
+@@ -134,10 +135,14 @@ export function RestoreFromBackup() {
+   return (
+     <div className="space-y-2">
+       <b>Disaster Recovery: restore a backup</b>
++      {/* EA-30: this path cannot always compare the backup with this computer's data, so it says so before the restore. */}
++      <p role="alert" className="tz-error">This restore replaces the data on this computer with the backup. If this computer's data cannot be opened, it cannot be compared: bills and records posted after this backup may be lost. The old files are kept beside the restored ones.</p>
++      <label className="flex items-center gap-2 text-xs"><input type="checkbox" aria-label="I understand the restore replaces this computer's data" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />I understand the restore replaces this computer's data.</label>
+       <input aria-label="Backup file path" className="tz-input w-full" placeholder="Backup file path (.trezbackup)" value={path} onChange={(e) => setPath(e.target.value)} />
+       <input aria-label="Owner recovery code" className="tz-input w-full" placeholder="Owner recovery code" value={code} onChange={(e) => setCode(e.target.value)} />
+-      <button className="tz-btn tz-btn-primary" disabled={busy || !path.trim() || !code.trim()} onClick={() => void go()}>Check and restore</button>
++      <button className="tz-btn tz-btn-primary" disabled={busy || !path.trim() || !code.trim() || !understood} onClick={() => void go()}>Check and restore</button>
+       {(!path.trim() || !code.trim()) && <p className="text-xs text-muted">Enter {!path.trim() ? "the backup file path" : "the Owner recovery code"} to restore.</p>}
++      {path.trim() && code.trim() && !understood && <p className="text-xs text-muted">Tick the box above to confirm before restoring.</p>}
+       {err && <p role="alert" className="tz-error">{err}</p>}
+       {r && (
+         <ul className="text-xs">
+-- 
+2.43.0
+
+
+From 1f734fa4dcac7218fa51a9004c454bad119697ca Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:43:52 +0000
+Subject: [PATCH 09/17] EA-35: non-blocking MRP warning on GRN when far from
+ the last batch
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/core/src/grn.rs                    | 45 ++++++++++++++++++++
+ src-tauri/core/src/lib.rs                    |  2 +
+ src-tauri/core/src/tests_ea35_mrp_warning.rs | 45 ++++++++++++++++++++
+ src-tauri/src/commands.rs                    |  8 ++++
+ src-tauri/src/lib.rs                         |  1 +
+ src/lib/mock.ts                              | 18 ++++++++
+ src/lib/tp.ts                                |  2 +
+ src/screens/Tm01.tsx                         | 20 +++++++++
+ 8 files changed, 141 insertions(+)
+ create mode 100644 src-tauri/core/src/tests_ea35_mrp_warning.rs
+
+diff --git a/src-tauri/core/src/grn.rs b/src-tauri/core/src/grn.rs
+index 4e5d1fb..09ab080 100644
+--- a/src-tauri/core/src/grn.rs
++++ b/src-tauri/core/src/grn.rs
+@@ -414,6 +414,51 @@ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> R
+     })
+ }
+ 
++/// EA-35: a GRN line's MRP compared with the medicine's last paid batch MRP. A change of more than this many basis
++/// points (20 %) is warned about before posting; it never blocks the GRN.
++pub const MRP_WARN_BP: i64 = 2_000;
++
++#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct MrpLine {
++    pub medicine_id: i64,
++    pub mrp_per_ea_paisa: i64,
++}
++
++/// EA-35: read-only. One warning per line whose MRP differs from the last paid batch of that medicine by more than
++/// `MRP_WARN_BP`. Lines with no earlier batch, or an MRP of 0 or less (refused on post anyway), give no warning.
++/// Needs `tm_grn` (the same right as posting).
++pub fn mrp_check(ctx: &CoreContext, u: &AuthUser, lines: &[MrpLine]) -> Result<Vec<String>> {
++    perms::has(u, perms::tm_grn, "tm_grn")?;
++    let mut out = Vec::new();
++    for l in lines {
++        if l.mrp_per_ea_paisa <= 0 {
++            continue;
++        }
++        let last: Option<(i64, String)> = ctx
++            .conn
++            .query_row(
++                "SELECT b.mrp_per_ea_paisa, m.brand_name FROM stock_batches b JOIN medicines m ON m.id = b.medicine_id
++                 WHERE b.medicine_id = ?1 AND b.is_foc = 0 AND b.mrp_per_ea_paisa > 0 ORDER BY b.id DESC LIMIT 1",
++                params![l.medicine_id],
++                |r| Ok((r.get(0)?, r.get(1)?)),
++            )
++            .optional()?;
++        let Some((old, brand)) = last else { continue };
++        let diff_bp = (i128::from(l.mrp_per_ea_paisa) - i128::from(old)) * 10_000 / i128::from(old);
++        if diff_bp.abs() > i128::from(MRP_WARN_BP) {
++            let pct = diff_bp.abs() / 100;
++            let dir = if diff_bp > 0 { "above" } else { "below" };
++            out.push(format!(
++                "{brand}: MRP Rs {} per EA is {pct}% {dir} the last batch (Rs {}); check it before posting",
++                money::format_paisa(l.mrp_per_ea_paisa),
++                money::format_paisa(old)
++            ));
++        }
++    }
++    Ok(out)
++}
++
+ /// Posts a GRN against an approved PO, atomically. Needs `tm_grn`.
+ pub fn post(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> Result<GrnResult> {
+     perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tm_grn, "tm_grn")?;
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index b9d52ac..3222dc5 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -87,6 +87,8 @@ mod tests_ea19_newer_db;
+ #[cfg(test)]
+ mod tests_ea30_prelogin_restore;
+ #[cfg(test)]
++mod tests_ea35_mrp_warning;
++#[cfg(test)]
+ mod tests_ea36_interrupted_restore;
+ #[cfg(test)]
+ mod tests_f1_self_return;
+diff --git a/src-tauri/core/src/tests_ea35_mrp_warning.rs b/src-tauri/core/src/tests_ea35_mrp_warning.rs
+new file mode 100644
+index 0000000..fe6e0eb
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea35_mrp_warning.rs
+@@ -0,0 +1,45 @@
++//! EA-35 (enterprise audit): an MRP typed on a GRN that differs a lot from the medicine's last batch MRP gets a
++//! warning before posting (a typing slip such as Rs 1,200 instead of Rs 120 would otherwise go straight to the
++//! shelf price). The warning never blocks the GRN. All data is synthetic.
++use crate::grn::{self, MrpLine};
++use crate::tests_stage2::fx;
++use crate::tests_stage4::{medicine, stock};
++
++#[test]
++fn a_big_mrp_change_from_the_last_batch_is_warned_and_a_small_one_is_not() {
++    let f = fx();
++    let med = medicine(&f, "Mrpcheck", "TABLET", 0, false);
++    stock(&f, med, &[("MR-1", "12/28", 100, 0, 1_000, 2_000)]); // last MRP Rs 20.00 per EA
++    let fresh = medicine(&f, "Newbrand", "TABLET", 0, false);
++    let line = |m: i64, mrp: i64| MrpLine {
++        medicine_id: m,
++        mrp_per_ea_paisa: mrp,
++    };
++    let w = grn::mrp_check(&f.ctx, &f.owner, &[line(med, 20_000)]).unwrap();
++    assert_eq!(w.len(), 1, "{w:?}");
++    assert!(
++        w[0].contains("Mrpcheck") && w[0].contains("900% above") && w[0].contains("20.00"),
++        "{}",
++        w[0]
++    );
++    let w = grn::mrp_check(&f.ctx, &f.owner, &[line(med, 1_000)]).unwrap();
++    assert!(w.len() == 1 && w[0].contains("50% below"), "{w:?}");
++    // Within 20 %: no warning. A medicine never received before: nothing to compare.
++    assert!(grn::mrp_check(&f.ctx, &f.owner, &[line(med, 2_300), line(fresh, 99_999)])
++        .unwrap()
++        .is_empty());
++}
++
++#[test]
++fn the_mrp_check_needs_the_grn_right() {
++    let f = fx();
++    let med = medicine(&f, "Mrpright", "TABLET", 0, false);
++    let l = [MrpLine {
++        medicine_id: med,
++        mrp_per_ea_paisa: 100,
++    }];
++    assert!(
++        grn::mrp_check(&f.ctx, &f.cashier, &l).is_err(),
++        "a cashier without tm_grn is refused"
++    );
++}
+diff --git a/src-tauri/src/commands.rs b/src-tauri/src/commands.rs
+index 07eddd9..189200e 100644
+--- a/src-tauri/src/commands.rs
++++ b/src-tauri/src/commands.rs
+@@ -703,6 +703,14 @@ pub async fn grn_post(state: State<'_, AppState>, input: GrnInput) -> Cmd<GrnRes
+     grn::post(ctx, &u, &input, &now_of(&g)).map_err(err)
+ }
+ 
++/// EA-35: read-only MRP sanity check before posting a GRN (warning only; Rust re-checks the right).
++#[tauri::command]
++pub async fn grn_mrp_check(state: State<'_, AppState>, lines: Vec<grn::MrpLine>) -> Cmd<Vec<String>> {
++    let g = lock(&state)?;
++    let (ctx, u) = td_ctx(&g)?;
++    grn::mrp_check(ctx, &u, &lines).map_err(err)
++}
++
+ #[tauri::command]
+ pub async fn grn_post_urgent(state: State<'_, AppState>, input: UrgentInput) -> Cmd<GrnResult> {
+     let g = lock(&state)?;
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 4057754..91239e4 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -90,6 +90,7 @@ pub fn run() {
+             commands::po_pending_shares,
+             commands::grn_post,
+             commands::grn_post_urgent,
++            commands::grn_mrp_check,
+             commands::grn_get,
+             commands::doc_flow,
+             commands::ret_post,
+diff --git a/src/lib/mock.ts b/src/lib/mock.ts
+index 97f216a..225c93c 100644
+--- a/src/lib/mock.ts
++++ b/src/lib/mock.ts
+@@ -332,6 +332,23 @@ function expiryIso(s: string) {
+   m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t);
+   return m ? t : fail(`expiry "${s}" is not MM/YY or YYYY-MM-DD`);
+ }
++/** EA-35 parity with `grn::mrp_check`: more than 20 % from the last paid batch MRP is warned, never blocked. */
++function grnMrpCheck(a: Args) {
++  need("tm_grn");
++  const rs = (p: number) => `${Math.trunc(p / 100)}.${String(p % 100).padStart(2, "0")}`; // as Rust money::format_paisa
++  const out: string[] = [];
++  for (const l of (a.lines ?? []) as { medicineId: number; mrpPerEaPaisa: number }[]) {
++    if (l.mrpPerEaPaisa <= 0) continue;
++    const last = [...BATCHES].reverse().find((b) => b.medicineId === l.medicineId && !b.isFoc && b.mrpPerEaPaisa > 0);
++    if (!last) continue;
++    const diffBp = Math.trunc(((l.mrpPerEaPaisa - last.mrpPerEaPaisa) * 10_000) / last.mrpPerEaPaisa);
++    if (Math.abs(diffBp) > 2_000) {
++      out.push(`${medOf(l.medicineId).brandName}: MRP Rs ${rs(l.mrpPerEaPaisa)} per EA is ${Math.trunc(Math.abs(diffBp) / 100)}% ${diffBp > 0 ? "above" : "below"} the last batch (Rs ${rs(last.mrpPerEaPaisa)}); check it before posting`);
++    }
++  }
++  return out;
++}
++
+ function grnPost(a: Args) {
+   need("tm_grn");
+   const i = a.input as { poId: number; supplierInvoiceNo: string; lines: { poItemId: number; batchNumber: string; expiry: string; receivedEa: number; receivedFocEa: number; costPerEaPaisa: number; mrpPerEaPaisa: number }[] };
+@@ -547,6 +564,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
+   po_share: () => fail("DEMO DATA preview: WhatsApp and PDF run in the desktop app"),
+   po_pending_shares: () => [],
+   grn_post: (a) => grnPost(a),
++  grn_mrp_check: (a) => grnMrpCheck(a),
+   grn_get: (a) => grnView(GRNS.find((g) => g.grnNumber === String(a.number ?? "").trim().toUpperCase()) ?? fail(`GRN ${String(a.number)} not found`)),
+   claims_list: () => [],
+   recall_radar: () => [],
+diff --git a/src/lib/tp.ts b/src/lib/tp.ts
+index 2f97193..8f9b73f 100644
+--- a/src/lib/tp.ts
++++ b/src/lib/tp.ts
+@@ -75,6 +75,8 @@ export const tp = {
+ export const tm = {
+   post: (input: GrnInput) => invoke<GrnResult>("grn_post", { input }),
+   postUrgent: (input: UrgentInput) => invoke<GrnResult>("grn_post_urgent", { input }),
++  /** EA-35: warnings for an MRP far from the medicine's last batch (never blocks the GRN). */
++  mrpCheck: (lines: { medicineId: number; mrpPerEaPaisa: number }[]) => invoke<string[]>("grn_mrp_check", { lines }),
+   get: (number: string) => invoke<GrnView>("grn_get", { number }),
+   returnToSupplier: (grnNumber: string, lines: { batchId: number; returnedEa: number }[], ownerPin = "") => invoke<ReturnResult>("ret_post", { grnNumber, lines, ownerPin }),
+   claims: (pendingOnly: boolean) => invoke<Claim[]>("claims_list", { pendingOnly }),
+diff --git a/src/screens/Tm01.tsx b/src/screens/Tm01.tsx
+index a1fd604..d92039f 100644
+--- a/src/screens/Tm01.tsx
++++ b/src/screens/Tm01.tsx
+@@ -85,6 +85,24 @@ function ResultNote({ r }: { r: GrnResult }) {
+   );
+ }
+ 
++/**
++ * EA-35: before posting, an MRP far from the medicine's last batch (more than 20 %) is shown as a warning. It never
++ * blocks the GRN; Rust re-checks the right and works out the warnings.
++ */
++function MrpWarnings({ lines }: { lines: { medicineId: number; mrpPerEaPaisa: number }[] }) {
++  const [warn, setWarn] = useState<string[]>([]);
++  const key = JSON.stringify(lines.filter((l) => l.medicineId > 0 && l.mrpPerEaPaisa > 0));
++  useEffect(() => {
++    let live = true;
++    const ls = JSON.parse(key) as { medicineId: number; mrpPerEaPaisa: number }[];
++    if (!ls.length) { setWarn([]); return; }
++    const h = setTimeout(() => { tm.mrpCheck(ls).then((w) => { if (live) setWarn(w); }).catch(() => { if (live) setWarn([]); }); }, 200);
++    return () => { live = false; clearTimeout(h); };
++  }, [key]);
++  if (!warn.length) return null;
++  return <div className="mt-2"><AlertBar tone="notice" label="Check MRP">{warn.join(" · ")}</AlertBar></div>;
++}
++
+ function Receive({ onError }: ErrProps) {
+   const [pos, setPos] = useState<Po[]>([]);
+   const [po, setPo] = useState<Po | null>(null);
+@@ -172,6 +190,7 @@ function Receive({ onError }: ErrProps) {
+             </table>
+             {over.length > 0 && <p className="mt-2 text-xs text-danger">More than the open quantity for: {over.map((l) => l.brandName).join(", ")}</p>}
+             <p className="mt-2 text-xs text-muted">Leave a row empty to skip it. FOC goes into its own zero-cost batch. A different cost or MRP makes a new batch.</p>
++            <MrpWarnings lines={filled.map((r, i) => ({ medicineId: item(r.ref)?.medicineId ?? 0, mrpPerEaPaisa: parsed[i].mrp }))} />
+             <Why text={why} />
+             <button className={`${btn} mt-2`} disabled={!ok} onClick={() => void post()}>Post GRN</button>
+           </div>
+@@ -241,6 +260,7 @@ function Urgent({ onError }: ErrProps) {
+           ))}
+         </tbody>
+       </table>
++      <MrpWarnings lines={rows.map((r, i) => ({ medicineId: r.medicineId, mrpPerEaPaisa: parsed[i].mrp }))} />
+       <div className="mt-2 flex items-center gap-2">
+         {!isOwner && <PinBox pin={pin} setPin={setPin} />}
+         <button className={btn} disabled={!ok} onClick={() => void post()}>Post urgent GRN</button>
+-- 
+2.43.0
+
+
+From 47655127586501ebb73b8cce3054bcaad665a499 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:49:21 +0000
+Subject: [PATCH 10/17] EA-29, EA-39: control totals A2, A4, A6, A7 and ledger
+ party links in the read-only verifier
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/core/src/tests_reconcile.rs | 170 ++++++++++++++++++++++++++
+ src-tauri/core/src/verifier.rs        | 145 +++++++++++++++++++++-
+ 2 files changed, 314 insertions(+), 1 deletion(-)
+
+diff --git a/src-tauri/core/src/tests_reconcile.rs b/src-tauri/core/src/tests_reconcile.rs
+index 97d95d1..090f182 100644
+--- a/src-tauri/core/src/tests_reconcile.rs
++++ b/src-tauri/core/src/tests_reconcile.rs
+@@ -580,3 +580,173 @@ fn a7_each_grn_total_equals_its_supplier_ledger_credit_and_its_paid_lines_at_cos
+     let all: i64 = rows.iter().map(|r| r.1).sum();
+     assert_eq!(q(&f, &format!("SELECT current_balance_paisa FROM suppliers WHERE id = {sup}")), all);
+ }
++
++// ------------------------------------------------------------------ EA-29 / EA-39: A2, A4, A6, A7 in the runtime verifier
++
++/// A seeded week (both tax modes) plus an opening-stock import, an urgent GRN with FOC, a credit sale and two closed
++/// shifts: every document kind the new verifier checks, posted through the normal Rust paths.
++fn seed_everything(inclusive: bool) -> Fx {
++    let mut f = fx();
++    let header = "Brand_Name,Generic_Formula,Strength,Company,Dosage_Form,Pack_Label,Storage_Temp,Strips_Per_Box,EA_Per_Strip,Ml_Per_Bottle,Rack_Location,Min_Stock_EA,Tax_Percent,Controlled_Drug,Barcode_1D,Default_Supplier,Opening_Batch,Opening_Expiry,Opening_Qty_EA,Opening_Cost_PKR,Opening_MRP_PKR";
++    let bytes =
++        format!("{header}\r\nOpenfen,Openol,500mg,X,TABLET,1x10,ROOM_15_25C,1,10,0,A-1,0,0,N,,,OP1,12/28,40,1.50,2.00").into_bytes();
++    let now = f.now();
++    let pv = td::import_preview(&f.ctx, &f.owner, "open.csv", &bytes, &now).unwrap();
++    assert!(pv.can_import, "{:?}", pv.rows);
++    td::import_commit(&mut f.ctx, &f.owner, OWNER_PIN, "open.csv", &bytes, &pv.file_digest, &now).unwrap();
++    seed_week(&f, inclusive);
++    let m = medicine(&f, "Urgentnine", "TABLET", 0, false);
++    let sup = q(&f, "SELECT id FROM suppliers WHERE name = 'Dist'");
++    crate::grn::post_urgent(
++        &f.ctx,
++        &f.owner,
++        &crate::grn::UrgentInput {
++            supplier_id: sup,
++            supplier_invoice_no: "LOCAL-9".into(),
++            lines: vec![crate::grn::UrgentLineInput {
++                medicine_id: m,
++                batch_number: "UN-1".into(),
++                expiry: "12/28".into(),
++                drap_serial: String::new(),
++                received_ea: 7,
++                received_foc_ea: 2,
++                cost_per_ea_paisa: 1_234,
++                mrp_per_ea_paisa: 2_000,
++            }],
++            owner_pin: String::new(),
++        },
++        &f.now(),
++    )
++    .unwrap();
++    let cust = crate::customers::create(
++        &f.ctx,
++        &f.owner,
++        &crate::customers::CustomerInput {
++            name: "Credit Demo".into(),
++            phone: "03000000099".into(),
++            cnic: String::new(),
++            credit_limit_paisa: 1_000_000,
++        },
++        &f.now(),
++    )
++    .unwrap();
++    let mut credit = sale(vec![line(m, 2)]);
++    credit.customer_id = Some(cust.id);
++    let total = crate::pos::quote(&f.ctx, &f.owner, &credit, &f.now()).unwrap().grand_total_paisa;
++    credit.payments = vec![crate::pos::PaymentInput {
++        channel: "CREDIT".into(),
++        amount_paisa: total,
++    }];
++    crate::pos::post_sale(&f.ctx, &f.owner, &credit, &f.now()).unwrap();
++    crate::shift::close(
++        &f.ctx,
++        &f.owner,
++        &crate::shift::CloseInput {
++            denominations: [("100".to_string(), 3)].into_iter().collect(),
++            ..Default::default()
++        },
++        &f.now(),
++    )
++    .unwrap();
++    f
++}
++
++fn kinds(f: &Fx) -> Vec<(String, String)> {
++    let r = verifier::verify(&f.ctx.conn, &f.ctx.env.chain_key).unwrap();
++    r.issues.into_iter().map(|i| (i.kind, i.detail)).collect()
++}
++
++fn has_kind(found: &[(String, String)], kind: &str, needle: &str) -> bool {
++    found.iter().any(|(k, d)| k == kind && d.contains(needle))
++}
++
++#[test]
++fn ea29_the_runtime_verifier_is_clean_on_real_documents_in_both_tax_modes() {
++    for inclusive in [true, false] {
++        let f = seed_everything(inclusive);
++        assert_eq!(q(&f, "SELECT count(*) FROM shifts WHERE status = 'CLOSED_LOCKED'"), 1);
++        assert_eq!(q(&f, "SELECT count(*) FROM stock_movements WHERE movement_type = 'OPENING_IN'"), 1);
++        assert!(kinds(&f).is_empty(), "inclusive={inclusive}: {:?}", kinds(&f));
++    }
++}
++
++#[test]
++fn ea29_a2_a_header_total_that_differs_from_its_lines_is_reported() {
++    let f = seed_everything(true);
++    let n: String = f
++        .ctx
++        .conn
++        .query_row("SELECT invoice_number FROM sales_invoices ORDER BY id LIMIT 1", [], |r| r.get(0))
++        .unwrap();
++    f.ctx
++        .conn
++        .execute_batch("DROP TRIGGER imm_inv_upd; UPDATE sales_invoices SET subtotal_paisa = subtotal_paisa + 1, discount_total_paisa = discount_total_paisa + 1 WHERE id = (SELECT MIN(id) FROM sales_invoices);")
++        .unwrap();
++    let r = kinds(&f);
++    assert!(has_kind(&r, "TOTALS", &n), "{r:?}");
++}
++
++#[test]
++fn ea29_a4_a_stock_movement_that_differs_from_its_document_is_reported() {
++    let f = seed_everything(true);
++    let n: String = f
++        .ctx
++        .conn
++        .query_row(
++            "SELECT ref_number FROM stock_movements WHERE movement_type = 'SALE_OUT' ORDER BY id LIMIT 1",
++            [],
++            |r| r.get(0),
++        )
++        .unwrap();
++    f.ctx
++        .conn
++        .execute_batch("DROP TRIGGER imm_move_upd; UPDATE stock_movements SET qty_ea = qty_ea - 1 WHERE id = (SELECT MIN(id) FROM stock_movements WHERE movement_type = 'SALE_OUT');")
++        .unwrap();
++    let r = kinds(&f);
++    assert!(has_kind(&r, "MOVEMENTS", &n), "{r:?}");
++}
++
++#[test]
++fn ea29_a6_a_closed_shift_whose_expected_totals_changed_is_reported() {
++    let f = seed_everything(true);
++    let id = q(&f, "SELECT id FROM shifts WHERE status = 'CLOSED_LOCKED'");
++    f.ctx
++        .conn
++        .execute_batch(
++            "DROP TRIGGER imm_shift_upd; UPDATE shifts SET expected_card_paisa = expected_card_paisa + 500 WHERE status = 'CLOSED_LOCKED';",
++        )
++        .unwrap();
++    let r = kinds(&f);
++    assert!(has_kind(&r, "SHIFT", &format!("shift {id}")), "{r:?}");
++}
++
++#[test]
++fn ea29_a7_a_grn_total_that_differs_from_its_lines_or_ledger_is_reported() {
++    let f = seed_everything(true);
++    let n: String = f
++        .ctx
++        .conn
++        .query_row(
++            "SELECT grn_number FROM grns WHERE grn_number LIKE 'GRN-0%' ORDER BY id LIMIT 1",
++            [],
++            |r| r.get(0),
++        )
++        .unwrap();
++    f.ctx
++        .conn
++        .execute_batch("DROP TRIGGER imm_grn_upd; UPDATE grns SET total_cost_paisa = total_cost_paisa + 1 WHERE id = (SELECT MIN(id) FROM grns WHERE grn_number LIKE 'GRN-0%');")
++        .unwrap();
++    let r = kinds(&f);
++    assert!(has_kind(&r, "GRN", &n), "{r:?}");
++}
++
++#[test]
++fn ea39_a_ledger_row_whose_party_does_not_exist_is_reported() {
++    let f = seed_everything(true);
++    f.ctx
++        .conn
++        .execute_batch("DROP TRIGGER imm_ple_upd; UPDATE party_ledger_entries SET party_id = 987654 WHERE id = (SELECT MIN(id) FROM party_ledger_entries WHERE party_type = 'CUSTOMER');")
++        .unwrap();
++    let r = kinds(&f);
++    assert!(has_kind(&r, "LINKS", "987654"), "{r:?}");
++}
+diff --git a/src-tauri/core/src/verifier.rs b/src-tauri/core/src/verifier.rs
+index 217935a..a5b44fa 100644
+--- a/src-tauri/core/src/verifier.rs
++++ b/src-tauri/core/src/verifier.rs
+@@ -11,7 +11,7 @@ use serde::Serialize;
+ #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+ #[serde(rename_all = "camelCase")]
+ pub struct Issue {
+-    /// CHAIN | PAYMENTS | STOCK | PARTY_BALANCE | NARCOTICS | RETURNS
++    /// CHAIN | PAYMENTS | STOCK | PARTY_BALANCE | NARCOTICS | RETURNS | TOTALS | MOVEMENTS | SHIFT | GRN | LINKS
+     pub kind: String,
+     pub detail: String,
+ }
+@@ -154,6 +154,7 @@ pub fn verify(conn: &Connection, key: &ChainKey) -> Result<VerifierReport> {
+         },
+         &mut issues,
+     )?;
++    control_totals(conn, &mut issues)?;
+     Ok(VerifierReport {
+         ok: issues.is_empty(),
+         chains_checked: reports.len(),
+@@ -162,6 +163,148 @@ pub fn verify(conn: &Connection, key: &ChainKey) -> Result<VerifierReport> {
+     })
+ }
+ 
++/// EA-29 / EA-39: the control totals A2, A4, A6, A7 (PRINCIPLES_GAP_REPORT P11, proven on seeded data in
++/// `tests_reconcile.rs`) and the ledger party links, checked on every run. Pure read.
++fn control_totals(conn: &Connection, issues: &mut Vec<Issue>) -> Result<()> {
++    // A2: each invoice header = the sum of its lines; each customer return = the sum of its lines (plus the invoice
++    // rounding on the return that completes the invoice).
++    collect(
++        conn,
++        "SELECT i.invoice_number, i.subtotal_paisa, i.discount_total_paisa, i.tax_total_paisa, l.g, l.d, l.t
++         FROM sales_invoices i JOIN (SELECT invoice_id, SUM(mrp_per_ea_paisa * sold_ea) AS g, SUM(discount_paisa) AS d,
++             SUM(tax_paisa) AS t FROM sales_items GROUP BY invoice_id) l ON l.invoice_id = i.id
++         WHERE i.subtotal_paisa <> l.g OR i.discount_total_paisa <> l.d OR i.tax_total_paisa <> l.t ORDER BY i.id",
++        "TOTALS",
++        |r| {
++            Ok(format!(
++                "{}: header subtotal/discount/tax {}/{}/{} <> lines {}/{}/{}",
++                r.get::<_, String>(0)?,
++                r.get::<_, i64>(1)?,
++                r.get::<_, i64>(2)?,
++                r.get::<_, i64>(3)?,
++                r.get::<_, i64>(4)?,
++                r.get::<_, i64>(5)?,
++                r.get::<_, i64>(6)?
++            ))
++        },
++        issues,
++    )?;
++    collect(
++        conn,
++        // The return that completes an invoice also refunds the invoice rounding (custret.rs), never below 0.
++        "SELECT r.return_number, r.refund_amount_paisa, l.amt FROM customer_returns r
++         JOIN (SELECT return_id, SUM(refund_line_total_paisa) AS amt FROM customer_return_items GROUP BY return_id) l
++           ON l.return_id = r.id
++         JOIN sales_invoices i ON i.id = r.original_invoice_id
++         WHERE r.refund_amount_paisa <> l.amt
++           AND NOT (r.refund_amount_paisa = MAX(l.amt + i.rounding_diff_paisa, 0)
++                    AND NOT EXISTS (SELECT 1 FROM sales_items s WHERE s.invoice_id = i.id AND s.returned_ea <> s.sold_ea))
++         ORDER BY r.id",
++        "TOTALS",
++        |r| {
++            Ok(format!(
++                "{}: refund {} <> lines {}",
++                r.get::<_, String>(0)?,
++                r.get::<_, i64>(1)?,
++                r.get::<_, i64>(2)?
++            ))
++        },
++        issues,
++    )?;
++    // A4: every invoice, GRN (opening stock included) and customer return has exactly its stock movements, per
++    // (document, batch), in both directions (a missing movement and a movement with no document line both show).
++    collect(
++        conn,
++        "WITH d(n, b, ea) AS MATERIALIZED (
++             SELECT i.invoice_number, s.batch_id, -SUM(s.sold_ea) FROM sales_items s
++               JOIN sales_invoices i ON i.id = s.invoice_id GROUP BY i.id, s.batch_id
++             UNION ALL
++             SELECT g.grn_number, b.id, CASE b.is_foc WHEN 1 THEN gi.received_foc_ea ELSE gi.received_ea END
++               FROM stock_batches b JOIN grn_items gi ON gi.id = b.grn_item_id JOIN grns g ON g.id = gi.grn_id
++             UNION ALL
++             SELECT r.return_number, ri.batch_id, SUM(ri.returned_ea) FROM customer_return_items ri
++               JOIN customer_returns r ON r.id = ri.return_id GROUP BY r.id, ri.batch_id),
++         m(n, b, ea) AS MATERIALIZED (
++             SELECT ref_number, batch_id, SUM(qty_ea) FROM stock_movements
++              WHERE movement_type IN ('SALE_OUT', 'GRN_IN', 'OPENING_IN', 'CUSTOMER_RETURN_IN') GROUP BY ref_number, batch_id)
++         SELECT d.n, d.b, d.ea, COALESCE(m.ea, 0) FROM d LEFT JOIN m ON m.n = d.n AND m.b = d.b WHERE d.ea <> COALESCE(m.ea, 0)
++         UNION ALL
++         SELECT m.n, m.b, 0, m.ea FROM m LEFT JOIN d ON d.n = m.n AND d.b = m.b WHERE d.n IS NULL",
++        "MOVEMENTS",
++        |r| {
++            Ok(format!(
++                "{} batch {}: document {} EA <> movements {} EA",
++                r.get::<_, String>(0)?,
++                r.get::<_, i64>(1)?,
++                r.get::<_, i64>(2)?,
++                r.get::<_, i64>(3)?
++            ))
++        },
++        issues,
++    )?;
++    // A6: each closed shift keeps the expected totals recomputed now from its immutable rows.
++    let closed: Vec<(i64, [i64; 4])> = {
++        let mut st = conn.prepare(
++            "SELECT id, expected_cash_paisa, expected_credit_paisa, expected_card_paisa, expected_bank_online_paisa
++             FROM shifts WHERE status = 'CLOSED_LOCKED' ORDER BY id",
++        )?;
++        let rows = st.query_map([], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])))?;
++        rows.collect::<std::result::Result<Vec<_>, _>>()?
++    };
++    for (id, stored) in closed {
++        let e = crate::shift::expected_for(conn, id)?;
++        let now = [e.cash_paisa, e.credit_paisa, e.card_paisa, e.bank_online_paisa];
++        if stored != now {
++            issues.push(issue(
++                "SHIFT",
++                format!("shift {id}: stored expected cash/credit/card/bank {stored:?} <> recomputed {now:?}"),
++            ));
++        }
++    }
++    // A7: each GRN total = its paid lines at cost = its supplier ledger credit (opening-stock imports post no ledger).
++    collect(
++        conn,
++        "WITH gi AS MATERIALIZED (SELECT grn_id, SUM(received_ea * cost_per_ea_paisa) AS amt FROM grn_items GROUP BY grn_id),
++              gl AS MATERIALIZED (SELECT ref_number, party_id, SUM(credit_paisa - debit_paisa) AS amt FROM party_ledger_entries
++                                  WHERE party_type = 'SUPPLIER' AND ref_type = 'GRN' GROUP BY ref_number, party_id)
++         SELECT g.grn_number, g.total_cost_paisa, COALESCE(gi.amt, 0) AS lines,
++                CASE WHEN po.po_type = 'OPENING_IMPORT' THEN g.total_cost_paisa ELSE COALESCE(gl.amt, 0) END AS led
++         FROM grns g LEFT JOIN purchase_orders po ON po.id = g.po_id LEFT JOIN gi ON gi.grn_id = g.id
++              LEFT JOIN gl ON gl.ref_number = g.grn_number AND gl.party_id = g.supplier_id
++         WHERE g.total_cost_paisa <> lines OR g.total_cost_paisa <> led ORDER BY g.id",
++        "GRN",
++        |r| {
++            Ok(format!(
++                "{}: total {} <> paid lines {} or supplier ledger {}",
++                r.get::<_, String>(0)?,
++                r.get::<_, i64>(1)?,
++                r.get::<_, i64>(2)?,
++                r.get::<_, i64>(3)?
++            ))
++        },
++        issues,
++    )?;
++    // EA-39: a ledger row's party (no foreign key: CUSTOMER or SUPPLIER) must exist.
++    collect(
++        conn,
++        "SELECT e.id, e.party_type, e.party_id, e.ref_number FROM party_ledger_entries e
++         WHERE (e.party_type = 'CUSTOMER' AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = e.party_id))
++            OR (e.party_type = 'SUPPLIER' AND NOT EXISTS (SELECT 1 FROM suppliers s WHERE s.id = e.party_id)) ORDER BY e.id",
++        "LINKS",
++        |r| {
++            Ok(format!(
++                "ledger row {} ({}): {} {} does not exist",
++                r.get::<_, i64>(0)?,
++                r.get::<_, String>(3)?,
++                r.get::<_, String>(1)?.to_lowercase(),
++                r.get::<_, i64>(2)?
++            ))
++        },
++        issues,
++    )?;
++    Ok(())
++}
++
+ /// Everything the verifier needs to run without the application lock (R0, F-05): a read-only database handle and the
+ /// chain key. Built under the lock after the Owner check; `execute` runs off the lock; `record` writes the audit row.
+ pub struct VerifyJob {
+-- 
+2.43.0
+
+
+From a2c553a290cd0589b695008fe298660e171fb634 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:51:04 +0000
+Subject: [PATCH 11/17] EA-18: constant-time compare for anchor MAC, receipt QR
+ MAC and chain row hash
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/core/src/anchor.rs           |  2 +-
+ src-tauri/core/src/chain.rs            |  2 +-
+ src-tauri/core/src/crypto.rs           | 10 ++++++
+ src-tauri/core/src/lib.rs              |  2 ++
+ src-tauri/core/src/receipt.rs          |  2 +-
+ src-tauri/core/src/tests_ea18_ct_eq.rs | 48 ++++++++++++++++++++++++++
+ 6 files changed, 63 insertions(+), 3 deletions(-)
+ create mode 100644 src-tauri/core/src/tests_ea18_ct_eq.rs
+
+diff --git a/src-tauri/core/src/anchor.rs b/src-tauri/core/src/anchor.rs
+index 97804a9..b779e9a 100644
+--- a/src-tauri/core/src/anchor.rs
++++ b/src-tauri/core/src/anchor.rs
+@@ -82,7 +82,7 @@ fn seal_record(data: &AnchorData) -> Result<String> {
+ 
+ fn open_record(raw: &[u8]) -> Result<AnchorData> {
+     let file: AnchorFile = serde_json::from_slice(raw).map_err(|_| CoreError::Crypto("anchor record is damaged".into()))?;
+-    if mac_for(&file.data)? != file.mac {
++    if !crate::crypto::ct_eq(mac_for(&file.data)?.as_bytes(), file.mac.as_bytes()) {
+         return Err(CoreError::Crypto("anchor record was modified".into()));
+     }
+     Ok(file.data)
+diff --git a/src-tauri/core/src/chain.rs b/src-tauri/core/src/chain.rs
+index f677d11..8ca0777 100644
+--- a/src-tauri/core/src/chain.rs
++++ b/src-tauri/core/src/chain.rs
+@@ -577,7 +577,7 @@ pub fn verify_chain(conn: &Connection, key: &ChainKey, counter_id: i64, counter_
+             report.issues.push(ChainIssue::PrevHashMismatch { seq });
+         }
+         let computed = row_hash(key, &r.prev, table, counter_id, seq, &r.fields)?;
+-        if computed != r.hash {
++        if !crate::crypto::ct_eq(computed.as_bytes(), r.hash.as_bytes()) {
+             report.issues.push(ChainIssue::RowHashMismatch { seq });
+         }
+         if let Some(items) = &spec.items {
+diff --git a/src-tauri/core/src/crypto.rs b/src-tauri/core/src/crypto.rs
+index 67f1017..627501b 100644
+--- a/src-tauri/core/src/crypto.rs
++++ b/src-tauri/core/src/crypto.rs
+@@ -6,6 +6,16 @@ use hkdf::Hkdf;
+ use rand::{rngs::OsRng, RngCore};
+ use sha2::Sha256;
+ 
++/// EA-18: constant-time equality for MAC / signature values: every byte is compared whatever the first difference,
++/// so the time taken does not reveal how much of a guessed value was right. Lengths are not secret.
++pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
++    if a.len() != b.len() {
++        return false;
++    }
++    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
++    std::hint::black_box(diff) == 0
++}
++
+ pub fn random_bytes<const N: usize>() -> [u8; N] {
+     let mut b = [0u8; N];
+     OsRng.fill_bytes(&mut b);
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index 3222dc5..ed27895 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -83,6 +83,8 @@ mod tests_ea05_durable;
+ #[cfg(test)]
+ mod tests_ea07_idempotency;
+ #[cfg(test)]
++mod tests_ea18_ct_eq;
++#[cfg(test)]
+ mod tests_ea19_newer_db;
+ #[cfg(test)]
+ mod tests_ea30_prelogin_restore;
+diff --git a/src-tauri/core/src/receipt.rs b/src-tauri/core/src/receipt.rs
+index 120fbfd..9786c09 100644
+--- a/src-tauri/core/src/receipt.rs
++++ b/src-tauri/core/src/receipt.rs
+@@ -36,7 +36,7 @@ pub fn verify_qr(key: &ChainKey, scanned: &str) -> Result<String> {
+     }
+     let total: i64 = parts[3].parse().map_err(|_| bad())?;
+     let expect = qr_payload(key, parts[1], parts[2], total)?;
+-    if expect != scanned.trim() {
++    if !crate::crypto::ct_eq(expect.as_bytes(), scanned.trim().as_bytes()) {
+         return Err(CoreError::Invalid(
+             "receipt QR signature does not match (altered or from another shop)".into(),
+         ));
+diff --git a/src-tauri/core/src/tests_ea18_ct_eq.rs b/src-tauri/core/src/tests_ea18_ct_eq.rs
+new file mode 100644
+index 0000000..fc3e39b
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea18_ct_eq.rs
+@@ -0,0 +1,48 @@
++//! EA-18 (enterprise audit): MAC / signature values are compared in constant time (every byte is looked at whatever
++//! the first difference), so the time a check takes does not tell how many leading characters were right. The time
++//! itself cannot be measured reliably in a unit test; these tests fix the helper's result and that the anchor and
++//! receipt-QR checks still refuse altered values. All data is synthetic.
++use crate::anchor::{self, AnchorData};
++use crate::chain::ChainKey;
++use crate::crypto::ct_eq;
++use crate::receipt;
++
++#[test]
++fn ct_eq_matches_plain_equality() {
++    assert!(ct_eq(b"", b""));
++    assert!(ct_eq(b"abcdef", b"abcdef"));
++    assert!(!ct_eq(b"abcdef", b"abcdeg"), "last byte differs");
++    assert!(!ct_eq(b"abcdef", b"xbcdef"), "first byte differs");
++    assert!(!ct_eq(b"abc", b"abcd"), "different lengths");
++}
++
++#[test]
++fn altered_anchor_and_receipt_qr_are_still_refused() {
++    let dir = tempfile::tempdir().unwrap();
++    let data = AnchorData {
++        highest_tx_timestamp: "2026-12-12 10:00:00".into(),
++        trial_started: None,
++        counter: 1,
++        highest_issued_at: None,
++    };
++    anchor::write(dir.path(), &data).unwrap();
++    assert_eq!(anchor::read(dir.path()).unwrap(), Some(data));
++    let p = anchor::path(dir.path());
++    let raw = std::fs::read_to_string(&p).unwrap();
++    let last_hex = raw.rfind(|c: char| c.is_ascii_hexdigit()).unwrap();
++    let flipped = if &raw[last_hex..=last_hex] == "0" { "1" } else { "0" };
++    std::fs::write(&p, format!("{}{flipped}{}", &raw[..last_hex], &raw[last_hex + 1..])).unwrap();
++    assert!(anchor::read(dir.path()).is_err(), "an anchor with one changed MAC digit is refused");
++
++    let key = ChainKey::derive(&[9u8; 32]);
++    let qr = receipt::qr_payload(&key, "INV-000001", "2026-12-12 10:00:00", 12_300).unwrap();
++    assert_eq!(receipt::verify_qr(&key, &qr).unwrap(), "INV-000001");
++    let mut bad = qr.clone();
++    let c = if bad.ends_with('0') { '1' } else { '0' };
++    bad.pop();
++    bad.push(c);
++    assert!(
++        receipt::verify_qr(&key, &bad).is_err(),
++        "a QR with one changed MAC digit is refused"
++    );
++}
+-- 
+2.43.0
+
+
+From 502540b506378eb941172e1704092b2505c5b3e1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:54:39 +0000
+Subject: [PATCH 12/17] EA-06: stream the backup container in 64 KiB chunks; no
+ whole-database copy in memory
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/core/src/backup.rs            | 210 ++++++++++++++++--------
+ src-tauri/core/src/lib.rs               |   2 +
+ src-tauri/core/src/test_seams.rs        |  22 +++
+ src-tauri/core/src/tests_ea06_stream.rs |  61 +++++++
+ src-tauri/core/src/util.rs              |  15 +-
+ 5 files changed, 241 insertions(+), 69 deletions(-)
+ create mode 100644 src-tauri/core/src/tests_ea06_stream.rs
+
+diff --git a/src-tauri/core/src/backup.rs b/src-tauri/core/src/backup.rs
+index cb63e2b..0d2bd8a 100644
+--- a/src-tauri/core/src/backup.rs
++++ b/src-tauri/core/src/backup.rs
+@@ -11,6 +11,7 @@ use crate::util::hex_encode;
+ use crate::{CoreError, Result};
+ use rusqlite::{params, Connection};
+ use sha2::{Digest, Sha256};
++use std::io::{Read, Write};
+ use std::path::{Path, PathBuf};
+ use std::time::Duration;
+ 
+@@ -36,19 +37,81 @@ pub struct BackupOutcome {
+     pub sha: String,
+ }
+ 
+-fn container(keyring: &Keyring, db_bytes: &[u8]) -> Result<Vec<u8>> {
+-    let kr = keyring.recovery_only().to_bytes()?;
+-    container_bytes(&kr, db_bytes)
++/// EA-06: bytes are streamed in pieces of this size; the backup never holds the whole database in memory.
++const CHUNK: usize = 64 * 1024;
++/// A keyring is a few KB; anything larger in a header is not one of our files.
++const MAX_KEYRING: usize = 1024 * 1024;
++
++/// Writes into `inner` while hashing and counting every byte.
++struct HashWriter<W: Write> {
++    inner: W,
++    sha: Sha256,
++    len: usize,
+ }
+ 
+-fn container_bytes(kr: &[u8], db_bytes: &[u8]) -> Result<Vec<u8>> {
+-    let mut out = Vec::with_capacity(MAGIC.len() + 12 + kr.len() + db_bytes.len());
+-    out.extend_from_slice(MAGIC);
+-    out.extend_from_slice(&(kr.len() as u32).to_be_bytes());
+-    out.extend_from_slice(kr);
+-    out.extend_from_slice(&(db_bytes.len() as u64).to_be_bytes());
+-    out.extend_from_slice(db_bytes);
+-    Ok(out)
++impl<W: Write> Write for HashWriter<W> {
++    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
++        let n = self.inner.write(buf)?;
++        self.sha.update(&buf[..n]);
++        self.len += n;
++        Ok(n)
++    }
++    fn flush(&mut self) -> std::io::Result<()> {
++        self.inner.flush()
++    }
++}
++
++/// Copies `from` into `to` through one `CHUNK`-sized buffer. Returns the bytes copied.
++fn copy_chunked(from: &mut impl Read, to: &mut impl Write) -> Result<u64> {
++    let mut buf = vec![0u8; CHUNK];
++    crate::test_seams::backup_buffer(buf.len());
++    let mut total = 0u64;
++    loop {
++        let n = from.read(&mut buf)?;
++        if n == 0 {
++            return Ok(total);
++        }
++        to.write_all(&buf[..n])?;
++        total += n as u64;
++    }
++}
++
++/// SHA-256 and length of a file, read in `CHUNK` pieces.
++fn hash_file(path: &Path) -> Result<(String, usize)> {
++    let mut w = HashWriter {
++        inner: std::io::sink(),
++        sha: Sha256::new(),
++        len: 0,
++    };
++    copy_chunked(&mut std::fs::File::open(path)?, &mut w)?;
++    Ok((hex_encode(&w.sha.finalize()), w.len))
++}
++
++/// Checks a `.trezbackup` file's structure without loading the database part: magic, keyring, and that the stated
++/// database length is exactly the rest of the file.
++fn check_container_file(path: &Path) -> Result<()> {
++    let bad = || CoreError::Invalid("not a valid TREZQORA backup file".into());
++    let mut f = std::fs::File::open(path)?;
++    let total = f.metadata()?.len();
++    let mut head = [0u8; MAGIC.len() + 4];
++    f.read_exact(&mut head).map_err(|_| bad())?;
++    if &head[..MAGIC.len()] != MAGIC {
++        return Err(bad());
++    }
++    let klen = u32::from_be_bytes(head[MAGIC.len()..].try_into().map_err(|_| bad())?) as usize;
++    if klen > MAX_KEYRING {
++        return Err(bad());
++    }
++    let mut kr = vec![0u8; klen];
++    f.read_exact(&mut kr).map_err(|_| bad())?;
++    Keyring::from_bytes(&kr)?;
++    let mut dl = [0u8; 8];
++    f.read_exact(&mut dl).map_err(|_| bad())?;
++    let dlen = u64::from_be_bytes(dl);
++    if (MAGIC.len() + 4 + klen + 8) as u64 + dlen != total {
++        return Err(bad());
++    }
++    Ok(())
+ }
+ 
+ /// Splits a `.trezbackup` into (recovery keyring, database bytes).
+@@ -68,23 +131,13 @@ pub fn parse_container(bytes: &[u8]) -> Result<(Keyring, &[u8])> {
+     Ok((Keyring::from_bytes(kr)?, dbb))
+ }
+ 
+-fn sha256_hex(b: &[u8]) -> String {
+-    hex_encode(&Sha256::digest(b))
+-}
+-
+ /// Consistent copy of the database. ONE backup step copies every page inside a single read snapshot, so a commit
+ /// made by the POS in the meantime can neither tear the copy nor restart it (a multi-step copy restarts whenever
+-/// another connection commits, which could starve a backup on a busy counter). The temporary file is encrypted
+-/// with the same key and is removed on every path.
+-fn snapshot_db(conn: &Connection, db_key: &[u8; 32], tmp: &Path) -> Result<Vec<u8>> {
+-    struct Cleanup<'a>(&'a Path);
+-    impl Drop for Cleanup<'_> {
+-        fn drop(&mut self) {
+-            let _ = std::fs::remove_file(self.0);
+-        }
+-    }
++/// another connection commits, which could starve a backup on a busy counter). The copy is encrypted with the same
++/// key and left at `tmp` (EA-06: never read into memory); the returned guard removes it on every path.
++fn snapshot_db<'a>(conn: &Connection, db_key: &[u8; 32], tmp: &'a Path) -> Result<Cleanup<'a>> {
+     let _ = std::fs::remove_file(tmp);
+-    let _cleanup = Cleanup(tmp);
++    let cleanup = Cleanup(tmp);
+     {
+         let mut dest = Connection::open(tmp)?;
+         dest.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex_encode(db_key)))?;
+@@ -99,23 +152,50 @@ fn snapshot_db(conn: &Connection, db_key: &[u8; 32], tmp: &Path) -> Result<Vec<u
+             std::thread::sleep(Duration::from_millis(50));
+         }
+     }
+-    Ok(std::fs::read(tmp)?)
++    Ok(cleanup)
+ }
+ 
+-fn write_verified(dir: &Path, name: &str, data: &[u8]) -> Result<(PathBuf, String)> {
++/// Removes the temporary snapshot when dropped.
++struct Cleanup<'a>(&'a Path);
++impl Drop for Cleanup<'_> {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_file(self.0);
++    }
++}
++
++/// EA-06: streams the container (header, keyring, then the snapshot file in chunks) to `dir/name.tmp`, flushes it to
++/// disk and renames it (EA-05), then re-reads the written file in chunks: its SHA-256 must equal what was written and
++/// its structure must parse. Returns (path, SHA-256, size).
++fn write_verified(dir: &Path, name: &str, kr: &[u8], snap: &Path) -> Result<(PathBuf, String, usize)> {
+     std::fs::create_dir_all(dir)?;
+     let final_path = dir.join(name);
+     let tmp = dir.join(format!("{name}.tmp"));
+-    // EA-05: flushed to disk before the rename, so a power cut never leaves a half-written backup under its real name.
+-    crate::util::write_durable(&final_path, &tmp, data)?;
+-    let back = std::fs::read(&final_path)?;
+-    let (want, got) = (sha256_hex(data), sha256_hex(&back));
+-    if want != got {
++    let mut db = std::fs::File::open(snap)?;
++    let db_len = db.metadata()?.len();
++    let mut w = HashWriter {
++        inner: std::io::BufWriter::with_capacity(CHUNK, std::fs::File::create(&tmp)?),
++        sha: Sha256::new(),
++        len: 0,
++    };
++    w.write_all(MAGIC)?;
++    w.write_all(&(kr.len() as u32).to_be_bytes())?;
++    w.write_all(kr)?;
++    w.write_all(&db_len.to_be_bytes())?;
++    if copy_chunked(&mut db, &mut w)? != db_len {
++        let _ = std::fs::remove_file(&tmp);
++        return Err(CoreError::Invalid("the database snapshot changed while it was copied".into()));
++    }
++    w.flush()?;
++    let (want, size) = (hex_encode(&w.sha.finalize()), w.len);
++    let file = w.inner.into_inner().map_err(|e| CoreError::from(e.into_error()))?;
++    crate::util::sync_and_rename(file, &tmp, &final_path)?;
++    let (got, got_len) = hash_file(&final_path)?;
++    if want != got || got_len != size {
+         let _ = std::fs::remove_file(&final_path);
+         return Err(CoreError::Invalid("backup verification failed: file differs after writing".into()));
+     }
+-    parse_container(&back)?;
+-    Ok((final_path, got))
++    check_container_file(&final_path)?;
++    Ok((final_path, got, size))
+ }
+ 
+ struct LogEntry<'a> {
+@@ -185,8 +265,9 @@ pub fn create_backup(
+     record_chain_anchors(conn, env, "BACKUP", now)?;
+     let head = audit_head_short(conn, env)?;
+     std::fs::create_dir_all(tmp_dir)?;
+-    let snap = snapshot_db(conn, db_key, &tmp_dir.join("snapshot.tmp"))?;
+-    let data = container(keyring, &snap)?;
++    let snap_path = tmp_dir.join("snapshot.tmp");
++    let _snap = snapshot_db(conn, db_key, &snap_path)?;
++    let kr = keyring.recovery_only().to_bytes()?;
+     let stamp: String = now.chars().filter(|c| c.is_ascii_digit()).collect(); // YYYYMMDDHHMMSS
+     let name = format!("trezqora_{}_{}_{}.{EXT}", &stamp[..8], &stamp[8..], head);
+ 
+@@ -194,8 +275,8 @@ pub fn create_backup(
+ 
+     let mut out = Vec::new();
+     for (layer, dir) in targets {
+-        match write_verified(&dir, &name, &data) {
+-            Ok((p, sha)) => {
++        match write_verified(&dir, &name, &kr, &snap_path) {
++            Ok((p, sha, size)) => {
+                 let ps = p.display().to_string();
+                 log_row(
+                     conn,
+@@ -203,7 +284,7 @@ pub fn create_backup(
+                     &LogEntry {
+                         layer,
+                         path: &ps,
+-                        size: data.len(),
++                        size,
+                         sha: &sha,
+                         ok: true,
+                         err: "",
+@@ -215,7 +296,7 @@ pub fn create_backup(
+                     path: ps,
+                     ok: true,
+                     error: String::new(),
+-                    size: data.len(),
++                    size,
+                     sha,
+                 });
+             }
+@@ -345,35 +426,37 @@ impl BackupJob {
+                 })
+                 .collect()
+         };
+-        let data = (|| -> Result<Vec<u8>> {
++        let snap_path = self.tmp_dir.join(format!("snapshot-{}.tmp", self.name));
++        let snap = (|| -> Result<Cleanup<'_>> {
+             let conn = self.read.open()?;
+-            let snap = snapshot_db(&conn, self.read.key(), &self.tmp_dir.join(format!("snapshot-{}.tmp", self.name)))?;
+-            container_bytes(&self.keyring_bytes, &snap)
++            snapshot_db(&conn, self.read.key(), &snap_path)
+         })();
+-        let data = match data {
+-            Ok(d) => d,
++        let _snap = match snap {
++            Ok(c) => c,
+             Err(e) => return fail_all(e.to_string()),
+         };
+         targets
+             .into_iter()
+-            .map(|(layer, dir)| match write_verified(&dir, &self.name, &data) {
+-                Ok((p, sha)) => BackupOutcome {
+-                    layer,
+-                    path: p.display().to_string(),
+-                    ok: true,
+-                    error: String::new(),
+-                    size: data.len(),
+-                    sha,
+-                },
+-                Err(e) => BackupOutcome {
+-                    layer,
+-                    path: dir.join(&self.name).display().to_string(),
+-                    ok: false,
+-                    error: e.to_string(),
+-                    size: 0,
+-                    sha: String::new(),
++            .map(
++                |(layer, dir)| match write_verified(&dir, &self.name, &self.keyring_bytes, &snap_path) {
++                    Ok((p, sha, size)) => BackupOutcome {
++                        layer,
++                        path: p.display().to_string(),
++                        ok: true,
++                        error: String::new(),
++                        size,
++                        sha,
++                    },
++                    Err(e) => BackupOutcome {
++                        layer,
++                        path: dir.join(&self.name).display().to_string(),
++                        ok: false,
++                        error: e.to_string(),
++                        size: 0,
++                        sha: String::new(),
++                    },
+                 },
+-            })
++            )
+             .collect()
+     }
+ 
+@@ -445,8 +528,7 @@ impl BackupJob {
+ /// (`just_written`) is present and still parses as a backup; never deletes `just_written` or the newest backup in the
+ /// folder; removes only files named like our backups; also removes stale `.tmp` leftovers from an interrupted run.
+ pub fn prune_dir_safe(dir: &Path, just_written: &str, keep_daily: usize, keep_monthly: usize) -> Result<usize> {
+-    let bytes = std::fs::read(dir.join(just_written))?;
+-    parse_container(&bytes)?; // unreadable newest file: keep everything
++    check_container_file(&dir.join(just_written))?; // unreadable newest file: keep everything (EA-06: streamed check)
+     let names: Vec<String> = std::fs::read_dir(dir)?
+         .filter_map(|e| e.ok())
+         .filter_map(|e| e.file_name().into_string().ok())
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index ed27895..627440d 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -81,6 +81,8 @@ mod tests_ea04_poison;
+ #[cfg(test)]
+ mod tests_ea05_durable;
+ #[cfg(test)]
++mod tests_ea06_stream;
++#[cfg(test)]
+ mod tests_ea07_idempotency;
+ #[cfg(test)]
+ mod tests_ea18_ct_eq;
+diff --git a/src-tauri/core/src/test_seams.rs b/src-tauri/core/src/test_seams.rs
+index 2b21e3a..244c6eb 100644
+--- a/src-tauri/core/src/test_seams.rs
++++ b/src-tauri/core/src/test_seams.rs
+@@ -29,6 +29,14 @@ pub(crate) fn durable_synced(_path: &std::path::Path) {}
+ #[cfg(test)]
+ pub(crate) use imp::{durable_synced, take_durable_synced};
+ 
++/// EA-06: called with the size of every in-memory buffer the backup write path fills with backup data.
++#[cfg(not(test))]
++#[inline(always)]
++pub(crate) fn backup_buffer(_len: usize) {}
++
++#[cfg(test)]
++pub(crate) use imp::{backup_buffer, take_backup_buffer_peak};
++
+ #[cfg(test)]
+ mod imp {
+     use std::cell::RefCell;
+@@ -77,6 +85,20 @@ mod imp {
+         static SYNCED: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
+     }
+ 
++    thread_local! {
++        // EA-06: the largest backup buffer seen on THIS thread.
++        static BUF_PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++    }
++
++    pub(crate) fn backup_buffer(len: usize) {
++        BUF_PEAK.with(|p| p.set(p.get().max(len)));
++    }
++
++    /// Tests only: the largest backup buffer on this thread since the last call.
++    pub(crate) fn take_backup_buffer_peak() -> usize {
++        BUF_PEAK.with(|p| p.replace(0))
++    }
++
+     pub(crate) fn durable_synced(path: &std::path::Path) {
+         SYNCED.with(|s| s.borrow_mut().push(path.to_path_buf()));
+     }
+diff --git a/src-tauri/core/src/tests_ea06_stream.rs b/src-tauri/core/src/tests_ea06_stream.rs
+new file mode 100644
+index 0000000..c4d1d10
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea06_stream.rs
+@@ -0,0 +1,61 @@
++//! EA-06 (enterprise audit): the backup is streamed to its destination in small chunks. It never holds the whole
++//! database in memory (at 100k bills the file was 256 MB; the counter PC has 4 GB). The written file is unchanged in
++//! format: it still parses, verifies and restores. All data is synthetic.
++use crate::backup::{self, BackupDirs};
++use crate::test_seams::take_backup_buffer_peak;
++use crate::tests_stage2::fx;
++use crate::util::Clock;
++
++const LIMIT: usize = 1024 * 1024; // no backup buffer may reach 1 MiB
++
++#[test]
++fn backup_never_holds_the_whole_database_in_memory() {
++    let f = fx();
++    // Grow the database well past the limit (a synthetic padding table in the same encrypted file).
++    let filler = "x".repeat(60_000);
++    f.ctx.conn.execute_batch("CREATE TABLE ea06_pad(x TEXT)").unwrap();
++    for i in 0..60i64 {
++        f.ctx
++            .conn
++            .execute("INSERT INTO ea06_pad(x) VALUES (?1)", [format!("{i}{filler}")])
++            .unwrap();
++    }
++    f.ctx.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
++    let db_size = std::fs::metadata(f.ctx.paths.db_path()).unwrap().len() as usize;
++    assert!(db_size > 2 * LIMIT, "test database must be larger than the limit: {db_size}");
++
++    let now = f.clock.now_utc();
++    let job = backup::prepare_job(
++        "MANUAL",
++        &f.ctx.conn,
++        &f.ctx.env,
++        &f.ctx.paths.db_path(),
++        &f.ctx.db_key,
++        &f.ctx.keyring,
++        BackupDirs {
++            local_dir: None,
++            fallback_dir: f._dir.path().join("fallback"),
++            usb_dir: Some(f._dir.path().join("usb")),
++            sync_dir: None,
++        },
++        &f.ctx.paths.tmp_dir(),
++        &now,
++    )
++    .unwrap();
++    std::fs::create_dir_all(f._dir.path().join("usb")).unwrap();
++    let _ = take_backup_buffer_peak();
++    let out = job.execute();
++    let peak = take_backup_buffer_peak();
++    assert!(out.len() == 2 && out.iter().all(|o| o.ok), "{out:?}");
++    assert!(peak < LIMIT, "largest backup buffer {peak} bytes (database {db_size} bytes)");
++
++    // Same format as before: parses, the SHA-256 recorded is the file's, and both copies are identical.
++    let a = std::fs::read(&out[0].path).unwrap();
++    let b = std::fs::read(&out[1].path).unwrap();
++    assert_eq!(a, b);
++    assert_eq!(out[0].size, a.len());
++    assert_eq!(out[0].sha, crate::util::hex_encode(&<sha2::Sha256 as sha2::Digest>::digest(&a)));
++    let (_kr, dbb) = backup::parse_container(&a).unwrap();
++    assert!(dbb.len() > 2 * LIMIT);
++    job.finish(&f.ctx.conn, &f.ctx.env, &out, &now).unwrap();
++}
+diff --git a/src-tauri/core/src/util.rs b/src-tauri/core/src/util.rs
+index 82b8681..1b5b5f5 100644
+--- a/src-tauri/core/src/util.rs
++++ b/src-tauri/core/src/util.rs
+@@ -35,11 +35,16 @@ pub fn hex_decode(s: &str) -> Result<Vec<u8>> {
+ /// flushed too (best effort). On Windows the rename itself is journaled by NTFS; folders cannot be fsynced there.
+ pub fn write_durable(path: &std::path::Path, tmp: &std::path::Path, data: &[u8]) -> Result<()> {
+     use std::io::Write;
+-    {
+-        let mut f = std::fs::File::create(tmp)?;
+-        f.write_all(data)?;
+-        f.sync_all()?;
+-    }
++    let mut f = std::fs::File::create(tmp)?;
++    f.write_all(data)?;
++    sync_and_rename(f, tmp, path)
++}
++
++/// EA-05 / EA-06: flushes an already written `tmp` file to disk (fsync), then renames it over `path` and flushes the
++/// folder entry (Unix, best effort).
++pub fn sync_and_rename(file: std::fs::File, tmp: &std::path::Path, path: &std::path::Path) -> Result<()> {
++    file.sync_all()?;
++    drop(file);
+     crate::test_seams::durable_synced(tmp);
+     std::fs::rename(tmp, path)?;
+     #[cfg(unix)]
+-- 
+2.43.0
+
+
+From 8a90b3673ce24f0bb3656b80caf2fb4f67088fef Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:56:05 +0000
+Subject: [PATCH 13/17] EA-20: scripted down migrations 5.2.4-5.2.9 with tested
+ rollback on data; older ones refused
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ .../migrations/down/0005_pos_drafts.down.sql  |   2 +
+ .../down/0006_perf_indexes.down.sql           |   5 +
+ .../down/0007_entitlements.down.sql           |   2 +
+ .../down/0008_immutability_guards.down.sql    |  11 ++
+ .../0009_supplier_return_pin_limit.down.sql   |   2 +
+ .../down/0010_sale_post_requests.down.sql     |   4 +
+ src-tauri/core/src/lib.rs                     |   2 +
+ src-tauri/core/src/migrations.rs              |  55 ++++++++
+ src-tauri/core/src/tests_ea20_rollback.rs     | 127 ++++++++++++++++++
+ 9 files changed, 210 insertions(+)
+ create mode 100644 src-tauri/core/migrations/down/0005_pos_drafts.down.sql
+ create mode 100644 src-tauri/core/migrations/down/0006_perf_indexes.down.sql
+ create mode 100644 src-tauri/core/migrations/down/0007_entitlements.down.sql
+ create mode 100644 src-tauri/core/migrations/down/0008_immutability_guards.down.sql
+ create mode 100644 src-tauri/core/migrations/down/0009_supplier_return_pin_limit.down.sql
+ create mode 100644 src-tauri/core/migrations/down/0010_sale_post_requests.down.sql
+ create mode 100644 src-tauri/core/src/tests_ea20_rollback.rs
+
+diff --git a/src-tauri/core/migrations/down/0005_pos_drafts.down.sql b/src-tauri/core/migrations/down/0005_pos_drafts.down.sql
+new file mode 100644
+index 0000000..15e0448
+--- /dev/null
++++ b/src-tauri/core/migrations/down/0005_pos_drafts.down.sql
+@@ -0,0 +1,2 @@
++-- Rollback of v5.2.4 (CP-30). Refused by Rust while any open bill draft exists, so no unposted bill is lost.
++DROP TABLE IF EXISTS pos_drafts;
+diff --git a/src-tauri/core/migrations/down/0006_perf_indexes.down.sql b/src-tauri/core/migrations/down/0006_perf_indexes.down.sql
+new file mode 100644
+index 0000000..af90dab
+--- /dev/null
++++ b/src-tauri/core/migrations/down/0006_perf_indexes.down.sql
+@@ -0,0 +1,5 @@
++-- Rollback of v5.2.5 (R0). No data loss; the same queries return the same rows, only more slowly.
++DROP INDEX IF EXISTS idx_movements_med_type_time;
++DROP INDEX IF EXISTS idx_invoices_created;
++DROP INDEX IF EXISTS idx_batches_medicine;
++DROP INDEX IF EXISTS idx_po_items_medicine;
+diff --git a/src-tauri/core/migrations/down/0007_entitlements.down.sql b/src-tauri/core/migrations/down/0007_entitlements.down.sql
+new file mode 100644
+index 0000000..1c30f62
+--- /dev/null
++++ b/src-tauri/core/migrations/down/0007_entitlements.down.sql
+@@ -0,0 +1,2 @@
++-- Rollback of v5.2.6 (R2-A). No data loss; the app keeps working on the signed licence, replay protection in the anchor.
++DROP TABLE IF EXISTS entitlement_state;
+diff --git a/src-tauri/core/migrations/down/0008_immutability_guards.down.sql b/src-tauri/core/migrations/down/0008_immutability_guards.down.sql
+new file mode 100644
+index 0000000..a9767de
+--- /dev/null
++++ b/src-tauri/core/migrations/down/0008_immutability_guards.down.sql
+@@ -0,0 +1,11 @@
++-- Rollback of v5.2.7 (F8). No data loss; Rust keeps its own checks.
++DROP TRIGGER IF EXISTS imm_po_upd;
++DROP TRIGGER IF EXISTS imm_po_del;
++DROP TRIGGER IF EXISTS imm_po_items_upd;
++DROP TRIGGER IF EXISTS imm_po_items_del;
++DROP TRIGGER IF EXISTS imm_count_upd;
++DROP TRIGGER IF EXISTS imm_count_del;
++DROP TRIGGER IF EXISTS imm_count_items_upd;
++DROP TRIGGER IF EXISTS imm_count_items_del;
++DROP TRIGGER IF EXISTS imm_recall_upd;
++DROP TRIGGER IF EXISTS imm_recall_del;
+diff --git a/src-tauri/core/migrations/down/0009_supplier_return_pin_limit.down.sql b/src-tauri/core/migrations/down/0009_supplier_return_pin_limit.down.sql
+new file mode 100644
+index 0000000..9bb6aed
+--- /dev/null
++++ b/src-tauri/core/migrations/down/0009_supplier_return_pin_limit.down.sql
+@@ -0,0 +1,2 @@
++-- Rollback of v5.2.8 (F4). The Owner's supplier-return PIN limit setting is dropped with its column.
++ALTER TABLE app_settings DROP COLUMN supplier_return_pin_above_paisa;
+diff --git a/src-tauri/core/migrations/down/0010_sale_post_requests.down.sql b/src-tauri/core/migrations/down/0010_sale_post_requests.down.sql
+new file mode 100644
+index 0000000..c163c4c
+--- /dev/null
++++ b/src-tauri/core/migrations/down/0010_sale_post_requests.down.sql
+@@ -0,0 +1,4 @@
++-- Rollback of v5.2.9 (EA-07). No posted record changes; posting then has only the screen's double-post guard.
++DROP TRIGGER IF EXISTS imm_sale_post_requests_upd;
++DROP TRIGGER IF EXISTS imm_sale_post_requests_del;
++DROP TABLE IF EXISTS sale_post_requests;
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index 627440d..8e708ca 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -89,6 +89,8 @@ mod tests_ea18_ct_eq;
+ #[cfg(test)]
+ mod tests_ea19_newer_db;
+ #[cfg(test)]
++mod tests_ea20_rollback;
++#[cfg(test)]
+ mod tests_ea30_prelogin_restore;
+ #[cfg(test)]
+ mod tests_ea35_mrp_warning;
+diff --git a/src-tauri/core/src/migrations.rs b/src-tauri/core/src/migrations.rs
+index df20afa..c8d54ef 100644
+--- a/src-tauri/core/src/migrations.rs
++++ b/src-tauri/core/src/migrations.rs
+@@ -21,6 +21,20 @@ const M0008: &str = include_str!("../migrations/0008_immutability_guards.sql");
+ const M0009: &str = include_str!("../migrations/0009_supplier_return_pin_limit.sql");
+ const M0010: &str = include_str!("../migrations/0010_sale_post_requests.sql");
+ 
++/// EA-20: scripted rollbacks, one per additive migration (`migrations/down/`). Migrations 5.2.0 to 5.2.3 have none on
++/// purpose: rolling them back would destroy the chain secret, LAN sync capture, held sync rows or chain heads.
++fn down_sql(version: &str) -> Option<&'static str> {
++    Some(match version {
++        "5.2.4" => include_str!("../migrations/down/0005_pos_drafts.down.sql"),
++        "5.2.5" => include_str!("../migrations/down/0006_perf_indexes.down.sql"),
++        "5.2.6" => include_str!("../migrations/down/0007_entitlements.down.sql"),
++        "5.2.7" => include_str!("../migrations/down/0008_immutability_guards.down.sql"),
++        "5.2.8" => include_str!("../migrations/down/0009_supplier_return_pin_limit.down.sql"),
++        "5.2.9" => include_str!("../migrations/down/0010_sale_post_requests.down.sql"),
++        _ => return None,
++    })
++}
++
+ pub fn all() -> Vec<Migration> {
+     let baseline: String = BASELINE
+         .lines()
+@@ -148,3 +162,44 @@ pub fn run(conn: &mut Connection, pre_migrate: &dyn Fn() -> Result<()>) -> Resul
+     }
+     Ok(done)
+ }
++
++/// EA-20: rolls back ONE migration, which must be the newest applied one (newest first, never out of order). A
++/// verified safety copy (`pre_rollback`) is taken first; if it fails nothing changes. The down script and the removal
++/// of its `schema_migrations` row run in one transaction. Refused for migrations without a safe rollback, and for
++/// 5.2.4 while an open bill draft exists. The next normal start applies the migration again.
++pub fn rollback_last(conn: &mut Connection, version: &str, pre_rollback: &dyn Fn() -> Result<()>) -> Result<()> {
++    let refuse = |m: String| Err(crate::CoreError::Invalid(m));
++    check_not_newer(conn)?;
++    let applied: Vec<String> = {
++        let mut st = conn.prepare("SELECT version FROM schema_migrations")?;
++        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
++        rows.collect::<std::result::Result<Vec<_>, _>>()?
++    };
++    let newest = all().into_iter().rev().find(|m| applied.iter().any(|a| a == m.version));
++    match newest {
++        Some(m) if m.version == version => {}
++        Some(m) => {
++            return refuse(format!(
++                "only the newest migration ({}) can be rolled back, not {version}",
++                m.version
++            ))
++        }
++        None => return refuse("no migration is applied".into()),
++    }
++    let Some(sql) = down_sql(version) else {
++        return refuse(format!("migration {version} cannot be rolled back: it would destroy data"));
++    };
++    if version == "5.2.4" {
++        let drafts: i64 = conn.query_row("SELECT count(*) FROM pos_drafts", [], |r| r.get(0))?;
++        if drafts > 0 {
++            return refuse("an open bill draft exists; post, hold or clear it before rolling back 5.2.4".into());
++        }
++    }
++    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
++    pre_rollback()?;
++    let tx = conn.transaction()?;
++    tx.execute_batch(sql)?;
++    tx.execute("DELETE FROM schema_migrations WHERE version = ?1", [version])?;
++    tx.commit()?;
++    Ok(())
++}
+diff --git a/src-tauri/core/src/tests_ea20_rollback.rs b/src-tauri/core/src/tests_ea20_rollback.rs
+new file mode 100644
+index 0000000..35efd33
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea20_rollback.rs
+@@ -0,0 +1,127 @@
++//! EA-20 (enterprise audit): every migration has a scripted rollback, tested here on a database with data. The
++//! additive migrations 5.2.4 to 5.2.9 roll back one at a time, newest first, after a verified safety copy; the
++//! schema then equals a database built only up to the previous version, every posted row is kept, and the forward
++//! migration applies again. Rollbacks that would destroy data (5.2.0 to 5.2.3: the chain secret, LAN sync, quarantine
++//! and chain heads; 5.2.4 while an open bill draft exists) are refused. All data is synthetic.
++use crate::migrations;
++use crate::tests_stage2::fx;
++use crate::tests_stage4::{line, medicine, open, sale, sell, stock};
++use rusqlite::Connection;
++use std::collections::BTreeSet;
++
++/// (type, name) of every schema object plus every table's columns: enough to tell two schemas apart.
++fn shape(c: &Connection) -> BTreeSet<String> {
++    let mut out = BTreeSet::new();
++    let objs: Vec<(String, String)> = {
++        let mut st = c
++            .prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")
++            .unwrap();
++        let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
++        r.map(|x| x.unwrap()).collect()
++    };
++    for (ty, name) in objs {
++        if ty == "table" {
++            let mut st = c.prepare(&format!("PRAGMA table_xinfo(\"{name}\")")).unwrap();
++            let cols: Vec<String> = st.query_map([], |r| r.get::<_, String>(1)).unwrap().map(|x| x.unwrap()).collect();
++            out.insert(format!("table {name} ({})", cols.join(",")));
++        } else {
++            out.insert(format!("{ty} {name}"));
++        }
++    }
++    out
++}
++
++/// A fresh database migrated only up to `upto` (inclusive).
++fn reference(upto: &str) -> BTreeSet<String> {
++    let c = crate::db::open_in_memory(&[5u8; 32]).unwrap();
++    for m in migrations::all() {
++        c.execute_batch(&m.sql).unwrap();
++        c.execute(
++            "INSERT OR IGNORE INTO schema_migrations(version, description) VALUES (?1, ?2)",
++            rusqlite::params![m.version, m.description],
++        )
++        .unwrap();
++        if m.version == upto {
++            break;
++        }
++    }
++    shape(&c)
++}
++
++fn count(c: &Connection, sql: &str) -> i64 {
++    c.query_row(sql, [], |r| r.get(0)).unwrap()
++}
++
++#[test]
++fn each_additive_migration_rolls_back_and_reapplies_on_a_database_with_data() {
++    let f = fx();
++    let med = medicine(&f, "Rollbackol", "TABLET", 0, false);
++    stock(&f, med, &[("RB-1", "12/28", 100, 0, 1_000, 2_000)]);
++    open(&f, &f.owner);
++    sell(&f, &f.owner, sale(vec![line(med, 3)])).unwrap();
++    let path = f.ctx.paths.db_path();
++    let key = *f.ctx.db_key;
++    let mut c = crate::db::open(&path, &key).unwrap();
++    let full = shape(&c);
++    let data = |c: &Connection| {
++        [
++            count(c, "SELECT count(*) FROM sales_invoices"),
++            count(c, "SELECT count(*) FROM audit_log"),
++            count(c, "SELECT count(*) FROM stock_movements"),
++            count(c, "SELECT count(*) FROM grns"),
++        ]
++    };
++    let before = data(&c);
++    let steps = [
++        ("5.2.9", "5.2.8"),
++        ("5.2.8", "5.2.7"),
++        ("5.2.7", "5.2.6"),
++        ("5.2.6", "5.2.5"),
++        ("5.2.5", "5.2.4"),
++        ("5.2.4", "5.2.3"),
++    ];
++    for (v, prev) in steps {
++        // Only the newest applied migration can be rolled back.
++        if v != "5.2.4" {
++            assert!(migrations::rollback_last(&mut c, "5.2.4", &|| Ok(())).is_err(), "out of order");
++        }
++        let copies = std::cell::Cell::new(0);
++        migrations::rollback_last(&mut c, v, &|| {
++            copies.set(copies.get() + 1);
++            crate::app::conn_checkpoint_copy(&path, &key, "2026-12-12 10:00:00")
++        })
++        .unwrap_or_else(|e| panic!("rollback {v}: {e}"));
++        assert_eq!(copies.get(), 1, "{v}: a verified safety copy is taken first");
++        assert_eq!(shape(&c), reference(prev), "{v}: schema equals a database built up to {prev}");
++        assert_eq!(data(&c), before, "{v}: posted data is kept");
++    }
++    // 5.2.3 and older would destroy data: refused, nothing changed.
++    let at_523 = shape(&c);
++    let e = migrations::rollback_last(&mut c, "5.2.3", &|| Ok(())).unwrap_err();
++    assert!(e.to_string().contains("cannot be rolled back"), "{e}");
++    assert_eq!(shape(&c), at_523);
++    // Forward again: every rolled-back migration re-applies and the schema is complete.
++    let again = migrations::run(&mut c, &|| Ok(())).unwrap();
++    assert_eq!(again, vec!["5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]);
++    assert_eq!(shape(&c), full);
++    assert_eq!(data(&c), before);
++}
++
++#[test]
++fn rollback_of_the_draft_table_is_refused_while_a_bill_draft_exists() {
++    let f = fx();
++    let path = f.ctx.paths.db_path();
++    let key = *f.ctx.db_key;
++    let mut c = crate::db::open(&path, &key).unwrap();
++    for v in ["5.2.9", "5.2.8", "5.2.7", "5.2.6", "5.2.5"] {
++        migrations::rollback_last(&mut c, v, &|| Ok(())).unwrap();
++    }
++    c.execute(
++        "INSERT INTO pos_drafts(counter_id, user_id, draft_json, updated_at) VALUES (1, 1, '{}', '2026-12-12 10:00:00')",
++        [],
++    )
++    .unwrap();
++    let e = migrations::rollback_last(&mut c, "5.2.4", &|| Ok(())).unwrap_err();
++    assert!(e.to_string().contains("open bill draft"), "{e}");
++    assert_eq!(count(&c, "SELECT count(*) FROM pos_drafts"), 1);
++}
+-- 
+2.43.0
+
+
+From b8a4fc685fe205b51d0bf6f22d5d112c5f6e4aec Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:59:21 +0000
+Subject: [PATCH 14/17] EA-17: command-layer permission coverage tests (every
+ command guarded or on a reviewed pre-login list; td_ctx refusals)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/src/lib.rs             |   3 +
+ src-tauri/src/tests_ea17_perm.rs | 167 +++++++++++++++++++++++++++++++
+ 2 files changed, 170 insertions(+)
+ create mode 100644 src-tauri/src/tests_ea17_perm.rs
+
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 91239e4..209b8db 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -9,6 +9,9 @@ mod single_instance;
+ mod state;
+ mod tv_cmd;
+ 
++#[cfg(test)]
++mod tests_ea17_perm;
++
+ use state::AppState;
+ use tauri::Manager;
+ 
+diff --git a/src-tauri/src/tests_ea17_perm.rs b/src-tauri/src/tests_ea17_perm.rs
+new file mode 100644
+index 0000000..c1cde8b
+--- /dev/null
++++ b/src-tauri/src/tests_ea17_perm.rs
+@@ -0,0 +1,167 @@
++//! EA-17: command-layer permission coverage, without a new dependency.
++//!
++//! Two layers:
++//! 1. Every `#[tauri::command]` in the command files must re-check the session in its own body
++//!    (`td_ctx`, `require_user`, `require_owner`), unless it is on the reviewed pre-login list
++//!    below, where each entry says what gates it instead. A new command without a guard fails here.
++//! 2. The shared gate `td_ctx` refuses when nobody is signed in, when the session is locked, and
++//!    when the system is not ready.
++use crate::commands::td_ctx;
++use crate::state::{AppState, Inner};
++use std::path::PathBuf;
++use trezqora_core::app::AppPaths;
++
++const SOURCES: [(&str, &str); 3] = [
++    ("commands.rs", include_str!("commands.rs")),
++    ("tv_cmd.rs", include_str!("tv_cmd.rs")),
++    ("settings_cmd.rs", include_str!("settings_cmd.rs")),
++];
++
++/// Session guards accepted in a command body.
++const GUARDS: [&str; 3] = ["td_ctx(", "require_user(", "require_owner("];
++
++/// Commands that run before sign-in or outside a session, each gated another way (reviewed for EA-17).
++const PRE_LOGIN: [(&str, &str); 13] = [
++    ("app_status", "read-only boot status, no records"),
++    (
++        "run_wizard",
++        "first-time setup only; refused once initialised or after an interrupted restore",
++    ),
++    ("login", "checks the user's PIN and lockout"),
++    ("logout", "only ends the current session"),
++    ("lock_session", "only locks the current session"),
++    ("unlock_session", "checks the signed-in user's PIN"),
++    ("recovery_challenge", "returns a challenge code only; no records"),
++    ("reset_owner_pin", "needs a vendor-signed recovery token"),
++    ("unlock_clock", "needs the Owner PIN and a vendor-signed token"),
++    (
++        "rehost_installation",
++        "only when boot is HardwareMismatch; needs a vendor-signed token",
++    ),
++    (
++        "restore_from_backup",
++        "pre-login restore: needs the backup password; warns and asks for confirmation",
++    ),
++    ("lan_discover", "lists shops on the network; no records"),
++    ("join_shop", "only when boot is NotSetup; needs the pairing code"),
++];
++
++/// (file, command name, body) for every `#[tauri::command]` function.
++fn commands() -> Vec<(&'static str, String, String)> {
++    let mut out = Vec::new();
++    for (file, src) in SOURCES {
++        let mut rest = src;
++        while let Some(i) = rest.find("#[tauri::command]") {
++            rest = &rest[i + "#[tauri::command]".len()..];
++            let fn_at = rest.find("fn ").expect("command without fn");
++            let name: String = rest[fn_at + 3..]
++                .chars()
++                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
++                .collect();
++            let open = rest.find('{').expect("command without body");
++            let mut depth = 0usize;
++            let mut end = open;
++            for (k, c) in rest[open..].char_indices() {
++                match c {
++                    '{' => depth += 1,
++                    '}' => {
++                        depth -= 1;
++                        if depth == 0 {
++                            end = open + k;
++                            break;
++                        }
++                    }
++                    _ => {}
++                }
++            }
++            out.push((file, name, rest[open..=end].to_string()));
++        }
++    }
++    out
++}
++
++#[test]
++fn every_command_rechecks_the_session_or_is_a_reviewed_pre_login_command() {
++    let all = commands();
++    assert!(all.len() >= 100, "parser found only {} commands", all.len());
++    let mut missing = Vec::new();
++    for (file, name, body) in &all {
++        let guarded = GUARDS.iter().any(|g| body.contains(g));
++        let reviewed = PRE_LOGIN.iter().any(|(n, _)| n == name);
++        if !guarded && !reviewed {
++            missing.push(format!("{file}:{name}"));
++        }
++    }
++    assert!(missing.is_empty(), "commands with no session check: {missing:?}");
++}
++
++#[test]
++fn the_pre_login_list_has_no_stale_entries() {
++    let all = commands();
++    for (n, why) in PRE_LOGIN {
++        assert!(!why.is_empty());
++        let found = all.iter().find(|(_, name, _)| name == n);
++        assert!(found.is_some(), "{n} is on the pre-login list but is not a command");
++    }
++}
++
++#[test]
++fn every_command_is_registered_with_tauri() {
++    let lib = include_str!("lib.rs");
++    for (file, name, _) in commands() {
++        let module = file.trim_end_matches(".rs");
++        assert!(
++            lib.contains(&format!("{module}::{name},")),
++            "{module}::{name} is not registered in lib.rs"
++        );
++    }
++}
++
++fn inner(name: &str) -> (PathBuf, Inner) {
++    let base = std::env::temp_dir().join(format!("trezqora-ea17-{name}-{}", std::process::id()));
++    let _ = std::fs::remove_dir_all(&base);
++    let paths = AppPaths {
++        data_dir: base.join("Data"),
++        anchor_dir: base.join("Anchor"),
++        fallback_backup_dir: base.join("Backups"),
++    };
++    (base, AppState::new(paths).0.into_inner().expect("fresh state"))
++}
++
++#[test]
++fn td_ctx_refuses_when_nobody_is_signed_in() {
++    let (base, g) = inner("nouser");
++    let e = td_ctx(&g).err().expect("must refuse");
++    assert!(e.contains("not logged in"), "{e}");
++    let _ = std::fs::remove_dir_all(base);
++}
++
++fn cashier() -> trezqora_core::auth::AuthUser {
++    trezqora_core::auth::AuthUser {
++        id: 2,
++        username: "cashier".into(),
++        full_name: "Test Cashier".into(),
++        role: trezqora_core::auth::Role::Cashier,
++        permissions: Default::default(),
++    }
++}
++
++#[test]
++fn td_ctx_refuses_a_locked_session() {
++    let (base, mut g) = inner("locked");
++    g.session.login(cashier());
++    g.session.lock();
++    let e = td_ctx(&g).err().expect("must refuse");
++    assert!(e.contains("session is locked"), "{e}");
++    let _ = std::fs::remove_dir_all(base);
++}
++
++#[test]
++fn td_ctx_refuses_when_the_system_is_not_ready() {
++    let (base, mut g) = inner("notready");
++    g.session.login(cashier());
++    assert!(g.ctx.is_none());
++    let e = td_ctx(&g).err().expect("must refuse");
++    assert!(e.contains("the system is not ready"), "{e}");
++    let _ = std::fs::remove_dir_all(base);
++}
+-- 
+2.43.0
+
+
+From df1e27495c1fd3630df8df24d0f335bfb1d74f55 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 08:01:53 +0000
+Subject: [PATCH 15/17] EA-37: shared mock parity cases checked by Rust and
+ vitest; mock refuses a malformed bill request id, no -0 rounding
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ src-tauri/core/src/lib.rs                |  2 +
+ src-tauri/core/src/tests_ea37_parity.rs  | 78 ++++++++++++++++++++++++
+ src-tauri/core/testdata/mock_parity.json | 26 ++++++++
+ src/lib/mock.parity.build.test.ts        | 31 ++++++++++
+ src/lib/mock.ts                          | 29 ++++++---
+ 5 files changed, 158 insertions(+), 8 deletions(-)
+ create mode 100644 src-tauri/core/src/tests_ea37_parity.rs
+ create mode 100644 src-tauri/core/testdata/mock_parity.json
+ create mode 100644 src/lib/mock.parity.build.test.ts
+
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index 8e708ca..061764c 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -97,6 +97,8 @@ mod tests_ea35_mrp_warning;
+ #[cfg(test)]
+ mod tests_ea36_interrupted_restore;
+ #[cfg(test)]
++mod tests_ea37_parity;
++#[cfg(test)]
+ mod tests_f1_self_return;
+ #[cfg(test)]
+ mod tests_f2_urgent;
+diff --git a/src-tauri/core/src/tests_ea37_parity.rs b/src-tauri/core/src/tests_ea37_parity.rs
+new file mode 100644
+index 0000000..5db0232
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea37_parity.rs
+@@ -0,0 +1,78 @@
++//! EA-37 (enterprise audit): the DEMO mock (`src/lib/mock.ts`) re-implements some rules for the browser preview.
++//! `testdata/mock_parity.json` holds shared cases: this file checks the real Rust rules on them, and
++//! `src/lib/mock.parity.build.test.ts` checks the mock on the same file, so a rule changed on one side only fails a test.
++//! All data is synthetic.
++use crate::grn::{self, MrpLine};
++use crate::money;
++use crate::pos::SaleInput;
++use crate::tests_stage2::fx;
++use crate::tests_stage4::{line, medicine, open, sale, sell, stock};
++use serde_json::Value;
++
++fn cases() -> Value {
++    serde_json::from_str(include_str!("../testdata/mock_parity.json")).expect("parity file is JSON")
++}
++
++fn rows(v: &Value) -> &Vec<Value> {
++    v.as_array().expect("array")
++}
++
++#[test]
++fn rupee_rounding_matches_the_shared_cases() {
++    let c = cases();
++    for r in rows(&c["rupeeRounding"]) {
++        let (p, d) = (r[0].as_i64().unwrap(), r[1].as_i64().unwrap());
++        assert_eq!(money::rupee_rounding_diff(p), d, "{p}");
++    }
++}
++
++#[test]
++fn format_paisa_matches_the_shared_cases() {
++    let c = cases();
++    for r in rows(&c["formatPaisa"]) {
++        assert_eq!(money::format_paisa(r[0].as_i64().unwrap()), r[1].as_str().unwrap());
++    }
++}
++
++#[test]
++fn the_mrp_warning_matches_the_shared_cases() {
++    let c = cases();
++    let brand = c["mrpWarning"]["brand"].as_str().unwrap();
++    for r in rows(&c["mrpWarning"]["cases"]) {
++        let (last, mrp) = (r[0].as_i64().unwrap(), r[1].as_i64().unwrap());
++        let f = fx();
++        let med = medicine(&f, brand, "TABLET", 0, false);
++        stock(&f, med, &[("PAR-1", "12/28", 10, 0, 1, last)]);
++        let got = grn::mrp_check(
++            &f.ctx,
++            &f.owner,
++            &[MrpLine {
++                medicine_id: med,
++                mrp_per_ea_paisa: mrp,
++            }],
++        )
++        .unwrap();
++        assert_eq!(got.first().map(String::as_str), r[2].as_str(), "{last} -> {mrp}");
++        assert!(got.len() <= 1);
++    }
++}
++
++#[test]
++fn the_bill_request_id_check_matches_the_shared_cases() {
++    let c = cases();
++    for r in rows(&c["requestId"]) {
++        let id = r[0].as_str().unwrap();
++        let f = fx();
++        let med = medicine(&f, "Parityid", "TABLET", 0, false);
++        stock(&f, med, &[("PID-1", "12/28", 10, 0, 1_000, 2_000)]);
++        open(&f, &f.owner);
++        let mut v = serde_json::to_value(sale(vec![line(med, 1)])).unwrap();
++        v["requestId"] = Value::String(id.into());
++        let input: SaleInput = serde_json::from_value(v).unwrap();
++        match (sell(&f, &f.owner, input), r[1].as_str()) {
++            (Ok(_), None) => {}
++            (Err(e), Some(want)) => assert_eq!(e.to_string(), want, "{id:?}"),
++            (got, want) => panic!("{id:?}: got {:?}, want {want:?}", got.map(|s| s.invoice_number)),
++        }
++    }
++}
+diff --git a/src-tauri/core/testdata/mock_parity.json b/src-tauri/core/testdata/mock_parity.json
+new file mode 100644
+index 0000000..8c07830
+--- /dev/null
++++ b/src-tauri/core/testdata/mock_parity.json
+@@ -0,0 +1,26 @@
++{
++  "_about": "EA-37: shared cases. Rust (core/src/tests_ea37_parity.rs) checks the real rules; vitest (src/lib/mock.parity.test.ts) checks the DEMO mock gives the same answers. Synthetic data only.",
++  "rupeeRounding": [[0, 0], [1, -1], [49, -49], [50, 50], [51, 49], [99, 1], [100, 0], [12345, -45], [12350, 50], [-1, 1], [-150, 50]],
++  "formatPaisa": [[0, "0.00"], [5, "0.05"], [100, "1.00"], [2000, "20.00"], [123456, "1234.56"]],
++  "mrpWarning": {
++    "brand": "Paritycheck",
++    "cases": [
++      [2000, 2400, null],
++      [2000, 1600, null],
++      [2000, 2401, "Paritycheck: MRP Rs 24.01 per EA is 20% above the last batch (Rs 20.00); check it before posting"],
++      [2000, 1599, "Paritycheck: MRP Rs 15.99 per EA is 20% below the last batch (Rs 20.00); check it before posting"],
++      [2000, 20000, "Paritycheck: MRP Rs 200.00 per EA is 900% above the last batch (Rs 20.00); check it before posting"],
++      [3, 7, "Paritycheck: MRP Rs 0.07 per EA is 133% above the last batch (Rs 0.03); check it before posting"],
++      [2000, 0, null]
++    ]
++  },
++  "requestId": [
++    ["", null],
++    ["   ", null],
++    ["short", "the bill request id is not valid; reopen the bill"],
++    ["1234567", "the bill request id is not valid; reopen the bill"],
++    ["12345678", null],
++    ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", null],
++    ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "the bill request id is not valid; reopen the bill"]
++  ]
++}
+diff --git a/src/lib/mock.parity.build.test.ts b/src/lib/mock.parity.build.test.ts
+new file mode 100644
+index 0000000..e77b287
+--- /dev/null
++++ b/src/lib/mock.parity.build.test.ts
+@@ -0,0 +1,31 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++import { PARITY } from "./mock";
++
++// EA-37 (enterprise audit): the DEMO mock re-implements some business rules for the browser preview. These cases are
++// shared with Rust (src-tauri/core/src/tests_ea37_parity.rs checks the real rules on the same file), so a rule that
++// changes on one side only fails a test. Synthetic data only.
++const cases = JSON.parse(readFileSync(new URL("../../src-tauri/core/testdata/mock_parity.json", import.meta.url), "utf8")) as {
++  rupeeRounding: [number, number][];
++  formatPaisa: [number, string][];
++  mrpWarning: { brand: string; cases: [number, number, string | null][] };
++  requestId: [string, string | null][];
++};
++
++describe("EA-37 DEMO mock parity with Rust", () => {
++  it("rounds to the rupee like money::rupee_rounding_diff", () => {
++    for (const [p, d] of cases.rupeeRounding) expect(PARITY.roundingDiff(p), String(p)).toBe(d);
++  });
++  it("formats paisa like money::format_paisa", () => {
++    for (const [p, s] of cases.formatPaisa) expect(PARITY.formatPaisa(p), String(p)).toBe(s);
++  });
++  it("warns about an MRP change like grn::mrp_check", () => {
++    for (const [last, mrp, want] of cases.mrpWarning.cases) {
++      expect(PARITY.mrpWarning(cases.mrpWarning.brand, mrp, last), `${last}->${mrp}`).toBe(want);
++    }
++  });
++  it("checks the bill request id like pos::post_sale", () => {
++    for (const [id, want] of cases.requestId) expect(PARITY.requestIdError(id), JSON.stringify(id)).toBe(want);
++  });
++});
+diff --git a/src/lib/mock.ts b/src/lib/mock.ts
+index 225c93c..8d93b70 100644
+--- a/src/lib/mock.ts
++++ b/src/lib/mock.ts
+@@ -25,7 +25,9 @@ const shopNow = () => shopDay(nowText());
+ const today = () => new Date().toISOString().slice(0, 10);
+ const pad = (n: number) => String(n).padStart(6, "0");
+ const halfUp = (num: number, den: number) => Math.floor((2 * num + den) / (2 * den));
+-const roundingDiff = (p: number) => { const r = ((p % 100) + 100) % 100; return r >= 50 ? 100 - r : -r; };
++const roundingDiff = (p: number) => { const r = ((p % 100) + 100) % 100; return r >= 50 ? 100 - r : 0 - r; }; // 0 - r: never -0
++/** Like Rust `money::format_paisa` (no thousands separator), for messages that mirror Rust text. */
++const formatPaisa = (p: number) => `${p < 0 ? "-" : ""}${Math.trunc(Math.abs(p) / 100)}.${String(Math.abs(p) % 100).padStart(2, "0")}`;
+ const money = (p: number) => `${p < 0 ? "-" : ""}${Math.trunc(Math.abs(p) / 100).toLocaleString("en-US")}.${String(Math.abs(p) % 100).padStart(2, "0")}`;
+ const addDays = (d: number) => new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10);
+ const daysLeft = (iso: string) => Math.round((Date.parse(iso) - Date.parse(today())) / 86_400_000);
+@@ -182,11 +184,18 @@ const draftTotal = (d: SaleIn) => { try { return quote({ ...d, payments: [] }).q
+ 
+ /** EA-07 parity: request ids already posted in this demo session (Rust keeps them in `sale_post_requests`). */
+ const POSTED_REQUESTS = new Map<string, string>();
++/** The refusal Rust gives for a malformed bill request id, or null when the id is acceptable (or absent). */
++const requestIdError = (rid: string): string | null => {
++  const t = rid.trim();
++  return t && (t.length < 8 || t.length > 64) ? "the bill request id is not valid; reopen the bill" : null;
++};
+ 
+ function postSale(a: Args) {
+   need("pos_sale");
+   const input = a.input as SaleIn;
+   const rid = (input.requestId ?? "").trim();
++  const bad = requestIdError(rid);
++  if (bad) fail(bad);
+   const prior = rid ? POSTED_REQUESTS.get(rid) : undefined;
+   if (prior) fail(`this bill was already posted as ${prior}; it was not posted again`);
+   const shift = requireShift();
+@@ -333,18 +342,19 @@ function expiryIso(s: string) {
+   return m ? t : fail(`expiry "${s}" is not MM/YY or YYYY-MM-DD`);
+ }
+ /** EA-35 parity with `grn::mrp_check`: more than 20 % from the last paid batch MRP is warned, never blocked. */
++function mrpWarning(brand: string, mrp: number, last: number): string | null {
++  if (mrp <= 0 || last <= 0) return null;
++  const diffBp = Math.trunc(((mrp - last) * 10_000) / last);
++  if (Math.abs(diffBp) <= 2_000) return null;
++  return `${brand}: MRP Rs ${formatPaisa(mrp)} per EA is ${Math.trunc(Math.abs(diffBp) / 100)}% ${diffBp > 0 ? "above" : "below"} the last batch (Rs ${formatPaisa(last)}); check it before posting`;
++}
+ function grnMrpCheck(a: Args) {
+   need("tm_grn");
+-  const rs = (p: number) => `${Math.trunc(p / 100)}.${String(p % 100).padStart(2, "0")}`; // as Rust money::format_paisa
+   const out: string[] = [];
+   for (const l of (a.lines ?? []) as { medicineId: number; mrpPerEaPaisa: number }[]) {
+-    if (l.mrpPerEaPaisa <= 0) continue;
+     const last = [...BATCHES].reverse().find((b) => b.medicineId === l.medicineId && !b.isFoc && b.mrpPerEaPaisa > 0);
+-    if (!last) continue;
+-    const diffBp = Math.trunc(((l.mrpPerEaPaisa - last.mrpPerEaPaisa) * 10_000) / last.mrpPerEaPaisa);
+-    if (Math.abs(diffBp) > 2_000) {
+-      out.push(`${medOf(l.medicineId).brandName}: MRP Rs ${rs(l.mrpPerEaPaisa)} per EA is ${Math.trunc(Math.abs(diffBp) / 100)}% ${diffBp > 0 ? "above" : "below"} the last batch (Rs ${rs(last.mrpPerEaPaisa)}); check it before posting`);
+-    }
++    const w = last ? mrpWarning(medOf(l.medicineId).brandName, l.mrpPerEaPaisa, last.mrpPerEaPaisa) : null;
++    if (w) out.push(w);
+   }
+   return out;
+ }
+@@ -927,3 +937,6 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
+   if (!h) throw `${NOT_SAVED} [${MOCK_MARKER}]`;
+   return h(args);
+ }
++
++/** EA-37: the pure rules the mock re-implements, checked against the same cases as Rust (mock.parity.build.test.ts). */
++export const PARITY = { roundingDiff, formatPaisa, mrpWarning, requestIdError };
+-- 
+2.43.0
+
+
+From 0a866f7c5f3fe4030eed2245084a06bd506aa4d8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 08:02:07 +0000
+Subject: [PATCH 16/17] DECISIONS: log the enterprise-audit fix decisions
+ (EA-03..EA-39)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ DECISIONS.md | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 3014152..dc65c9a 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -185,3 +185,11 @@
+ - 2026-12 (SAP-grade item 5, Owner approval 11 Dec 2026): one shared list (`DataTable.tsx`, `lib/table.ts`): filter, click-to-sort, totals row and "Save CSV" of the rows on screen, used by TS04 invoices, TI01 stock and the TI01 expiry / blocked batch lists; it shows and exports only the rows Rust returned for the user (cost columns only for the Owner), and a CSV text cell starting with = + - @ tab or CR gets a leading apostrophe (formula-injection guard). Other lists keep their own tables for now.
+ - 2026-12 (SAP-grade item 6, Owner approval 11 Dec 2026): a disabled post button now shows one short line saying what is missing (bill, customer return, shift closing, vouchers, PO save and approve, GRN, urgent GRN, supplier return, write-off, cycle-count approve), and Ctrl+S on an empty bill, an incomplete return or an incomplete closing shows that message instead of doing nothing. Display only; Rust still checks everything. TD01 already lists its problems and was left as is.
+ - 2026-12 (SAP-grade item 8, Owner approval 11 Dec 2026): the screen locks itself after 5 minutes with no key, mouse or touch, through the existing lock (same as Ctrl+L, Rust `lock`); the CP-30 draft is flushed first and the open bill stays under the Lock Shield. The unused `src/screens/moduleIcon.tsx` (imported nowhere) is deleted.
++- 2026-12 (enterprise-audit fixes, Owner approval 12 Dec 2026, EA-05): backup, keyring and anchor files are written to a temporary file, fsynced, renamed and (Unix) the folder fsynced; `keyring.json.bak` keeps the last good keyring and is read when `keyring.json` is missing or damaged. Windows rename has no write-through flag (no unsafe code, no new crate).
++- 2026-12 (EA-03, EA-04): `chain_health` runs on its own read-only connection off the app lock; a panic while the app lock is held rolls back any open transaction and, if that fails, stops the database with a restart message instead of a poisoned lock.
++- 2026-12 (EA-19, EA-36): a database or backup whose schema is newer than this app is refused; a missing keyring plus `*.pre-restore-*` files means an interrupted restore: start-up shows it and first-time setup is refused.
++- 2026-12 (EA-07): migration 5.2.9 adds the local, unsynced table `sale_post_requests`; the POS sends one request id per bill (8 to 64 characters) and a second post with the same id is refused with the invoice number already posted.
++- 2026-12 (EA-22, EA-30, EA-35): an F8 line cancel whose audit row fails keeps the line and shows the error; the pre-login restore shows a warning and needs a tick before it runs; a GRN MRP more than 20 % (2,000 bp, constant `grn::MRP_WARN_BP`) from the last paid batch MRP shows a warning that never blocks posting.
++- 2026-12 (EA-29, EA-39): the read-only runtime verifier adds control totals: invoice and return totals (A2), document vs stock movement quantities (A4), shift expected cash (A6), GRN totals vs paid lines vs supplier ledger (A7) and ledger party links; findings are reported, nothing is changed.
++- 2026-12 (EA-18, EA-06): MAC and row-hash compares are constant-time (`crypto::ct_eq`); the backup container is streamed in 64 KiB chunks (restore still reads the backup into memory).
++- 2026-12 (EA-20, EA-17, EA-37): migrations 5.2.4 to 5.2.9 have tested down scripts (`migrations::rollback_last`, newest only, refused for older versions and while a bill draft exists; not wired to any screen); a test fails if a Tauri command has no session check and is not on the reviewed pre-login list; shared cases in `core/testdata/mock_parity.json` keep the DEMO mock's rounding, MRP warning and request-id rules equal to Rust.
+-- 
+2.43.0
+
+
+From 11ee29d4631a35ddae6742f278753f8fb27043ea Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 08:04:36 +0000
+Subject: [PATCH 17/17] audit: LAST_RUN for the enterprise-audit fixes
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ audit/LAST_RUN.md | 52 ++++++++++++++++++++++++++++++++---------------
+ 1 file changed, 36 insertions(+), 16 deletions(-)
+
+diff --git a/audit/LAST_RUN.md b/audit/LAST_RUN.md
+index 4df3032..d823280 100644
+--- a/audit/LAST_RUN.md
++++ b/audit/LAST_RUN.md
+@@ -1,20 +1,40 @@
+-# LAST RUN: SAP-grade round (items 1-8), 11 Dec 2026
++# LAST RUN: enterprise-audit fixes (no-decision findings), 12 Dec 2026
+ 
+-Branch `claude/charming-babbage-us5z7a`, draft PR #35 (not merged). Patch `audit/sap-grade-round.patch` = commits b71b0b0..2072148 (9 commits), SHA-256 `1c514d2d730afeb894e67e6ca85260fbb032cde9d5e6bf71c7ad9042f19d54e5`.
++Branch `claude/modest-tesla-m8o6n8`, created from `origin/main` cfb0e2f599c40ceb3cc3a281098ca1e79f6c292f (clean tree). Draft PR, not merged. `claude/enterprise-audit` was only read (`audit/enterprise/FINDINGS_REGISTER.md`). Patch and SHA-256: see the end of this file.
++Every finding was re-checked on main before the change. RED = the new test run on the unfixed code; GREEN = the same test after the fix. "Compile error" means the API the test needs did not exist on main (the defect was the missing behaviour).
+ 
+-## Items
+-1. Speed (`core/src/tests_perf_scale.rs`). Full run `TZ_PERF_FULL=1` (release, Linux dev container, not the Owner PC): 100,000 medicines, 200,000 batches, 100,000 invoices. p95 ms: open 259, TD01 search 61, barcode scan 0.001, generic search 23, quote 5 lines 0.9, post bill 4.7, GRN 20 lines 106, TS04 today 4.0, TS04 all dates 2.9, TF04 365 days 752, Dashboard 26, stock radar 239, expiry 13, dead stock 150, backup prepare 3.7 / write 3,702 (off lock) / finish 193 (under lock), verifier 22,485 (off lock, clean). Every counter action is under 200 ms, so no product code changed. TF04 is the slowest report; two SQL rewrites were measured (CTE joins, per-day GROUP BY in SQL) and gave no gain (the time is SQLCipher page reads), so neither was kept. The new test bounds counter actions at 200 ms and TF04 at 1 s; a first red run with a 500 ms TF04 bound failed as expected (734 ms).
+-7. New-PC disaster recovery. Verified: Wizard had no restore; after a new-PC restore boot showed a dead end (licence WrongMachine mapped to Failed, rehost refused). Fix: Wizard "Restore from backup" (shared form), WrongMachine -> rehost screen (`src-tauri/src/state.rs` boot_result). Red first: state test failed without the mapping; newpc UI test failed on old Wizard. Whole path tested on a different machine ID (`tests_new_pc_restore.rs`): wrong code refused, restore, old licence refused, new licence rehost, sign-in, data present, RESTORE/REHOST audit rows, verifier ok. NOT possible: checking the offline vendor console's rehost token format, because the console and its documentation are not in this repo; Rust rehost takes a normal licence key (docs/ENTITLEMENT_CONTRACT.md).
+-2. Start screen: static screen in index.html before any script, then StartScreen until boot READY; sign-in only after. PowerShell probe kept (native WMI would need unsafe bindings; byte-identical machine ID unproven). No check removed.
+-3. Window opens maximized; sign-in scrolls inside its own box. The stray scrollbar was not reproduced in Chromium (12 sizes); needs the Owner's look on Windows.
+-4. Document flow (`core/src/docflow.rs`, command `doc_flow`, "Flow" buttons): read-only, rights checked per document in Rust, hidden documents counted not shown. Limit: payment allocations are never written by the app, so payments show no links.
+-5. Shared list (DataTable): filter, sort, totals, CSV with formula-injection guard; on TS04 invoices, TI01 stock, expiry and blocked batches. One existing source-shape assertion in `localtime.build.test.ts` was rewritten for the new markup (same intent, label and formatter checked together).
+-6. Blocked-post messages on bill, return, closing, vouchers, PO save/approve, GRN, urgent GRN, supplier return, write-off, cycle-count approve; Ctrl+S shows the reason.
+-8. Auto-lock after 5 idle minutes via the existing lock; draft flushed first, bill kept under the Lock Shield. Unused `src/screens/moduleIcon.tsx` deleted (no importer).
++## Findings
+ 
+-## Gates on 2072148
+-cargo fmt --all --check 0; cargo clippy --workspace --all-targets -D warnings 0; cargo test --workspace 0 (323 passed, 0 failed; full-scale perf run is opt-in and was run separately); npm run lint 0; npm test 0 (186 passed); npm run build 0. pkr_golden.txt unchanged.
+-NOT run: Windows build/installer, real Windows machine-ID check, GitHub CI result (pending at write time), manual UI walk-through in the desktop app.
++| ID | Status | BEFORE (main) | AFTER (branch) | Test(s) | RED (expected reason) | GREEN | Commit |
++|---|---|---|---|---|---|---|---|
++| EA-05 | fixed | core/src/keyring.rs:170, core/src/backup.rs:109 (write + rename, no fsync, no .bak) | core/src/util.rs:36 `write_durable`, core/src/keyring.rs:30 `bak_path` | tests_ea05_durable (4) | 4 failed: fsync list empty for anchor, keyring, backup; damaged keyring.json gave a JSON EOF error (no .bak fallback) | 4 passed | eb87cbb |
++| EA-03 | fixed | src/commands.rs:280 (chain_health under the app lock) | src/commands.rs:279, core/src/verifier.rs:332 `VerifyJob::chain_health` | tests_ea03_chain_health (2) | compile error E0599: no off-lock chain check | 2 passed (runs while a writer holds BEGIN IMMEDIATE) | 4605042 |
++| EA-04 | fixed | src/commands.rs:40 (poisoned lock = permanent "state is unavailable") | src/state.rs:43 `AppState::lock`, core/src/db.rs:90 `recover_after_panic` | tests_ea04_poison; app state `a_poisoned_state_lock_is_recovered_by_the_next_caller` | compile errors E0425/E0599: no recovery existed | passed | 59a50d4 |
++| EA-19 | fixed | core/src/migrations.rs:90 (`run` ignored unknown versions) | core/src/migrations.rs:109 `check_not_newer`, core/src/restore.rs:156 schema check | tests_ea19_newer_db (2) | `run` returned Ok([]) for schema 9.9.9; backup check passed with no schema check | 2 passed | 2119d13 |
++| EA-36 | fixed | src/state.rs:15 (missing keyring = NotSetup = Wizard) | core/src/app.rs:53 `interrupted_restore`, src/state.rs:110 | tests_ea36_interrupted_restore (2); app `an_interrupted_restore_is_not_shown_as_a_new_computer` | app test got NotSetup; core compile error E0425 | passed | c1291af |
++| EA-07 | fixed | core/src/pos.rs:622 (no idempotency) | core/src/pos.rs:637, migration 0010 (5.2.9) `sale_post_requests` | tests_ea07_idempotency (3, incl. upgrade of a database with data) | second post with the same id created INV-000002 | 3 passed | b1bfc32 |
++| EA-22 | fixed | src/screens/Ts01.tsx:217 (`.catch(() => undefined)`, line removed anyway) | src/lib/ts.ts:92 `cancelLogged`, src/screens/Ts01.tsx | src/lib/lineCancel.test.ts (2) | TypeError: cancelLogged is not a function | 2 passed | 04b5540 |
++| EA-30 | fixed | core/src/restore.rs:637, src/screens/Recovery.tsx:123 | core/src/restore.rs:644 WARNING text, src/screens/Recovery.tsx:130 tick | tests_ea30_prelogin_restore; restoreWarning.build.test.ts (2) | plain note without WARNING; vitest 2 failed (no warning, no tick) | passed | 8793efe |
++| EA-35 | fixed | core/src/grn.rs:418 (no MRP sanity check) | core/src/grn.rs:431 `mrp_check`, src/screens/Tm01.tsx:92 `MrpWarnings` | tests_ea35_mrp_warning (2) | compile errors E0432/E0425 | 2 passed | 1f734fa |
++| EA-29, EA-39 | fixed | core/src/verifier.rs:14 (only CHAIN, STOCK, PARTY_BALANCE) | core/src/verifier.rs:168 `control_totals` (TOTALS A2, MOVEMENTS A4, SHIFT A6, GRN A7, LINKS) | tests_reconcile ea29_* (5), ea39_* (1) | 5 tamper tests failed (no new kinds); clean-data test passed | 6 passed; first fix false-positived a full return with rounding (tests_seed), rule corrected | 4765512 |
++| EA-18 | fixed | core/src/anchor.rs:87, core/src/receipt.rs:34 (MACs compared with !=) | core/src/crypto.rs:11 `ct_eq`, also core/src/chain.rs:580 | tests_ea18_ct_eq (2) | compile error E0432 | 2 passed | a2c553a |
++| EA-06 | fixed | core/src/backup.rs:39 (container built in memory) | core/src/backup.rs:65 `copy_chunked`, :169 `write_verified` | tests_ea06_stream | largest buffer 4,341,921 bytes = whole 4,341,760-byte database (seam added first, no behaviour change) | peak under 1 MiB, two identical verified files | 502540b |
++| EA-20 | fixed | migration headers only had rollback notes in comments | core/src/migrations.rs:170 `rollback_last`, core/migrations/down/0005..0010 | tests_ea20_rollback (2) | compile error E0425 | 2 passed (shape equals reference, data kept, re-apply works; refused with an open draft) | 8a90b36 |
++| EA-17 | fixed (coverage) | src/commands.rs:433 `td_ctx` untested; no check that each command is guarded | src/tests_ea17_perm.rs (6) | same | no ungated command exists on main, so the tests passed first run; mutation RED: a temporary unguarded, unregistered command failed 2 tests ("no session check", "not registered"), then removed | 6 passed | b8a4fc6 |
++| EA-37 | fixed | src/lib/mock.ts:28 (rounding gave -0), mock postSale had no request-id check | src/lib/mock.ts:188 `requestIdError`, :942 `PARITY`; core/testdata/mock_parity.json | tests_ea37_parity (4, Rust); mock.parity.build.test.ts (4) | vitest 2 failed: `expected -0 to be +0`; `"short": expected null to be 'the bill request id is not valid…'` | Rust 4 passed, vitest 4 passed | df1e274 |
+ 
+-## Needs the Owner
+-Look at items 3 and 6 on the Windows PC; approve or reject TF04 at ~0.75 s for a year of 100k bills; vendor console rehost format check needs its documentation; merge decision. Item 9 not started (waits for the Owner).
++Decision lines: DECISIONS.md (commit 0a866f7). Existing migration-list tests were extended with "5.2.9" (no assertion removed). pkr_golden.txt SHA-256 955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0, unchanged.
++
++## Gates on 0a866f7 (code), rerun after this file
++cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (core 332 passed, 8 ignored pre-existing; app 22 passed; r2b0_pkr_baseline 9 passed, 3 ignored pre-existing); npm run lint 0; npm test 0 (47 files, 194 tests); npm run build 0.
++
++## NOT run or NOT testable here (Linux container)
++- Windows: fsync/rename durability (Windows rename has no write-through flag without unsafe code), Windows build and installer, the desktop UI walk-through (F8 error, restore tick, MRP warning bar).
++- Full-scale perf run (`TZ_PERF_FULL=1`): verifier with the new control totals not re-timed at 100k bills.
++- GitHub CI result: pending at write time.
++
++## Limits and risks
++- EA-06 covers writing the backup; restore still reads the whole backup into memory.
++- EA-20 `rollback_last` is a tested core function only; no screen or command calls it; migrations 5.2.0 to 5.2.3 are refused (would destroy data).
++- EA-17 guard check is a source-text check (td_ctx / require_user / require_owner), not a type-level proof; 13 pre-login commands are listed with reasons.
++- EA-35 threshold 20 % is a new constant (DECISIONS); EA-07 request id length is bytes in Rust and UTF-16 units in the mock (same for the UUIDs the screen sends).
+-- 
+2.43.0
+
