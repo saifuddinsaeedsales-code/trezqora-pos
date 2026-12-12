@@ -9,6 +9,9 @@ mod single_instance;
 mod state;
 mod tv_cmd;
 
+#[cfg(test)]
+mod tests_ea17_perm;
+
 use state::AppState;
 use tauri::Manager;
 
