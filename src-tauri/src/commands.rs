@@ -36,7 +36,7 @@ use trezqora_core::CoreError;
 pub(crate) type Cmd<T> = Result<T, String>;
 
 pub(crate) fn lock<'a>(s: &'a State<'_, AppState>) -> Cmd<std::sync::MutexGuard<'a, Inner>> {
-    s.0.lock().map_err(|_| "internal error: state is unavailable".to_string())
+    s.lock().map_err(|_| "internal error: state is unavailable".to_string())
 }
 
 pub(crate) fn err(e: CoreError) -> String {

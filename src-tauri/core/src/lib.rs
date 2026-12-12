@@ -77,6 +77,8 @@ mod tests_e2e;
 #[cfg(test)]
 mod tests_ea03_chain_health;
 #[cfg(test)]
+mod tests_ea04_poison;
+#[cfg(test)]
 mod tests_ea05_durable;
 #[cfg(test)]
 mod tests_f1_self_return;
