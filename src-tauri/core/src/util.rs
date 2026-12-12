@@ -35,11 +35,16 @@ pub fn hex_decode(s: &str) -> Result<Vec<u8>> {
 /// flushed too (best effort). On Windows the rename itself is journaled by NTFS; folders cannot be fsynced there.
 pub fn write_durable(path: &std::path::Path, tmp: &std::path::Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
-    {
-        let mut f = std::fs::File::create(tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
+    let mut f = std::fs::File::create(tmp)?;
+    f.write_all(data)?;
+    sync_and_rename(f, tmp, path)
+}
+
+/// EA-05 / EA-06: flushes an already written `tmp` file to disk (fsync), then renames it over `path` and flushes the
+/// folder entry (Unix, best effort).
+pub fn sync_and_rename(file: std::fs::File, tmp: &std::path::Path, path: &std::path::Path) -> Result<()> {
+    file.sync_all()?;
+    drop(file);
     crate::test_seams::durable_synced(tmp);
     std::fs::rename(tmp, path)?;
     #[cfg(unix)]

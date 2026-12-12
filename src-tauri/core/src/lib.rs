@@ -81,6 +81,8 @@ mod tests_ea04_poison;
 #[cfg(test)]
 mod tests_ea05_durable;
 #[cfg(test)]
+mod tests_ea06_stream;
+#[cfg(test)]
 mod tests_ea07_idempotency;
 #[cfg(test)]
 mod tests_ea18_ct_eq;

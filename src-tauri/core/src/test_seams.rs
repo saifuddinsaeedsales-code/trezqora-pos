@@ -29,6 +29,14 @@ pub(crate) fn durable_synced(_path: &std::path::Path) {}
 #[cfg(test)]
 pub(crate) use imp::{durable_synced, take_durable_synced};
 
+/// EA-06: called with the size of every in-memory buffer the backup write path fills with backup data.
+#[cfg(not(test))]
+#[inline(always)]
+pub(crate) fn backup_buffer(_len: usize) {}
+
+#[cfg(test)]
+pub(crate) use imp::{backup_buffer, take_backup_buffer_peak};
+
 #[cfg(test)]
 mod imp {
     use std::cell::RefCell;
@@ -75,6 +83,20 @@ mod imp {
     thread_local! {
         // EA-05: files flushed to disk on THIS thread, so parallel tests never see each other's writes.
         static SYNCED: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    thread_local! {
+        // EA-06: the largest backup buffer seen on THIS thread.
+        static BUF_PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(crate) fn backup_buffer(len: usize) {
+        BUF_PEAK.with(|p| p.set(p.get().max(len)));
+    }
+
+    /// Tests only: the largest backup buffer on this thread since the last call.
+    pub(crate) fn take_backup_buffer_peak() -> usize {
+        BUF_PEAK.with(|p| p.replace(0))
     }
 
     pub(crate) fn durable_synced(path: &std::path::Path) {

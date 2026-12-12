@@ -11,6 +11,7 @@ use crate::util::hex_encode;
 use crate::{CoreError, Result};
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -36,19 +37,81 @@ pub struct BackupOutcome {
     pub sha: String,
 }
 
-fn container(keyring: &Keyring, db_bytes: &[u8]) -> Result<Vec<u8>> {
-    let kr = keyring.recovery_only().to_bytes()?;
-    container_bytes(&kr, db_bytes)
+/// EA-06: bytes are streamed in pieces of this size; the backup never holds the whole database in memory.
+const CHUNK: usize = 64 * 1024;
+/// A keyring is a few KB; anything larger in a header is not one of our files.
+const MAX_KEYRING: usize = 1024 * 1024;
+
+/// Writes into `inner` while hashing and counting every byte.
+struct HashWriter<W: Write> {
+    inner: W,
+    sha: Sha256,
+    len: usize,
 }
 
-fn container_bytes(kr: &[u8], db_bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(MAGIC.len() + 12 + kr.len() + db_bytes.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&(kr.len() as u32).to_be_bytes());
-    out.extend_from_slice(kr);
-    out.extend_from_slice(&(db_bytes.len() as u64).to_be_bytes());
-    out.extend_from_slice(db_bytes);
-    Ok(out)
+impl<W: Write> Write for HashWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.sha.update(&buf[..n]);
+        self.len += n;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Copies `from` into `to` through one `CHUNK`-sized buffer. Returns the bytes copied.
+fn copy_chunked(from: &mut impl Read, to: &mut impl Write) -> Result<u64> {
+    let mut buf = vec![0u8; CHUNK];
+    crate::test_seams::backup_buffer(buf.len());
+    let mut total = 0u64;
+    loop {
+        let n = from.read(&mut buf)?;
+        if n == 0 {
+            return Ok(total);
+        }
+        to.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+}
+
+/// SHA-256 and length of a file, read in `CHUNK` pieces.
+fn hash_file(path: &Path) -> Result<(String, usize)> {
+    let mut w = HashWriter {
+        inner: std::io::sink(),
+        sha: Sha256::new(),
+        len: 0,
+    };
+    copy_chunked(&mut std::fs::File::open(path)?, &mut w)?;
+    Ok((hex_encode(&w.sha.finalize()), w.len))
+}
+
+/// Checks a `.trezbackup` file's structure without loading the database part: magic, keyring, and that the stated
+/// database length is exactly the rest of the file.
+fn check_container_file(path: &Path) -> Result<()> {
+    let bad = || CoreError::Invalid("not a valid TREZQORA backup file".into());
+    let mut f = std::fs::File::open(path)?;
+    let total = f.metadata()?.len();
+    let mut head = [0u8; MAGIC.len() + 4];
+    f.read_exact(&mut head).map_err(|_| bad())?;
+    if &head[..MAGIC.len()] != MAGIC {
+        return Err(bad());
+    }
+    let klen = u32::from_be_bytes(head[MAGIC.len()..].try_into().map_err(|_| bad())?) as usize;
+    if klen > MAX_KEYRING {
+        return Err(bad());
+    }
+    let mut kr = vec![0u8; klen];
+    f.read_exact(&mut kr).map_err(|_| bad())?;
+    Keyring::from_bytes(&kr)?;
+    let mut dl = [0u8; 8];
+    f.read_exact(&mut dl).map_err(|_| bad())?;
+    let dlen = u64::from_be_bytes(dl);
+    if (MAGIC.len() + 4 + klen + 8) as u64 + dlen != total {
+        return Err(bad());
+    }
+    Ok(())
 }
 
 /// Splits a `.trezbackup` into (recovery keyring, database bytes).
@@ -68,23 +131,13 @@ pub fn parse_container(bytes: &[u8]) -> Result<(Keyring, &[u8])> {
     Ok((Keyring::from_bytes(kr)?, dbb))
 }
 
-fn sha256_hex(b: &[u8]) -> String {
-    hex_encode(&Sha256::digest(b))
-}
-
 /// Consistent copy of the database. ONE backup step copies every page inside a single read snapshot, so a commit
 /// made by the POS in the meantime can neither tear the copy nor restart it (a multi-step copy restarts whenever
-/// another connection commits, which could starve a backup on a busy counter). The temporary file is encrypted
-/// with the same key and is removed on every path.
-fn snapshot_db(conn: &Connection, db_key: &[u8; 32], tmp: &Path) -> Result<Vec<u8>> {
-    struct Cleanup<'a>(&'a Path);
-    impl Drop for Cleanup<'_> {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(self.0);
-        }
-    }
+/// another connection commits, which could starve a backup on a busy counter). The copy is encrypted with the same
+/// key and left at `tmp` (EA-06: never read into memory); the returned guard removes it on every path.
+fn snapshot_db<'a>(conn: &Connection, db_key: &[u8; 32], tmp: &'a Path) -> Result<Cleanup<'a>> {
     let _ = std::fs::remove_file(tmp);
-    let _cleanup = Cleanup(tmp);
+    let cleanup = Cleanup(tmp);
     {
         let mut dest = Connection::open(tmp)?;
         dest.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex_encode(db_key)))?;
@@ -99,23 +152,50 @@ fn snapshot_db(conn: &Connection, db_key: &[u8; 32], tmp: &Path) -> Result<Vec<u
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    Ok(std::fs::read(tmp)?)
+    Ok(cleanup)
 }
 
-fn write_verified(dir: &Path, name: &str, data: &[u8]) -> Result<(PathBuf, String)> {
+/// Removes the temporary snapshot when dropped.
+struct Cleanup<'a>(&'a Path);
+impl Drop for Cleanup<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
+/// EA-06: streams the container (header, keyring, then the snapshot file in chunks) to `dir/name.tmp`, flushes it to
+/// disk and renames it (EA-05), then re-reads the written file in chunks: its SHA-256 must equal what was written and
+/// its structure must parse. Returns (path, SHA-256, size).
+fn write_verified(dir: &Path, name: &str, kr: &[u8], snap: &Path) -> Result<(PathBuf, String, usize)> {
     std::fs::create_dir_all(dir)?;
     let final_path = dir.join(name);
     let tmp = dir.join(format!("{name}.tmp"));
-    // EA-05: flushed to disk before the rename, so a power cut never leaves a half-written backup under its real name.
-    crate::util::write_durable(&final_path, &tmp, data)?;
-    let back = std::fs::read(&final_path)?;
-    let (want, got) = (sha256_hex(data), sha256_hex(&back));
-    if want != got {
+    let mut db = std::fs::File::open(snap)?;
+    let db_len = db.metadata()?.len();
+    let mut w = HashWriter {
+        inner: std::io::BufWriter::with_capacity(CHUNK, std::fs::File::create(&tmp)?),
+        sha: Sha256::new(),
+        len: 0,
+    };
+    w.write_all(MAGIC)?;
+    w.write_all(&(kr.len() as u32).to_be_bytes())?;
+    w.write_all(kr)?;
+    w.write_all(&db_len.to_be_bytes())?;
+    if copy_chunked(&mut db, &mut w)? != db_len {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(CoreError::Invalid("the database snapshot changed while it was copied".into()));
+    }
+    w.flush()?;
+    let (want, size) = (hex_encode(&w.sha.finalize()), w.len);
+    let file = w.inner.into_inner().map_err(|e| CoreError::from(e.into_error()))?;
+    crate::util::sync_and_rename(file, &tmp, &final_path)?;
+    let (got, got_len) = hash_file(&final_path)?;
+    if want != got || got_len != size {
         let _ = std::fs::remove_file(&final_path);
         return Err(CoreError::Invalid("backup verification failed: file differs after writing".into()));
     }
-    parse_container(&back)?;
-    Ok((final_path, got))
+    check_container_file(&final_path)?;
+    Ok((final_path, got, size))
 }
 
 struct LogEntry<'a> {
@@ -185,8 +265,9 @@ pub fn create_backup(
     record_chain_anchors(conn, env, "BACKUP", now)?;
     let head = audit_head_short(conn, env)?;
     std::fs::create_dir_all(tmp_dir)?;
-    let snap = snapshot_db(conn, db_key, &tmp_dir.join("snapshot.tmp"))?;
-    let data = container(keyring, &snap)?;
+    let snap_path = tmp_dir.join("snapshot.tmp");
+    let _snap = snapshot_db(conn, db_key, &snap_path)?;
+    let kr = keyring.recovery_only().to_bytes()?;
     let stamp: String = now.chars().filter(|c| c.is_ascii_digit()).collect(); // YYYYMMDDHHMMSS
     let name = format!("trezqora_{}_{}_{}.{EXT}", &stamp[..8], &stamp[8..], head);
 
@@ -194,8 +275,8 @@ pub fn create_backup(
 
     let mut out = Vec::new();
     for (layer, dir) in targets {
-        match write_verified(&dir, &name, &data) {
-            Ok((p, sha)) => {
+        match write_verified(&dir, &name, &kr, &snap_path) {
+            Ok((p, sha, size)) => {
                 let ps = p.display().to_string();
                 log_row(
                     conn,
@@ -203,7 +284,7 @@ pub fn create_backup(
                     &LogEntry {
                         layer,
                         path: &ps,
-                        size: data.len(),
+                        size,
                         sha: &sha,
                         ok: true,
                         err: "",
@@ -215,7 +296,7 @@ pub fn create_backup(
                     path: ps,
                     ok: true,
                     error: String::new(),
-                    size: data.len(),
+                    size,
                     sha,
                 });
             }
@@ -345,35 +426,37 @@ impl BackupJob {
                 })
                 .collect()
         };
-        let data = (|| -> Result<Vec<u8>> {
+        let snap_path = self.tmp_dir.join(format!("snapshot-{}.tmp", self.name));
+        let snap = (|| -> Result<Cleanup<'_>> {
             let conn = self.read.open()?;
-            let snap = snapshot_db(&conn, self.read.key(), &self.tmp_dir.join(format!("snapshot-{}.tmp", self.name)))?;
-            container_bytes(&self.keyring_bytes, &snap)
+            snapshot_db(&conn, self.read.key(), &snap_path)
         })();
-        let data = match data {
-            Ok(d) => d,
+        let _snap = match snap {
+            Ok(c) => c,
             Err(e) => return fail_all(e.to_string()),
         };
         targets
             .into_iter()
-            .map(|(layer, dir)| match write_verified(&dir, &self.name, &data) {
-                Ok((p, sha)) => BackupOutcome {
-                    layer,
-                    path: p.display().to_string(),
-                    ok: true,
-                    error: String::new(),
-                    size: data.len(),
-                    sha,
+            .map(
+                |(layer, dir)| match write_verified(&dir, &self.name, &self.keyring_bytes, &snap_path) {
+                    Ok((p, sha, size)) => BackupOutcome {
+                        layer,
+                        path: p.display().to_string(),
+                        ok: true,
+                        error: String::new(),
+                        size,
+                        sha,
+                    },
+                    Err(e) => BackupOutcome {
+                        layer,
+                        path: dir.join(&self.name).display().to_string(),
+                        ok: false,
+                        error: e.to_string(),
+                        size: 0,
+                        sha: String::new(),
+                    },
                 },
-                Err(e) => BackupOutcome {
-                    layer,
-                    path: dir.join(&self.name).display().to_string(),
-                    ok: false,
-                    error: e.to_string(),
-                    size: 0,
-                    sha: String::new(),
-                },
-            })
+            )
             .collect()
     }
 
@@ -445,8 +528,7 @@ impl BackupJob {
 /// (`just_written`) is present and still parses as a backup; never deletes `just_written` or the newest backup in the
 /// folder; removes only files named like our backups; also removes stale `.tmp` leftovers from an interrupted run.
 pub fn prune_dir_safe(dir: &Path, just_written: &str, keep_daily: usize, keep_monthly: usize) -> Result<usize> {
-    let bytes = std::fs::read(dir.join(just_written))?;
-    parse_container(&bytes)?; // unreadable newest file: keep everything
+    check_container_file(&dir.join(just_written))?; // unreadable newest file: keep everything (EA-06: streamed check)
     let names: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok())
         .filter_map(|e| e.file_name().into_string().ok())
