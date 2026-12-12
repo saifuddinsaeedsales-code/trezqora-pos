@@ -580,3 +580,173 @@ fn a7_each_grn_total_equals_its_supplier_ledger_credit_and_its_paid_lines_at_cos
     let all: i64 = rows.iter().map(|r| r.1).sum();
     assert_eq!(q(&f, &format!("SELECT current_balance_paisa FROM suppliers WHERE id = {sup}")), all);
 }
+
+// ------------------------------------------------------------------ EA-29 / EA-39: A2, A4, A6, A7 in the runtime verifier
+
+/// A seeded week (both tax modes) plus an opening-stock import, an urgent GRN with FOC, a credit sale and two closed
+/// shifts: every document kind the new verifier checks, posted through the normal Rust paths.
+fn seed_everything(inclusive: bool) -> Fx {
+    let mut f = fx();
+    let header = "Brand_Name,Generic_Formula,Strength,Company,Dosage_Form,Pack_Label,Storage_Temp,Strips_Per_Box,EA_Per_Strip,Ml_Per_Bottle,Rack_Location,Min_Stock_EA,Tax_Percent,Controlled_Drug,Barcode_1D,Default_Supplier,Opening_Batch,Opening_Expiry,Opening_Qty_EA,Opening_Cost_PKR,Opening_MRP_PKR";
+    let bytes =
+        format!("{header}\r\nOpenfen,Openol,500mg,X,TABLET,1x10,ROOM_15_25C,1,10,0,A-1,0,0,N,,,OP1,12/28,40,1.50,2.00").into_bytes();
+    let now = f.now();
+    let pv = td::import_preview(&f.ctx, &f.owner, "open.csv", &bytes, &now).unwrap();
+    assert!(pv.can_import, "{:?}", pv.rows);
+    td::import_commit(&mut f.ctx, &f.owner, OWNER_PIN, "open.csv", &bytes, &pv.file_digest, &now).unwrap();
+    seed_week(&f, inclusive);
+    let m = medicine(&f, "Urgentnine", "TABLET", 0, false);
+    let sup = q(&f, "SELECT id FROM suppliers WHERE name = 'Dist'");
+    crate::grn::post_urgent(
+        &f.ctx,
+        &f.owner,
+        &crate::grn::UrgentInput {
+            supplier_id: sup,
+            supplier_invoice_no: "LOCAL-9".into(),
+            lines: vec![crate::grn::UrgentLineInput {
+                medicine_id: m,
+                batch_number: "UN-1".into(),
+                expiry: "12/28".into(),
+                drap_serial: String::new(),
+                received_ea: 7,
+                received_foc_ea: 2,
+                cost_per_ea_paisa: 1_234,
+                mrp_per_ea_paisa: 2_000,
+            }],
+            owner_pin: String::new(),
+        },
+        &f.now(),
+    )
+    .unwrap();
+    let cust = crate::customers::create(
+        &f.ctx,
+        &f.owner,
+        &crate::customers::CustomerInput {
+            name: "Credit Demo".into(),
+            phone: "03000000099".into(),
+            cnic: String::new(),
+            credit_limit_paisa: 1_000_000,
+        },
+        &f.now(),
+    )
+    .unwrap();
+    let mut credit = sale(vec![line(m, 2)]);
+    credit.customer_id = Some(cust.id);
+    let total = crate::pos::quote(&f.ctx, &f.owner, &credit, &f.now()).unwrap().grand_total_paisa;
+    credit.payments = vec![crate::pos::PaymentInput {
+        channel: "CREDIT".into(),
+        amount_paisa: total,
+    }];
+    crate::pos::post_sale(&f.ctx, &f.owner, &credit, &f.now()).unwrap();
+    crate::shift::close(
+        &f.ctx,
+        &f.owner,
+        &crate::shift::CloseInput {
+            denominations: [("100".to_string(), 3)].into_iter().collect(),
+            ..Default::default()
+        },
+        &f.now(),
+    )
+    .unwrap();
+    f
+}
+
+fn kinds(f: &Fx) -> Vec<(String, String)> {
+    let r = verifier::verify(&f.ctx.conn, &f.ctx.env.chain_key).unwrap();
+    r.issues.into_iter().map(|i| (i.kind, i.detail)).collect()
+}
+
+fn has_kind(found: &[(String, String)], kind: &str, needle: &str) -> bool {
+    found.iter().any(|(k, d)| k == kind && d.contains(needle))
+}
+
+#[test]
+fn ea29_the_runtime_verifier_is_clean_on_real_documents_in_both_tax_modes() {
+    for inclusive in [true, false] {
+        let f = seed_everything(inclusive);
+        assert_eq!(q(&f, "SELECT count(*) FROM shifts WHERE status = 'CLOSED_LOCKED'"), 1);
+        assert_eq!(q(&f, "SELECT count(*) FROM stock_movements WHERE movement_type = 'OPENING_IN'"), 1);
+        assert!(kinds(&f).is_empty(), "inclusive={inclusive}: {:?}", kinds(&f));
+    }
+}
+
+#[test]
+fn ea29_a2_a_header_total_that_differs_from_its_lines_is_reported() {
+    let f = seed_everything(true);
+    let n: String = f
+        .ctx
+        .conn
+        .query_row("SELECT invoice_number FROM sales_invoices ORDER BY id LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    f.ctx
+        .conn
+        .execute_batch("DROP TRIGGER imm_inv_upd; UPDATE sales_invoices SET subtotal_paisa = subtotal_paisa + 1, discount_total_paisa = discount_total_paisa + 1 WHERE id = (SELECT MIN(id) FROM sales_invoices);")
+        .unwrap();
+    let r = kinds(&f);
+    assert!(has_kind(&r, "TOTALS", &n), "{r:?}");
+}
+
+#[test]
+fn ea29_a4_a_stock_movement_that_differs_from_its_document_is_reported() {
+    let f = seed_everything(true);
+    let n: String = f
+        .ctx
+        .conn
+        .query_row(
+            "SELECT ref_number FROM stock_movements WHERE movement_type = 'SALE_OUT' ORDER BY id LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    f.ctx
+        .conn
+        .execute_batch("DROP TRIGGER imm_move_upd; UPDATE stock_movements SET qty_ea = qty_ea - 1 WHERE id = (SELECT MIN(id) FROM stock_movements WHERE movement_type = 'SALE_OUT');")
+        .unwrap();
+    let r = kinds(&f);
+    assert!(has_kind(&r, "MOVEMENTS", &n), "{r:?}");
+}
+
+#[test]
+fn ea29_a6_a_closed_shift_whose_expected_totals_changed_is_reported() {
+    let f = seed_everything(true);
+    let id = q(&f, "SELECT id FROM shifts WHERE status = 'CLOSED_LOCKED'");
+    f.ctx
+        .conn
+        .execute_batch(
+            "DROP TRIGGER imm_shift_upd; UPDATE shifts SET expected_card_paisa = expected_card_paisa + 500 WHERE status = 'CLOSED_LOCKED';",
+        )
+        .unwrap();
+    let r = kinds(&f);
+    assert!(has_kind(&r, "SHIFT", &format!("shift {id}")), "{r:?}");
+}
+
+#[test]
+fn ea29_a7_a_grn_total_that_differs_from_its_lines_or_ledger_is_reported() {
+    let f = seed_everything(true);
+    let n: String = f
+        .ctx
+        .conn
+        .query_row(
+            "SELECT grn_number FROM grns WHERE grn_number LIKE 'GRN-0%' ORDER BY id LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    f.ctx
+        .conn
+        .execute_batch("DROP TRIGGER imm_grn_upd; UPDATE grns SET total_cost_paisa = total_cost_paisa + 1 WHERE id = (SELECT MIN(id) FROM grns WHERE grn_number LIKE 'GRN-0%');")
+        .unwrap();
+    let r = kinds(&f);
+    assert!(has_kind(&r, "GRN", &n), "{r:?}");
+}
+
+#[test]
+fn ea39_a_ledger_row_whose_party_does_not_exist_is_reported() {
+    let f = seed_everything(true);
+    f.ctx
+        .conn
+        .execute_batch("DROP TRIGGER imm_ple_upd; UPDATE party_ledger_entries SET party_id = 987654 WHERE id = (SELECT MIN(id) FROM party_ledger_entries WHERE party_type = 'CUSTOMER');")
+        .unwrap();
+    let r = kinds(&f);
+    assert!(has_kind(&r, "LINKS", "987654"), "{r:?}");
+}
