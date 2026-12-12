@@ -25,7 +25,9 @@ const shopNow = () => shopDay(nowText());
 const today = () => new Date().toISOString().slice(0, 10);
 const pad = (n: number) => String(n).padStart(6, "0");
 const halfUp = (num: number, den: number) => Math.floor((2 * num + den) / (2 * den));
-const roundingDiff = (p: number) => { const r = ((p % 100) + 100) % 100; return r >= 50 ? 100 - r : -r; };
+const roundingDiff = (p: number) => { const r = ((p % 100) + 100) % 100; return r >= 50 ? 100 - r : 0 - r; }; // 0 - r: never -0
+/** Like Rust `money::format_paisa` (no thousands separator), for messages that mirror Rust text. */
+const formatPaisa = (p: number) => `${p < 0 ? "-" : ""}${Math.trunc(Math.abs(p) / 100)}.${String(Math.abs(p) % 100).padStart(2, "0")}`;
 const money = (p: number) => `${p < 0 ? "-" : ""}${Math.trunc(Math.abs(p) / 100).toLocaleString("en-US")}.${String(Math.abs(p) % 100).padStart(2, "0")}`;
 const addDays = (d: number) => new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10);
 const daysLeft = (iso: string) => Math.round((Date.parse(iso) - Date.parse(today())) / 86_400_000);
@@ -182,11 +184,18 @@ const draftTotal = (d: SaleIn) => { try { return quote({ ...d, payments: [] }).q
 
 /** EA-07 parity: request ids already posted in this demo session (Rust keeps them in `sale_post_requests`). */
 const POSTED_REQUESTS = new Map<string, string>();
+/** The refusal Rust gives for a malformed bill request id, or null when the id is acceptable (or absent). */
+const requestIdError = (rid: string): string | null => {
+  const t = rid.trim();
+  return t && (t.length < 8 || t.length > 64) ? "the bill request id is not valid; reopen the bill" : null;
+};
 
 function postSale(a: Args) {
   need("pos_sale");
   const input = a.input as SaleIn;
   const rid = (input.requestId ?? "").trim();
+  const bad = requestIdError(rid);
+  if (bad) fail(bad);
   const prior = rid ? POSTED_REQUESTS.get(rid) : undefined;
   if (prior) fail(`this bill was already posted as ${prior}; it was not posted again`);
   const shift = requireShift();
@@ -333,18 +342,19 @@ function expiryIso(s: string) {
   return m ? t : fail(`expiry "${s}" is not MM/YY or YYYY-MM-DD`);
 }
 /** EA-35 parity with `grn::mrp_check`: more than 20 % from the last paid batch MRP is warned, never blocked. */
+function mrpWarning(brand: string, mrp: number, last: number): string | null {
+  if (mrp <= 0 || last <= 0) return null;
+  const diffBp = Math.trunc(((mrp - last) * 10_000) / last);
+  if (Math.abs(diffBp) <= 2_000) return null;
+  return `${brand}: MRP Rs ${formatPaisa(mrp)} per EA is ${Math.trunc(Math.abs(diffBp) / 100)}% ${diffBp > 0 ? "above" : "below"} the last batch (Rs ${formatPaisa(last)}); check it before posting`;
+}
 function grnMrpCheck(a: Args) {
   need("tm_grn");
-  const rs = (p: number) => `${Math.trunc(p / 100)}.${String(p % 100).padStart(2, "0")}`; // as Rust money::format_paisa
   const out: string[] = [];
   for (const l of (a.lines ?? []) as { medicineId: number; mrpPerEaPaisa: number }[]) {
-    if (l.mrpPerEaPaisa <= 0) continue;
     const last = [...BATCHES].reverse().find((b) => b.medicineId === l.medicineId && !b.isFoc && b.mrpPerEaPaisa > 0);
-    if (!last) continue;
-    const diffBp = Math.trunc(((l.mrpPerEaPaisa - last.mrpPerEaPaisa) * 10_000) / last.mrpPerEaPaisa);
-    if (Math.abs(diffBp) > 2_000) {
-      out.push(`${medOf(l.medicineId).brandName}: MRP Rs ${rs(l.mrpPerEaPaisa)} per EA is ${Math.trunc(Math.abs(diffBp) / 100)}% ${diffBp > 0 ? "above" : "below"} the last batch (Rs ${rs(last.mrpPerEaPaisa)}); check it before posting`);
-    }
+    const w = last ? mrpWarning(medOf(l.medicineId).brandName, l.mrpPerEaPaisa, last.mrpPerEaPaisa) : null;
+    if (w) out.push(w);
   }
   return out;
 }
@@ -927,3 +937,6 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
   if (!h) throw `${NOT_SAVED} [${MOCK_MARKER}]`;
   return h(args);
 }
+
+/** EA-37: the pure rules the mock re-implements, checked against the same cases as Rust (mock.parity.build.test.ts). */
+export const PARITY = { roundingDiff, formatPaisa, mrpWarning, requestIdError };
