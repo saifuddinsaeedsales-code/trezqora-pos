@@ -1,20 +1,31 @@
-# LAST RUN: SAP-grade round (items 1-8), 11 Dec 2026
+# LAST RUN: CI installer smoke check audit (Option A), 12 Dec 2026
 
-Branch `claude/charming-babbage-us5z7a`, draft PR #35 (not merged). Patch `audit/sap-grade-round.patch` = commits b71b0b0..2072148 (9 commits), SHA-256 `1c514d2d730afeb894e67e6ca85260fbb032cde9d5e6bf71c7ad9042f19d54e5`.
+Branch `claude/ci-smoke-audit-1797063434` from `origin/main` cfb0e2f (clean tree). Draft PR, not merged. No `workflow_dispatch` run was started (Owner decision c). Patch and SHA-256: end of this file.
 
-## Items
-1. Speed (`core/src/tests_perf_scale.rs`). Full run `TZ_PERF_FULL=1` (release, Linux dev container, not the Owner PC): 100,000 medicines, 200,000 batches, 100,000 invoices. p95 ms: open 259, TD01 search 61, barcode scan 0.001, generic search 23, quote 5 lines 0.9, post bill 4.7, GRN 20 lines 106, TS04 today 4.0, TS04 all dates 2.9, TF04 365 days 752, Dashboard 26, stock radar 239, expiry 13, dead stock 150, backup prepare 3.7 / write 3,702 (off lock) / finish 193 (under lock), verifier 22,485 (off lock, clean). Every counter action is under 200 ms, so no product code changed. TF04 is the slowest report; two SQL rewrites were measured (CTE joins, per-day GROUP BY in SQL) and gave no gain (the time is SQLCipher page reads), so neither was kept. The new test bounds counter actions at 200 ms and TF04 at 1 s; a first red run with a 500 ms TF04 bound failed as expected (734 ms).
-7. New-PC disaster recovery. Verified: Wizard had no restore; after a new-PC restore boot showed a dead end (licence WrongMachine mapped to Failed, rehost refused). Fix: Wizard "Restore from backup" (shared form), WrongMachine -> rehost screen (`src-tauri/src/state.rs` boot_result). Red first: state test failed without the mapping; newpc UI test failed on old Wizard. Whole path tested on a different machine ID (`tests_new_pc_restore.rs`): wrong code refused, restore, old licence refused, new licence rehost, sign-in, data present, RESTORE/REHOST audit rows, verifier ok. NOT possible: checking the offline vendor console's rehost token format, because the console and its documentation are not in this repo; Rust rehost takes a normal licence key (docs/ENTITLEMENT_CONTRACT.md).
-2. Start screen: static screen in index.html before any script, then StartScreen until boot READY; sign-in only after. PowerShell probe kept (native WMI would need unsafe bindings; byte-identical machine ID unproven). No check removed.
-3. Window opens maximized; sign-in scrolls inside its own box. The stray scrollbar was not reproduced in Chromium (12 sizes); needs the Owner's look on Windows.
-4. Document flow (`core/src/docflow.rs`, command `doc_flow`, "Flow" buttons): read-only, rights checked per document in Rust, hidden documents counted not shown. Limit: payment allocations are never written by the app, so payments show no links.
-5. Shared list (DataTable): filter, sort, totals, CSV with formula-injection guard; on TS04 invoices, TI01 stock, expiry and blocked batches. One existing source-shape assertion in `localtime.build.test.ts` was rewritten for the new markup (same intent, label and formatter checked together).
-6. Blocked-post messages on bill, return, closing, vouchers, PO save/approve, GRN, urgent GRN, supplier return, write-off, cycle-count approve; Ctrl+S shows the reason.
-8. Auto-lock after 5 idle minutes via the existing lock; draft flushed first, bill kept under the Lock Shield. Unused `src/screens/moduleIcon.tsx` deleted (no importer).
+## Audit of the existing smoke check (main cfb0e2f)
+- Last main run 48835748351 (11 Dec 2026): installer job passed; self-test MissingApp and ExitEarly failed as expected; real run: installed, app running after 30 s (window "TREZQORA"), closed, uninstalled, program files and registry entry gone.
+- The same log shows `persist-credentials: true` on checkout: the job token stayed in `.git/config` for every later step (in the installer job that token has `contents: write`).
+- The script printed "remaining (kept by design)" but listed nothing, and never checked that the shop data folder survives uninstall: an uninstaller that deleted `%LOCALAPPDATA%\TREZQORA\Data` would still have passed. DECISIONS (CI installer smoke check line) claims the data is kept; that was not proven.
+- Checked and fine: binary name, install folder lookup, self-test expectations, cleanup in `finally`, release token only on `v*` tags, `default-members` makes `cargo test` cover the core crate.
 
-## Gates on 2072148
-cargo fmt --all --check 0; cargo clippy --workspace --all-targets -D warnings 0; cargo test --workspace 0 (323 passed, 0 failed; full-scale perf run is opt-in and was run separately); npm run lint 0; npm test 0 (186 passed); npm run build 0. pkr_golden.txt unchanged.
-NOT run: Windows build/installer, real Windows machine-ID check, GitHub CI result (pending at write time), manual UI walk-through in the desktop app.
+## Changes
+| Item | BEFORE (cfb0e2f) | AFTER | Test | RED | GREEN | Commit |
+|---|---|---|---|---|---|---|
+| Token left in git config | .github/workflows/ci.yml:25, :73, :97 (checkout, default persist-credentials true) | ci.yml:27, :77, :103 `persist-credentials: false` | src/lib/ciSmoke.build.test.ts "never leaves the job token in the git config of a checkout" | failed: checkout `v4` not followed by `with: persist-credentials: false` | passed | e1aa3ee |
+| Permissions | top-level `contents: read`; installer `contents: write` (ci.yml:95) | unchanged; write kept only in installer (ci.yml:99), needed by tauri-action to upload the draft release on `v*` tags | "is read-only by default", "raises contents to write only in the installer job" | passed first run (already correct; guards against regression) | passed | e1aa3ee |
+| Data kept on uninstall not checked | .github/scripts/installer-smoke.ps1:138-149 | installer-smoke.ps1:22-24 (`$DataDir`, `$DataMarker`), :142-146 marker written, :154 fail if gone, :169-171 marker removed in `finally` | "puts a marker in the shop data folder before uninstalling", "fails when uninstall removed the shop data folder" | 2 failed: no `$DataMarker` in the script | passed | e1aa3ee |
+| Status lines | CLAUDE.md:41-42 (items 3 and 4 open) | CLAUDE.md:41-42 DONE | - | - | - | bba95a8 |
 
-## Needs the Owner
-Look at items 3 and 6 on the Windows PC; approve or reject TF04 at ~0.75 s for a year of 100k bills; vendor console rehost format check needs its documentation; merge decision. Item 9 not started (waits for the Owner).
+DECISIONS.md: one line (CI smoke audit), commit bba95a8.
+
+## Gates on bba95a8
+cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (app 14, core 300 passed, 8 ignored pre-existing; r2b0_pkr_baseline 9 passed, 3 ignored pre-existing); npm run lint 0; npm test 0 (45 files, 191 tests); npm run build 0. ci.yml parsed with a YAML parser: three checkouts with `persist-credentials: false`, `contents: write` only on the installer job. pkr_golden.txt unchanged.
+
+## NOT run
+- The PowerShell script was not executed (no Windows here, no PowerShell installed); the new marker check is proven only when the installer job runs on main after merge. The tests above read the files as text.
+- No self-test case proves the new data check fails on a fault: that needs one more line in the ci.yml self-test list, which this PR may not change (Owner limit).
+- GitHub CI: at the last attempt (PR #37) jobs were not started because of the account's billing / spending limit.
+
+## Risks
+- If the Tauri uninstaller does delete the data folder, main CI turns red after merge: that would be a real data-loss defect, found before launch.
+- The installer job still gets `contents: write` on main builds and on a manual run of any branch (job permissions cannot depend on the ref without splitting the job, which this PR may not do); with `persist-credentials: false` the token is no longer written to disk.
