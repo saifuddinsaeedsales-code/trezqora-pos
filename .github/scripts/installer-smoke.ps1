@@ -19,6 +19,9 @@ $Product = 'TREZQORA'
 $ProcName = 'trezqora-app'
 $ExeName = "$ProcName.exe"
 $DefaultDir = Join-Path $env:LOCALAPPDATA $Product
+# The app keeps the shop's database here (src-tauri/src/state.rs resolve_paths), inside the default install folder.
+$DataDir = Join-Path $DefaultDir 'Data'
+$DataMarker = Join-Path $DataDir 'smoke-keep.txt'
 $UninstallKeys = @(
     "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
     "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
@@ -86,6 +89,7 @@ function Invoke-Uninstall([string]$dir) {
 
 $installDir = $DefaultDir
 $installed = $false
+$dataDirMade = $false
 $code = 0
 try {
     Step "fault injection: $Fault"
@@ -135,18 +139,26 @@ try {
     if (Get-Process -Name $ProcName -ErrorAction SilentlyContinue) { Fail 'app is still running after close' }
     Step 'app closed'
 
+    # 5. A synthetic marker stands in for the shop's data: uninstall must keep it.
+    $dataDirMade = -not (Test-Path -LiteralPath $DataDir)
+    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    Set-Content -LiteralPath $DataMarker -Value 'TREZQORA smoke test marker (synthetic)'
+    Step "data marker written: $DataMarker"
+
     # 5. Silent uninstall, then the program files must be gone.
     if (-not (Invoke-Uninstall $installDir)) { Fail "uninstaller missing in $installDir" }
     $installed = $false
     $left = @($ExeName, 'uninstall.exe') | Where-Object { Test-Path (Join-Path $installDir $_) }
     if ($left) { Fail "program files still present after uninstall: $($left -join ', ')" }
     if (Get-UninstallEntry) { Fail 'uninstall entry still in the registry after uninstall' }
+    if (-not (Test-Path -LiteralPath $DataMarker -PathType Leaf)) { Fail 'uninstall removed the shop data folder (data marker gone)' }
+    Step 'data marker kept after uninstall'
     if (Test-Path $installDir) {
         # The shop's data lives in %LOCALAPPDATA%\TREZQORA\Data; the uninstaller keeps it by design.
         Step "remaining (kept by design, not program files):"
         Get-ChildItem -Path $installDir -Force | ForEach-Object { Write-Host "  $($_.Name)" }
     }
-    Step 'PASS: install, app present, running after wait, closed, uninstalled, program files removed'
+    Step 'PASS: install, app present, running after wait, closed, uninstalled, program files removed, data kept'
 }
 catch {
     Write-Host $_.Exception.Message
@@ -154,6 +166,10 @@ catch {
 }
 finally {
     Stop-App
+    if (Test-Path -LiteralPath $DataMarker) { Remove-Item -LiteralPath $DataMarker -Force -ErrorAction SilentlyContinue }
+    if ($dataDirMade -and (Test-Path -LiteralPath $DataDir) -and -not (Get-ChildItem -LiteralPath $DataDir -Force)) {
+        Remove-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
+    }
     if ($installed) {
         try { [void](Invoke-Uninstall $installDir) } catch { Write-Host "cleanup uninstall failed: $($_.Exception.Message)" }
     }
