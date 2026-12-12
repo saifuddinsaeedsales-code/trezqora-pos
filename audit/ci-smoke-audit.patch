@@ -1,0 +1,270 @@
+From e1aa3eeeb7976dcbbc345a352010566c208507f0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 08:19:28 +0000
+Subject: [PATCH 1/3] CI smoke audit: persist-credentials false on every
+ checkout; smoke check fails if uninstall removes the shop data folder
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ .github/scripts/installer-smoke.ps1 | 18 ++++++++++-
+ .github/workflows/ci.yml            |  6 ++++
+ src/lib/ciSmoke.build.test.ts       | 46 +++++++++++++++++++++++++++++
+ 3 files changed, 69 insertions(+), 1 deletion(-)
+ create mode 100644 src/lib/ciSmoke.build.test.ts
+
+diff --git a/.github/scripts/installer-smoke.ps1 b/.github/scripts/installer-smoke.ps1
+index 49870a4..7ba129d 100644
+--- a/.github/scripts/installer-smoke.ps1
++++ b/.github/scripts/installer-smoke.ps1
+@@ -19,6 +19,9 @@ $Product = 'TREZQORA'
+ $ProcName = 'trezqora-app'
+ $ExeName = "$ProcName.exe"
+ $DefaultDir = Join-Path $env:LOCALAPPDATA $Product
++# The app keeps the shop's database here (src-tauri/src/state.rs resolve_paths), inside the default install folder.
++$DataDir = Join-Path $DefaultDir 'Data'
++$DataMarker = Join-Path $DataDir 'smoke-keep.txt'
+ $UninstallKeys = @(
+     "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
+     "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
+@@ -86,6 +89,7 @@ function Invoke-Uninstall([string]$dir) {
+ 
+ $installDir = $DefaultDir
+ $installed = $false
++$dataDirMade = $false
+ $code = 0
+ try {
+     Step "fault injection: $Fault"
+@@ -135,18 +139,26 @@ try {
+     if (Get-Process -Name $ProcName -ErrorAction SilentlyContinue) { Fail 'app is still running after close' }
+     Step 'app closed'
+ 
++    # 5. A synthetic marker stands in for the shop's data: uninstall must keep it.
++    $dataDirMade = -not (Test-Path -LiteralPath $DataDir)
++    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
++    Set-Content -LiteralPath $DataMarker -Value 'TREZQORA smoke test marker (synthetic)'
++    Step "data marker written: $DataMarker"
++
+     # 5. Silent uninstall, then the program files must be gone.
+     if (-not (Invoke-Uninstall $installDir)) { Fail "uninstaller missing in $installDir" }
+     $installed = $false
+     $left = @($ExeName, 'uninstall.exe') | Where-Object { Test-Path (Join-Path $installDir $_) }
+     if ($left) { Fail "program files still present after uninstall: $($left -join ', ')" }
+     if (Get-UninstallEntry) { Fail 'uninstall entry still in the registry after uninstall' }
++    if (-not (Test-Path -LiteralPath $DataMarker -PathType Leaf)) { Fail 'uninstall removed the shop data folder (data marker gone)' }
++    Step 'data marker kept after uninstall'
+     if (Test-Path $installDir) {
+         # The shop's data lives in %LOCALAPPDATA%\TREZQORA\Data; the uninstaller keeps it by design.
+         Step "remaining (kept by design, not program files):"
+         Get-ChildItem -Path $installDir -Force | ForEach-Object { Write-Host "  $($_.Name)" }
+     }
+-    Step 'PASS: install, app present, running after wait, closed, uninstalled, program files removed'
++    Step 'PASS: install, app present, running after wait, closed, uninstalled, program files removed, data kept'
+ }
+ catch {
+     Write-Host $_.Exception.Message
+@@ -154,6 +166,10 @@ catch {
+ }
+ finally {
+     Stop-App
++    if (Test-Path -LiteralPath $DataMarker) { Remove-Item -LiteralPath $DataMarker -Force -ErrorAction SilentlyContinue }
++    if ($dataDirMade -and (Test-Path -LiteralPath $DataDir) -and -not (Get-ChildItem -LiteralPath $DataDir -Force)) {
++        Remove-Item -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue
++    }
+     if ($installed) {
+         try { [void](Invoke-Uninstall $installDir) } catch { Write-Host "cleanup uninstall failed: $($_.Exception.Message)" }
+     }
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 48ed5aa..6060322 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -23,6 +23,8 @@ jobs:
+     timeout-minutes: 45
+     steps:
+       - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
+ 
+       - uses: actions/setup-node@v4
+         with:
+@@ -71,6 +73,8 @@ jobs:
+     timeout-minutes: 20
+     steps:
+       - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-node@v4
+         with:
+           node-version: 20
+@@ -95,6 +99,8 @@ jobs:
+       contents: write
+     steps:
+       - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-node@v4
+         with:
+           node-version: 20
+diff --git a/src/lib/ciSmoke.build.test.ts b/src/lib/ciSmoke.build.test.ts
+new file mode 100644
+index 0000000..ee47361
+--- /dev/null
++++ b/src/lib/ciSmoke.build.test.ts
+@@ -0,0 +1,46 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++
++const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
++
++// CI installer smoke check audit (roadmap item 3). These read the workflow and the smoke script as text; the real
++// proof is the Windows installer job on main. Synthetic marker text only, no shop data.
++describe("CI workflow permissions", () => {
++  const ci = read("../../.github/workflows/ci.yml");
++  const jobs = ci.slice(ci.indexOf("\njobs:"));
++
++  it("is read-only by default", () => {
++    expect(ci.slice(0, ci.indexOf("\njobs:"))).toMatch(/\npermissions:\n\s+contents: read\n/);
++  });
++
++  it("never leaves the job token in the git config of a checkout", () => {
++    const checkouts = jobs.split("uses: actions/checkout@").slice(1);
++    expect(checkouts.length).toBe(3);
++    for (const c of checkouts) expect(c.slice(0, 120)).toMatch(/^v\d+\n\s+with:\n\s+persist-credentials: false\n/);
++  });
++
++  it("raises contents to write only in the installer job (release upload on v* tags)", () => {
++    const writes = jobs.match(/contents: write/g) ?? [];
++    expect(writes.length).toBe(1);
++    const installer = jobs.slice(jobs.indexOf("\n  installer:"));
++    expect(installer).toContain("contents: write");
++    expect(jobs.slice(0, jobs.indexOf("\n  installer:"))).not.toContain("contents: write");
++  });
++});
++
++describe("installer smoke script", () => {
++  const ps = read("../../.github/scripts/installer-smoke.ps1");
++  const afterUninstall = ps.slice(ps.indexOf("# 5. Silent uninstall"));
++
++  it("puts a marker in the shop data folder before uninstalling", () => {
++    const before = ps.slice(0, ps.indexOf("# 5. Silent uninstall"));
++    expect(before).toMatch(/\$DataMarker = Join-Path \$DataDir /);
++    expect(before).toMatch(/Set-Content -LiteralPath \$DataMarker/);
++  });
++
++  it("fails when uninstall removed the shop data folder", () => {
++    expect(afterUninstall).toMatch(/if \(-not \(Test-Path -LiteralPath \$DataMarker -PathType Leaf\)\) \{ Fail 'uninstall removed the shop data folder/);
++    expect(afterUninstall.indexOf("$DataMarker")).toBeLessThan(afterUninstall.indexOf("Step 'PASS:"));
++  });
++});
+-- 
+2.43.0
+
+
+From bba95a8b2392556910632da5d93b4e2c1e53a851 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 08:19:28 +0000
+Subject: [PATCH 2/3] CLAUDE.md: roadmap items 3 and 4 done; DECISIONS: CI
+ smoke audit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ CLAUDE.md    | 4 ++--
+ DECISIONS.md | 1 +
+ 2 files changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 71ba791..854811f 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -38,8 +38,8 @@ security, testing). The Owner is not a programmer.
+ Roadmap, one item at a time:
+ 1. Flaky lan_net test: DONE (PR #25). M1, M2, M3: DONE.
+ 2. M4 (docs/PRINCIPLES_GAP_REPORT.md): DONE.
+-3. CI installer smoke check
+-4. Start-up tax-mode consistency check ("C2"; target test in `src-tauri/core/tests/r2b0_pkr_baseline.rs`)
++3. CI installer smoke check: DONE (`.github/scripts/installer-smoke.ps1`, passed on main 11 Dec 2026; audited 12 Dec 2026).
++4. Start-up tax-mode consistency check ("C2"): DONE (F5; target test in `src-tauri/core/tests/r2b0_pkr_baseline.rs` runs always).
+ 5. Vendor PUBLIC key and keygen compatibility with `docs/ENTITLEMENT_CONTRACT.md` (public key only; never create or request a private key)
+ 6. FBR integration decision: FBR is an optional module; safety gates DONE (11 Dec 2026, switch-on refused until a connector exists). Building a connector is not approved.
+ 7. Cashier and Owner manuals, Windows test checklist
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 3014152..3d08af4 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -185,3 +185,4 @@
+ - 2026-12 (SAP-grade item 5, Owner approval 11 Dec 2026): one shared list (`DataTable.tsx`, `lib/table.ts`): filter, click-to-sort, totals row and "Save CSV" of the rows on screen, used by TS04 invoices, TI01 stock and the TI01 expiry / blocked batch lists; it shows and exports only the rows Rust returned for the user (cost columns only for the Owner), and a CSV text cell starting with = + - @ tab or CR gets a leading apostrophe (formula-injection guard). Other lists keep their own tables for now.
+ - 2026-12 (SAP-grade item 6, Owner approval 11 Dec 2026): a disabled post button now shows one short line saying what is missing (bill, customer return, shift closing, vouchers, PO save and approve, GRN, urgent GRN, supplier return, write-off, cycle-count approve), and Ctrl+S on an empty bill, an incomplete return or an incomplete closing shows that message instead of doing nothing. Display only; Rust still checks everything. TD01 already lists its problems and was left as is.
+ - 2026-12 (SAP-grade item 8, Owner approval 11 Dec 2026): the screen locks itself after 5 minutes with no key, mouse or touch, through the existing lock (same as Ctrl+L, Rust `lock`); the CP-30 draft is flushed first and the open bill stays under the Lock Shield. The unused `src/screens/moduleIcon.tsx` (imported nowhere) is deleted.
++- 2026-12 (CI smoke audit, Owner decision 12 Dec 2026, Option A): every `actions/checkout` sets `persist-credentials: false` (the job token is no longer left in `.git/config`); the workflow stays `contents: read` and only the installer job keeps `contents: write`, which tauri-action needs to upload a draft release on `v*` tags. The smoke script writes a synthetic marker in `%LOCALAPPDATA%\TREZQORA\Data` before the silent uninstall and fails if it is gone afterwards (until now "data kept on uninstall" was claimed but not checked); the marker is removed at the end. No new action, no pinning, no other workflow change; proven on Windows only when the installer job runs on main.
+-- 
+2.43.0
+
+
+From 1e2836465e7d2d42a95efd4af556a1308d1b657a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 08:23:15 +0000
+Subject: [PATCH 3/3] audit: LAST_RUN for the CI smoke audit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVpJBkwBd29fGSNUbcU
+---
+ audit/LAST_RUN.md | 43 +++++++++++++++++++++++++++----------------
+ 1 file changed, 27 insertions(+), 16 deletions(-)
+
+diff --git a/audit/LAST_RUN.md b/audit/LAST_RUN.md
+index 4df3032..ec0895c 100644
+--- a/audit/LAST_RUN.md
++++ b/audit/LAST_RUN.md
+@@ -1,20 +1,31 @@
+-# LAST RUN: SAP-grade round (items 1-8), 11 Dec 2026
++# LAST RUN: CI installer smoke check audit (Option A), 12 Dec 2026
+ 
+-Branch `claude/charming-babbage-us5z7a`, draft PR #35 (not merged). Patch `audit/sap-grade-round.patch` = commits b71b0b0..2072148 (9 commits), SHA-256 `1c514d2d730afeb894e67e6ca85260fbb032cde9d5e6bf71c7ad9042f19d54e5`.
++Branch `claude/ci-smoke-audit-1797063434` from `origin/main` cfb0e2f (clean tree). Draft PR, not merged. No `workflow_dispatch` run was started (Owner decision c). Patch and SHA-256: end of this file.
+ 
+-## Items
+-1. Speed (`core/src/tests_perf_scale.rs`). Full run `TZ_PERF_FULL=1` (release, Linux dev container, not the Owner PC): 100,000 medicines, 200,000 batches, 100,000 invoices. p95 ms: open 259, TD01 search 61, barcode scan 0.001, generic search 23, quote 5 lines 0.9, post bill 4.7, GRN 20 lines 106, TS04 today 4.0, TS04 all dates 2.9, TF04 365 days 752, Dashboard 26, stock radar 239, expiry 13, dead stock 150, backup prepare 3.7 / write 3,702 (off lock) / finish 193 (under lock), verifier 22,485 (off lock, clean). Every counter action is under 200 ms, so no product code changed. TF04 is the slowest report; two SQL rewrites were measured (CTE joins, per-day GROUP BY in SQL) and gave no gain (the time is SQLCipher page reads), so neither was kept. The new test bounds counter actions at 200 ms and TF04 at 1 s; a first red run with a 500 ms TF04 bound failed as expected (734 ms).
+-7. New-PC disaster recovery. Verified: Wizard had no restore; after a new-PC restore boot showed a dead end (licence WrongMachine mapped to Failed, rehost refused). Fix: Wizard "Restore from backup" (shared form), WrongMachine -> rehost screen (`src-tauri/src/state.rs` boot_result). Red first: state test failed without the mapping; newpc UI test failed on old Wizard. Whole path tested on a different machine ID (`tests_new_pc_restore.rs`): wrong code refused, restore, old licence refused, new licence rehost, sign-in, data present, RESTORE/REHOST audit rows, verifier ok. NOT possible: checking the offline vendor console's rehost token format, because the console and its documentation are not in this repo; Rust rehost takes a normal licence key (docs/ENTITLEMENT_CONTRACT.md).
+-2. Start screen: static screen in index.html before any script, then StartScreen until boot READY; sign-in only after. PowerShell probe kept (native WMI would need unsafe bindings; byte-identical machine ID unproven). No check removed.
+-3. Window opens maximized; sign-in scrolls inside its own box. The stray scrollbar was not reproduced in Chromium (12 sizes); needs the Owner's look on Windows.
+-4. Document flow (`core/src/docflow.rs`, command `doc_flow`, "Flow" buttons): read-only, rights checked per document in Rust, hidden documents counted not shown. Limit: payment allocations are never written by the app, so payments show no links.
+-5. Shared list (DataTable): filter, sort, totals, CSV with formula-injection guard; on TS04 invoices, TI01 stock, expiry and blocked batches. One existing source-shape assertion in `localtime.build.test.ts` was rewritten for the new markup (same intent, label and formatter checked together).
+-6. Blocked-post messages on bill, return, closing, vouchers, PO save/approve, GRN, urgent GRN, supplier return, write-off, cycle-count approve; Ctrl+S shows the reason.
+-8. Auto-lock after 5 idle minutes via the existing lock; draft flushed first, bill kept under the Lock Shield. Unused `src/screens/moduleIcon.tsx` deleted (no importer).
++## Audit of the existing smoke check (main cfb0e2f)
++- Last main run 48835748351 (11 Dec 2026): installer job passed; self-test MissingApp and ExitEarly failed as expected; real run: installed, app running after 30 s (window "TREZQORA"), closed, uninstalled, program files and registry entry gone.
++- The same log shows `persist-credentials: true` on checkout: the job token stayed in `.git/config` for every later step (in the installer job that token has `contents: write`).
++- The script printed "remaining (kept by design)" but listed nothing, and never checked that the shop data folder survives uninstall: an uninstaller that deleted `%LOCALAPPDATA%\TREZQORA\Data` would still have passed. DECISIONS (CI installer smoke check line) claims the data is kept; that was not proven.
++- Checked and fine: binary name, install folder lookup, self-test expectations, cleanup in `finally`, release token only on `v*` tags, `default-members` makes `cargo test` cover the core crate.
+ 
+-## Gates on 2072148
+-cargo fmt --all --check 0; cargo clippy --workspace --all-targets -D warnings 0; cargo test --workspace 0 (323 passed, 0 failed; full-scale perf run is opt-in and was run separately); npm run lint 0; npm test 0 (186 passed); npm run build 0. pkr_golden.txt unchanged.
+-NOT run: Windows build/installer, real Windows machine-ID check, GitHub CI result (pending at write time), manual UI walk-through in the desktop app.
++## Changes
++| Item | BEFORE (cfb0e2f) | AFTER | Test | RED | GREEN | Commit |
++|---|---|---|---|---|---|---|
++| Token left in git config | .github/workflows/ci.yml:25, :73, :97 (checkout, default persist-credentials true) | ci.yml:27, :77, :103 `persist-credentials: false` | src/lib/ciSmoke.build.test.ts "never leaves the job token in the git config of a checkout" | failed: checkout `v4` not followed by `with: persist-credentials: false` | passed | e1aa3ee |
++| Permissions | top-level `contents: read`; installer `contents: write` (ci.yml:95) | unchanged; write kept only in installer (ci.yml:99), needed by tauri-action to upload the draft release on `v*` tags | "is read-only by default", "raises contents to write only in the installer job" | passed first run (already correct; guards against regression) | passed | e1aa3ee |
++| Data kept on uninstall not checked | .github/scripts/installer-smoke.ps1:138-149 | installer-smoke.ps1:22-24 (`$DataDir`, `$DataMarker`), :142-146 marker written, :154 fail if gone, :169-171 marker removed in `finally` | "puts a marker in the shop data folder before uninstalling", "fails when uninstall removed the shop data folder" | 2 failed: no `$DataMarker` in the script | passed | e1aa3ee |
++| Status lines | CLAUDE.md:41-42 (items 3 and 4 open) | CLAUDE.md:41-42 DONE | - | - | - | bba95a8 |
+ 
+-## Needs the Owner
+-Look at items 3 and 6 on the Windows PC; approve or reject TF04 at ~0.75 s for a year of 100k bills; vendor console rehost format check needs its documentation; merge decision. Item 9 not started (waits for the Owner).
++DECISIONS.md: one line (CI smoke audit), commit bba95a8.
++
++## Gates on bba95a8
++cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (app 14, core 300 passed, 8 ignored pre-existing; r2b0_pkr_baseline 9 passed, 3 ignored pre-existing); npm run lint 0; npm test 0 (45 files, 191 tests); npm run build 0. ci.yml parsed with a YAML parser: three checkouts with `persist-credentials: false`, `contents: write` only on the installer job. pkr_golden.txt unchanged.
++
++## NOT run
++- The PowerShell script was not executed (no Windows here, no PowerShell installed); the new marker check is proven only when the installer job runs on main after merge. The tests above read the files as text.
++- No self-test case proves the new data check fails on a fault: that needs one more line in the ci.yml self-test list, which this PR may not change (Owner limit).
++- GitHub CI: at the last attempt (PR #37) jobs were not started because of the account's billing / spending limit.
++
++## Risks
++- If the Tauri uninstaller does delete the data folder, main CI turns red after merge: that would be a real data-loss defect, found before launch.
++- The installer job still gets `contents: write` on main builds and on a manual run of any branch (job permissions cannot depend on the ref without splitting the job, which this PR may not do); with `persist-credentials: false` the token is no longer written to disk.
+-- 
+2.43.0
+

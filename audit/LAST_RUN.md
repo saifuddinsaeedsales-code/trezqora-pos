@@ -29,3 +29,6 @@ cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warni
 ## Risks
 - If the Tauri uninstaller does delete the data folder, main CI turns red after merge: that would be a real data-loss defect, found before launch.
 - The installer job still gets `contents: write` on main builds and on a manual run of any branch (job permissions cannot depend on the ref without splitting the job, which this PR may not do); with `persist-credentials: false` the token is no longer written to disk.
+
+## Patch
+`audit/ci-smoke-audit.patch` = commits e1aa3ee..1e28364 (3 commits on cfb0e2f), SHA-256 `aba54b242d2f056941f28f2604888c94cd0d6c376730e98a8f275a34e834af9d`. The commit adding the patch and this section is not inside it.
