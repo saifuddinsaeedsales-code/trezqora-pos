@@ -89,6 +89,8 @@ mod tests_ea18_ct_eq;
 #[cfg(test)]
 mod tests_ea19_newer_db;
 #[cfg(test)]
+mod tests_ea20_rollback;
+#[cfg(test)]
 mod tests_ea30_prelogin_restore;
 #[cfg(test)]
 mod tests_ea35_mrp_warning;
