@@ -183,6 +183,13 @@ impl VerifyJob {
         let conn = self.read.open()?;
         verify(&conn, &crate::chain::ChainKey::derive(&self.chain_secret))
     }
+
+    /// EA-03: the TX01 "Verify hash chain" check (every chain of every counter), on the same read-only connection,
+    /// so it runs without the application lock.
+    pub fn chain_health(&self) -> Result<Vec<crate::chain::ChainReport>> {
+        let conn = self.read.open()?;
+        crate::chain::verify_all(&conn, &crate::chain::ChainKey::derive(&self.chain_secret))
+    }
 }
 
 /// Writes the VERIFIER_OK / TAMPER_ALERT audit row (the Red Tamper Alert), under the application lock.

@@ -4,7 +4,6 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use trezqora_core::app::{self, SetupInput};
 use trezqora_core::auth::{self, AuthUser, Permissions};
-use trezqora_core::chain;
 use trezqora_core::customers::{self, Customer, CustomerInput};
 use trezqora_core::custret::{self, CustomerReturnInput, CustomerReturnResult, InvoiceView};
 use trezqora_core::discount::{DiscountInput, DiscountRule};
@@ -278,10 +277,18 @@ pub struct ChainHealthDto {
 
 #[tauri::command]
 pub async fn chain_health(state: State<'_, AppState>) -> Cmd<ChainHealthDto> {
-    let g = lock(&state)?;
-    g.session.require_owner().map_err(err)?;
-    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
-    let reports = chain::verify_all(&ctx.conn, &ctx.env.chain_key).map_err(err)?;
+    // EA-03: the lock is held only to check the Owner and prepare a read-only job; the walk over every chain runs on
+    // a worker thread, so the counter and LAN sync keep working meanwhile.
+    let job = {
+        let g = lock(&state)?;
+        let u = g.session.require_owner().map_err(err)?;
+        let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+        trezqora_core::verifier::prepare(ctx, u).map_err(err)?
+    };
+    let reports = tauri::async_runtime::spawn_blocking(move || job.chain_health())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)?;
     let issues = reports
         .iter()
         .filter(|r| !r.ok())
