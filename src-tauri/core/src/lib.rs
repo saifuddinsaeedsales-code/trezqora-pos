@@ -83,6 +83,8 @@ mod tests_ea05_durable;
 #[cfg(test)]
 mod tests_ea07_idempotency;
 #[cfg(test)]
+mod tests_ea18_ct_eq;
+#[cfg(test)]
 mod tests_ea19_newer_db;
 #[cfg(test)]
 mod tests_ea30_prelogin_restore;

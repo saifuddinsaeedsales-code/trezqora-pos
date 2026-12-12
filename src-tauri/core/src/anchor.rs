@@ -82,7 +82,7 @@ fn seal_record(data: &AnchorData) -> Result<String> {
 
 fn open_record(raw: &[u8]) -> Result<AnchorData> {
     let file: AnchorFile = serde_json::from_slice(raw).map_err(|_| CoreError::Crypto("anchor record is damaged".into()))?;
-    if mac_for(&file.data)? != file.mac {
+    if !crate::crypto::ct_eq(mac_for(&file.data)?.as_bytes(), file.mac.as_bytes()) {
         return Err(CoreError::Crypto("anchor record was modified".into()));
     }
     Ok(file.data)

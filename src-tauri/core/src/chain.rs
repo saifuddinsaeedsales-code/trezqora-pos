@@ -577,7 +577,7 @@ pub fn verify_chain(conn: &Connection, key: &ChainKey, counter_id: i64, counter_
             report.issues.push(ChainIssue::PrevHashMismatch { seq });
         }
         let computed = row_hash(key, &r.prev, table, counter_id, seq, &r.fields)?;
-        if computed != r.hash {
+        if !crate::crypto::ct_eq(computed.as_bytes(), r.hash.as_bytes()) {
             report.issues.push(ChainIssue::RowHashMismatch { seq });
         }
         if let Some(items) = &spec.items {
