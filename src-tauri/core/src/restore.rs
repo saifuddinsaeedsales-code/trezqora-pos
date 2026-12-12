@@ -151,6 +151,11 @@ fn verify_into(
     if !check(checks, "integrity", integrity == "ok", integrity.clone()) {
         return Ok(None);
     }
+    // EA-19: a backup written by a newer TREZQORA is refused before anything is switched.
+    if let Err(e) = crate::migrations::check_not_newer(&conn) {
+        check(checks, "schema", false, e.to_string());
+        return Ok(None);
+    }
     let secret = match load_secret(&conn, &master, "chain_master_secret") {
         Ok(s) => s,
         Err(e) => {

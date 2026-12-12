@@ -84,10 +84,34 @@ fn has_migration_table(conn: &Connection) -> Result<bool> {
     Ok(n > 0)
 }
 
+/// EA-19: refuses a database that holds a migration this app does not know (written by a newer TREZQORA): an older
+/// app must not open data whose rules it does not know. `Ok` for an empty or older database.
+pub fn check_not_newer(conn: &Connection) -> Result<()> {
+    if !has_migration_table(conn)? {
+        return Ok(());
+    }
+    let known = all();
+    let mut st = conn.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+    let unknown: Vec<String> = rows
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|v| !known.iter().any(|m| m.version == v))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(crate::CoreError::Invalid(format!(
+        "this database was written by a newer version of TREZQORA (schema {}); install that version or newer, this one cannot open it",
+        unknown.join(", ")
+    )))
+}
+
 /// Applies every pending migration, each in its own transaction. If the database already holds data
 /// (some migration applied) and something is pending, `pre_migrate` must succeed first (verified backup);
 /// if it fails nothing is changed. Returns the versions applied.
 pub fn run(conn: &mut Connection, pre_migrate: &dyn Fn() -> Result<()>) -> Result<Vec<String>> {
+    check_not_newer(conn)?;
     let initialized = has_migration_table(conn)?;
     let applied: Vec<String> = if initialized {
         let mut st = conn.prepare("SELECT version FROM schema_migrations")?;
