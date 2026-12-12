@@ -47,6 +47,29 @@ pub fn is_initialized(paths: &AppPaths) -> bool {
     (paths.keyring_path().exists() || crate::keyring::bak_path(&paths.keyring_path()).exists()) && paths.db_path().exists()
 }
 
+/// EA-36: a restore cut by a power failure can leave the previous database / keyring renamed `*.pre-restore-<time>`
+/// with no live database. Returns the message to show instead of the First-Time Wizard, or `None` when the folder
+/// is set up or holds no such leftovers.
+pub fn interrupted_restore(paths: &AppPaths) -> Option<String> {
+    if is_initialized(paths) {
+        return None;
+    }
+    let mut found: Vec<String> = std::fs::read_dir(&paths.data_dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("trezqora.pre-restore-") || n.starts_with("keyring.pre-restore-"))
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    found.sort();
+    Some(format!(
+        "A restore was interrupted (for example by a power cut). The previous data is kept in the data folder ({}). Run Restore from backup again with the same backup file and recovery code. Do not set this computer up as new.",
+        found.join(", ")
+    ))
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct SetupInput {
     pub license_key: String,
@@ -203,6 +226,9 @@ pub fn first_time_setup(
     clock: &dyn Clock,
 ) -> Result<(CoreContext, SetupResult)> {
     require(!is_initialized(paths), "this computer is already set up")?;
+    if let Some(m) = interrupted_restore(paths) {
+        return Err(CoreError::Invalid(m));
+    }
     require(!input.pharmacy_name.trim().is_empty(), "pharmacy name is required")?;
     require(
         !input.owner_username.trim().is_empty() && !input.owner_full_name.trim().is_empty(),

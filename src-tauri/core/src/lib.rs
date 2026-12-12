@@ -83,6 +83,8 @@ mod tests_ea05_durable;
 #[cfg(test)]
 mod tests_ea19_newer_db;
 #[cfg(test)]
+mod tests_ea36_interrupted_restore;
+#[cfg(test)]
 mod tests_f1_self_return;
 #[cfg(test)]
 mod tests_f2_urgent;

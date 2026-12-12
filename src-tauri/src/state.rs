@@ -106,7 +106,11 @@ fn ensure_boot_with(g: &mut Inner, probe: &dyn HardwareProbe) {
     g.machine = Some(MachineId::from_parts(&parts));
     let probe = FixedProbe(parts);
     if !app::is_initialized(&g.paths) {
-        g.boot = Boot::NotSetup;
+        // EA-36: leftovers of an interrupted restore are not a new computer.
+        g.boot = match app::interrupted_restore(&g.paths) {
+            Some(m) => Boot::Failed(m),
+            None => Boot::NotSetup,
+        };
         return;
     }
     let pk = match license::vendor_public_key() {
@@ -229,6 +233,22 @@ mod tests {
         assert_eq!(g.boot, Boot::NotBooted, "the state is the same as before the panic");
         drop(g);
         assert!(!state.0.is_poisoned(), "the poison mark is cleared");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// EA-36: leftovers of a restore cut by a power failure (previous data renamed `*.pre-restore-*`, no live
+    /// database) must not open the First-Time Wizard; the start screen explains and offers Restore from backup.
+    #[test]
+    fn an_interrupted_restore_is_not_shown_as_a_new_computer() {
+        let (base, mut g) = inner("interrupted");
+        std::fs::create_dir_all(&g.paths.data_dir).unwrap();
+        std::fs::write(g.paths.data_dir.join("trezqora.pre-restore-20261212100000"), b"old").unwrap();
+        let probe = CountingProbe(AtomicUsize::new(0));
+        ensure_boot_with(&mut g, &probe);
+        match &g.boot {
+            Boot::Failed(m) => assert!(m.contains("restore was interrupted"), "{m}"),
+            other => panic!("expected the interrupted-restore message, got {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }
