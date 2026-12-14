@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import TrezqoraLogo from "../brand/TrezqoraLogo";
 import { STATUS_POLL_MS } from "../lib/clockPoll";
+import { SHELL_BANNER_CLASS, shellBanner } from "../lib/shellBanner";
 import { closeTopLayer, useEscLayer } from "../lib/guard";
 import { ALL_TCODES, BRANCHES } from "../lib/tcodes";
 import { HOME, OWNER_PANEL, useApp } from "../store/app";
@@ -68,14 +69,7 @@ export default function Shell() {
     return () => clearInterval(t);
   }, [pollStatus]);
 
-  const banner =
-    status && !status.postingAllowed
-      ? `Posting is blocked (license: ${status.licenseState}, clock: ${status.clockState}).`
-      : status?.clockState === "WARNING"
-        ? "System clock looks wrong. Fix it before it locks posting."
-        : status?.licenseState === "EXPIRING_SOON"
-          ? `License expires in ${status.licenseDaysLeft} day(s).`
-          : null;
+  const banner = shellBanner(status);
 
   const entry = ALL_TCODES.find((t) => t.code === screen);
   const Screen = entry ? SCREENS[entry.screen] : null;
@@ -92,7 +86,7 @@ export default function Shell() {
         <UserPill isOwner={isOwner} />
         {screen === "TS01" && <CounterPills />}
       </header>
-      {banner && <div role="alert" className="bg-warn px-4 py-1.5 text-sm font-bold text-warn-ink">Warning: {banner}</div>}
+      {banner && <div role="alert" className={`${SHELL_BANNER_CLASS[banner.tone]} px-4 py-1.5 text-sm font-bold`}>Warning: {banner.text}</div>}
       {isOwner && <BackupBanner />}
       <main className={`min-h-0 flex-1 overflow-auto ${entry?.screen === "TS01" ? "flex flex-col px-3 py-2" : screen === HOME ? "p-3" : "p-4"}`}>
         {screen === HOME ? <ModuleBoundary key="home" name="Front page"><Tx01 /></ModuleBoundary>
