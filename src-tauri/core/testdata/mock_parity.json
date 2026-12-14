@@ -1,0 +1,26 @@
+{
+  "_about": "EA-37: shared cases. Rust (core/src/tests_ea37_parity.rs) checks the real rules; vitest (src/lib/mock.parity.test.ts) checks the DEMO mock gives the same answers. Synthetic data only.",
+  "rupeeRounding": [[0, 0], [1, -1], [49, -49], [50, 50], [51, 49], [99, 1], [100, 0], [12345, -45], [12350, 50], [-1, 1], [-150, 50]],
+  "formatPaisa": [[0, "0.00"], [5, "0.05"], [100, "1.00"], [2000, "20.00"], [123456, "1234.56"]],
+  "mrpWarning": {
+    "brand": "Paritycheck",
+    "cases": [
+      [2000, 2400, null],
+      [2000, 1600, null],
+      [2000, 2401, "Paritycheck: MRP Rs 24.01 per EA is 20% above the last batch (Rs 20.00); check it before posting"],
+      [2000, 1599, "Paritycheck: MRP Rs 15.99 per EA is 20% below the last batch (Rs 20.00); check it before posting"],
+      [2000, 20000, "Paritycheck: MRP Rs 200.00 per EA is 900% above the last batch (Rs 20.00); check it before posting"],
+      [3, 7, "Paritycheck: MRP Rs 0.07 per EA is 133% above the last batch (Rs 0.03); check it before posting"],
+      [2000, 0, null]
+    ]
+  },
+  "requestId": [
+    ["", null],
+    ["   ", null],
+    ["short", "the bill request id is not valid; reopen the bill"],
+    ["1234567", "the bill request id is not valid; reopen the bill"],
+    ["12345678", null],
+    ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", null],
+    ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "the bill request id is not valid; reopen the bill"]
+  ]
+}

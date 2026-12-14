@@ -75,6 +75,30 @@ mod tests_drafts;
 #[cfg(test)]
 mod tests_e2e;
 #[cfg(test)]
+mod tests_ea03_chain_health;
+#[cfg(test)]
+mod tests_ea04_poison;
+#[cfg(test)]
+mod tests_ea05_durable;
+#[cfg(test)]
+mod tests_ea06_stream;
+#[cfg(test)]
+mod tests_ea07_idempotency;
+#[cfg(test)]
+mod tests_ea18_ct_eq;
+#[cfg(test)]
+mod tests_ea19_newer_db;
+#[cfg(test)]
+mod tests_ea20_rollback;
+#[cfg(test)]
+mod tests_ea30_prelogin_restore;
+#[cfg(test)]
+mod tests_ea35_mrp_warning;
+#[cfg(test)]
+mod tests_ea36_interrupted_restore;
+#[cfg(test)]
+mod tests_ea37_parity;
+#[cfg(test)]
 mod tests_f1_self_return;
 #[cfg(test)]
 mod tests_f2_urgent;

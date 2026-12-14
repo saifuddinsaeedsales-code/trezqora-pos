@@ -60,7 +60,7 @@ fn tick(app: &AppHandle) {
     };
     let outcomes = job.execute();
     let failure = {
-        let Ok(g) = state.0.lock() else { return };
+        let Ok(g) = state.lock() else { return };
         let Some(ctx) = g.ctx.as_ref() else { return };
         match ctx.finish_backup(&job, &outcomes, &g.clock) {
             Err(e) => Some(e.to_string()),

@@ -45,10 +45,8 @@ fn mac_for(data: &AnchorData) -> Result<String> {
 
 pub fn write(dir: &Path, data: &AnchorData) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join("anchor.json.tmp");
-    std::fs::write(&tmp, seal_record(data)?)?;
-    std::fs::rename(&tmp, path(dir))?;
-    Ok(())
+    // EA-05: flushed to disk before it replaces the old anchor.
+    crate::util::write_durable(&path(dir), &dir.join("anchor.json.tmp"), seal_record(data)?.as_bytes())
 }
 
 /// `Ok(None)` when no anchor exists yet; `Err(Crypto)` when the file was edited or damaged.
@@ -84,7 +82,7 @@ fn seal_record(data: &AnchorData) -> Result<String> {
 
 fn open_record(raw: &[u8]) -> Result<AnchorData> {
     let file: AnchorFile = serde_json::from_slice(raw).map_err(|_| CoreError::Crypto("anchor record is damaged".into()))?;
-    if mac_for(&file.data)? != file.mac {
+    if !crate::crypto::ct_eq(mac_for(&file.data)?.as_bytes(), file.mac.as_bytes()) {
         return Err(CoreError::Crypto("anchor record was modified".into()));
     }
     Ok(file.data)

@@ -36,7 +36,7 @@ pub fn verify_qr(key: &ChainKey, scanned: &str) -> Result<String> {
     }
     let total: i64 = parts[3].parse().map_err(|_| bad())?;
     let expect = qr_payload(key, parts[1], parts[2], total)?;
-    if expect != scanned.trim() {
+    if !crate::crypto::ct_eq(expect.as_bytes(), scanned.trim().as_bytes()) {
         return Err(CoreError::Invalid(
             "receipt QR signature does not match (altered or from another shop)".into(),
         ));

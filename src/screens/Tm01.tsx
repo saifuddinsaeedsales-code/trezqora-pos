@@ -85,6 +85,24 @@ function ResultNote({ r }: { r: GrnResult }) {
   );
 }
 
+/**
+ * EA-35: before posting, an MRP far from the medicine's last batch (more than 20 %) is shown as a warning. It never
+ * blocks the GRN; Rust re-checks the right and works out the warnings.
+ */
+function MrpWarnings({ lines }: { lines: { medicineId: number; mrpPerEaPaisa: number }[] }) {
+  const [warn, setWarn] = useState<string[]>([]);
+  const key = JSON.stringify(lines.filter((l) => l.medicineId > 0 && l.mrpPerEaPaisa > 0));
+  useEffect(() => {
+    let live = true;
+    const ls = JSON.parse(key) as { medicineId: number; mrpPerEaPaisa: number }[];
+    if (!ls.length) { setWarn([]); return; }
+    const h = setTimeout(() => { tm.mrpCheck(ls).then((w) => { if (live) setWarn(w); }).catch(() => { if (live) setWarn([]); }); }, 200);
+    return () => { live = false; clearTimeout(h); };
+  }, [key]);
+  if (!warn.length) return null;
+  return <div className="mt-2"><AlertBar tone="notice" label="Check MRP">{warn.join(" · ")}</AlertBar></div>;
+}
+
 function Receive({ onError }: ErrProps) {
   const [pos, setPos] = useState<Po[]>([]);
   const [po, setPo] = useState<Po | null>(null);
@@ -172,6 +190,7 @@ function Receive({ onError }: ErrProps) {
             </table>
             {over.length > 0 && <p className="mt-2 text-xs text-danger">More than the open quantity for: {over.map((l) => l.brandName).join(", ")}</p>}
             <p className="mt-2 text-xs text-muted">Leave a row empty to skip it. FOC goes into its own zero-cost batch. A different cost or MRP makes a new batch.</p>
+            <MrpWarnings lines={filled.map((r, i) => ({ medicineId: item(r.ref)?.medicineId ?? 0, mrpPerEaPaisa: parsed[i].mrp }))} />
             <Why text={why} />
             <button className={`${btn} mt-2`} disabled={!ok} onClick={() => void post()}>Post GRN</button>
           </div>
@@ -241,6 +260,7 @@ function Urgent({ onError }: ErrProps) {
           ))}
         </tbody>
       </table>
+      <MrpWarnings lines={rows.map((r, i) => ({ medicineId: r.medicineId, mrpPerEaPaisa: parsed[i].mrp }))} />
       <div className="mt-2 flex items-center gap-2">
         {!isOwner && <PinBox pin={pin} setPin={setPin} />}
         <button className={btn} disabled={!ok} onClick={() => void post()}>Post urgent GRN</button>
