@@ -1,20 +1,23 @@
-# LAST RUN: SAP-grade round (items 1-8), 11 Dec 2026
+# LAST RUN: CI installer smoke check audit (Option A), 14 Dec 2026
 
-Branch `claude/charming-babbage-us5z7a`, draft PR #35 (not merged). Patch `audit/sap-grade-round.patch` = commits b71b0b0..2072148 (9 commits), SHA-256 `1c514d2d730afeb894e67e6ca85260fbb032cde9d5e6bf71c7ad9042f19d54e5`.
+Branch `claude/hopeful-volta-uuw20c` from main `cfb0e2f`. Code commit `9d3bdc46f353d60007b5e7817bd4ebc92affe21e`.
+Patch `audit/ci-smoke-audit.patch` = origin/main..9d3bdc4 (1 commit), SHA-256 `fcf8d258539581c8ef640c055ebd7ce21bc881f82b88215b68f2b5a2b0fda916`.
+Owner decision (14 Dec 2026): (b) Option A; (c) no workflow_dispatch run. Supersedes draft PR #38 (same scope; its CI failed on the Windows runner because its text tests assumed LF line ends; see below).
 
-## Items
-1. Speed (`core/src/tests_perf_scale.rs`). Full run `TZ_PERF_FULL=1` (release, Linux dev container, not the Owner PC): 100,000 medicines, 200,000 batches, 100,000 invoices. p95 ms: open 259, TD01 search 61, barcode scan 0.001, generic search 23, quote 5 lines 0.9, post bill 4.7, GRN 20 lines 106, TS04 today 4.0, TS04 all dates 2.9, TF04 365 days 752, Dashboard 26, stock radar 239, expiry 13, dead stock 150, backup prepare 3.7 / write 3,702 (off lock) / finish 193 (under lock), verifier 22,485 (off lock, clean). Every counter action is under 200 ms, so no product code changed. TF04 is the slowest report; two SQL rewrites were measured (CTE joins, per-day GROUP BY in SQL) and gave no gain (the time is SQLCipher page reads), so neither was kept. The new test bounds counter actions at 200 ms and TF04 at 1 s; a first red run with a 500 ms TF04 bound failed as expected (734 ms).
-7. New-PC disaster recovery. Verified: Wizard had no restore; after a new-PC restore boot showed a dead end (licence WrongMachine mapped to Failed, rehost refused). Fix: Wizard "Restore from backup" (shared form), WrongMachine -> rehost screen (`src-tauri/src/state.rs` boot_result). Red first: state test failed without the mapping; newpc UI test failed on old Wizard. Whole path tested on a different machine ID (`tests_new_pc_restore.rs`): wrong code refused, restore, old licence refused, new licence rehost, sign-in, data present, RESTORE/REHOST audit rows, verifier ok. NOT possible: checking the offline vendor console's rehost token format, because the console and its documentation are not in this repo; Rust rehost takes a normal licence key (docs/ENTITLEMENT_CONTRACT.md).
-2. Start screen: static screen in index.html before any script, then StartScreen until boot READY; sign-in only after. PowerShell probe kept (native WMI would need unsafe bindings; byte-identical machine ID unproven). No check removed.
-3. Window opens maximized; sign-in scrolls inside its own box. The stray scrollbar was not reproduced in Chromium (12 sizes); needs the Owner's look on Windows.
-4. Document flow (`core/src/docflow.rs`, command `doc_flow`, "Flow" buttons): read-only, rights checked per document in Rust, hidden documents counted not shown. Limit: payment allocations are never written by the app, so payments show no links.
-5. Shared list (DataTable): filter, sort, totals, CSV with formula-injection guard; on TS04 invoices, TI01 stock, expiry and blocked batches. One existing source-shape assertion in `localtime.build.test.ts` was rewritten for the new markup (same intent, label and formatter checked together).
-6. Blocked-post messages on bill, return, closing, vouchers, PO save/approve, GRN, urgent GRN, supplier return, write-off, cycle-count approve; Ctrl+S shows the reason.
-8. Auto-lock after 5 idle minutes via the existing lock; draft flushed first, bill kept under the Lock Shield. Unused `src/screens/moduleIcon.tsx` deleted (no importer).
+## Findings (audit of main cfb0e2f)
+1. Job token left on disk. `.github/workflows/ci.yml:25,73,97` (before) used `actions/checkout@v4` with the default `persist-credentials: true`, so the token stayed in `.git/config` while `npm ci` and cargo build scripts ran; in the installer job that token has `contents: write`. Fixed: `ci.yml:27,77,104` (after) `persist-credentials: false`.
+2. Misleading comment. `ci.yml:93` (before) said "plain main builds only need read" but the job grants write. GitHub job `permissions` cannot depend on the ref, so write stays (tauri-action needs it for the v* draft release; the token is passed to it only on v* tags, `ci.yml:122`). Comment corrected at `ci.yml:97-98` (after). No other permission change.
+3. "Data kept on uninstall" was claimed, never checked. `installer-smoke.ps1:138-149` (before) only listed what remained. Fixed: `installer-smoke.ps1:22-25,143-148,156-159,174-177` (after): a synthetic marker is written in `%LOCALAPPDATA%\TREZQORA\Data` and `\Backups` (paths from `src-tauri/src/state.rs:54-68`), the check fails if either marker is gone after uninstall, and the script removes only its own marker (and a folder only if it made it and it is empty).
+4. CLAUDE.md status: `CLAUDE.md:41-42` items 3 and 4 marked DONE (C2 built as F5, `DECISIONS.md:168`). DECISIONS.md: one line (`DECISIONS.md:188`).
+Not changed (Owner limit, noted only): `${{ steps.tauri.outputs.artifactPaths }}` is pasted into PowerShell text (`ci.yml:134,153`); paths come from our own build, low risk. Actions are not pinned to SHAs (open item).
 
-## Gates on 2072148
-cargo fmt --all --check 0; cargo clippy --workspace --all-targets -D warnings 0; cargo test --workspace 0 (323 passed, 0 failed; full-scale perf run is opt-in and was run separately); npm run lint 0; npm test 0 (186 passed); npm run build 0. pkr_golden.txt unchanged.
-NOT run: Windows build/installer, real Windows machine-ID check, GitHub CI result (pending at write time), manual UI walk-through in the desktop app.
+## Tests
+`src/lib/ciSmoke.build.test.ts` (6 checks x LF and CRLF = 12). Red first on main: 8 failed, 4 passed (the 4 already-true permission checks); failures were the missing `persist-credentials: false` and the missing markers, as expected. Green after the fix: 12 passed.
+PowerShell: parsed with pwsh 7.4.6 on Linux (0 parse errors); a dry run with a missing installer printed `SMOKE FAIL: installer not found` and exited 1 without touching the data folders. The real install/uninstall path is proven only on Windows when the installer job runs on main.
+
+## Gates on 9d3bdc4 (Linux container)
+cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (323 passed, 0 failed, 11 ignored); npm run lint 0; npm test 0 (45 files, 198 passed); npm run build 0. pkr_golden.txt unchanged.
+NOT run: Windows installer build and smoke run (runs on merge to main), workflow_dispatch (Owner said no), GitHub CI result on this PR (pending at write time).
 
 ## Needs the Owner
-Look at items 3 and 6 on the Windows PC; approve or reject TF04 at ~0.75 s for a year of 100k bills; vendor console rehost format check needs its documentation; merge decision. Item 9 not started (waits for the Owner).
+Review the draft PR, close draft PR #38 as superseded, and approve the merge only when CI is green.
