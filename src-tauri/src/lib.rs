@@ -59,6 +59,7 @@ pub fn run() {
             commands::recovery_challenge,
             commands::reset_owner_pin,
             commands::unlock_clock,
+            commands::pin_lock_alerts_ack,
             commands::apply_renewal,
             commands::rehost_installation,
             commands::td_search,

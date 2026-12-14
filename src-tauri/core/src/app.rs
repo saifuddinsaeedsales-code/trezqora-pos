@@ -968,8 +968,10 @@ impl CoreContext {
     /// Clock unlock: Owner PIN + vendor CLOCK_UNLOCK token bound to a challenge nonce.
     pub fn unlock_clock(&mut self, owner_id: i64, owner_pin: &str, token: &str, pk: &VerifyingKey, clock: &dyn Clock) -> Result<()> {
         let now = clock.now_utc();
+        // EA-33: the PIN check runs before the transaction, so a wrong PIN's failed-attempt count, lockout and audit
+        // row are kept (inside `tx` they were rolled back with it, allowing endless guessing).
+        auth::approve_with_owner_pin(&self.conn, &self.env, owner_id, owner_pin, "CLOCK_UNLOCK", "", &now)?;
         let tx = self.conn.transaction()?;
-        auth::approve_with_owner_pin(&tx, &self.env, owner_id, owner_pin, "CLOCK_UNLOCK", "", &now)?;
         recovery::consume_token(&tx, pk, token, Purpose::ClockUnlock, &self.machine, &now)?;
         clock::apply_unlock(&tx, &now)?;
         audit::log(&tx, &self.env, "CLOCK_UNLOCKED", Some(owner_id), "", "vendor token accepted", &now)?;

@@ -331,3 +331,75 @@ pub fn first_owner_id(conn: &Connection) -> Result<Option<i64>> {
         )
         .optional()?)
 }
+
+/// EA-33: audit events written when a user is locked after `MAX_FAILURES` wrong PINs (login or PIN check).
+const LOCK_EVENTS: &str = "'LOGIN_USER_LOCKED', 'PIN_CHECK_USER_LOCKED'";
+/// EA-33: audit event written when the Owner marks the lockout alerts as seen.
+pub const PIN_LOCK_ALERT_SEEN: &str = "PIN_LOCK_ALERT_SEEN";
+/// At most this many alerts are listed (newest first); the Owner's "seen" clears all of them.
+const MAX_ALERTS: i64 = 20;
+
+/// One cashier PIN lockout the Owner has not marked as seen yet.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PinLockAlert {
+    pub username: String,
+    pub full_name: String,
+    /// UTC time of the lock (the audit row's `created_at`).
+    pub at: String,
+    /// "locked until ... UTC (level N)", as written in the audit row.
+    pub details: String,
+}
+
+fn lock_alert_sql(select: &str, tail: &str) -> String {
+    format!(
+        "SELECT {select} FROM audit_log a JOIN users u ON u.id = a.user_id
+         WHERE a.event_type IN ({LOCK_EVENTS}) AND u.role = 'CASHIER'
+           AND a.created_at > COALESCE((SELECT max(created_at) FROM audit_log WHERE event_type = '{PIN_LOCK_ALERT_SEEN}'), '')
+         {tail}"
+    )
+}
+
+/// EA-33: cashier lockouts since the Owner last marked them seen, newest first (read only; from the audit trail, so
+/// a lock written on another counter shows here once LAN sync has brought its audit row).
+pub fn pin_lock_alerts(conn: &Connection) -> Result<Vec<PinLockAlert>> {
+    let sql = lock_alert_sql(
+        "u.username, u.full_name, a.created_at, a.details",
+        "ORDER BY a.created_at DESC, a.id DESC LIMIT ?1",
+    );
+    let mut st = conn.prepare(&sql)?;
+    let rows = st
+        .query_map(params![MAX_ALERTS], |r| {
+            Ok(PinLockAlert {
+                username: r.get(0)?,
+                full_name: r.get(1)?,
+                at: r.get(2)?,
+                details: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// EA-33: the Owner marks every open lockout alert as seen. Owner only; writes one audit row with the count.
+/// Returns how many alerts were cleared.
+pub fn ack_pin_lock_alerts(conn: &Connection, env: &Env, u: &AuthUser, now: &str) -> Result<i64> {
+    crate::perms::owner(u, "marking PIN lockout alerts as seen")?;
+    crate::db::atomic(
+        conn,
+        |_| false,
+        || {
+            let n: i64 = conn.query_row(&lock_alert_sql("count(*)", ""), [], |r| r.get(0))?;
+            audit::log(
+                conn,
+                env,
+                PIN_LOCK_ALERT_SEEN,
+                Some(u.id),
+                "",
+                &format!("{n} cashier PIN lockout(s) seen"),
+                now,
+            )?;
+            Ok(n)
+        },
+    )
+}

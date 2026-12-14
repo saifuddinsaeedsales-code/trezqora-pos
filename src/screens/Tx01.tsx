@@ -5,6 +5,7 @@ import { api, message, type UserDto } from "../lib/api";
 import { loadCopy, type HomeCopy } from "../lib/copy";
 import { clampNav, loadNavWidth, NAV_DEFAULT, saveNavWidth } from "../lib/navWidth";
 import { clockText, ledgerFromChain } from "../lib/deck";
+import { pinAlertText } from "../lib/pinAlerts";
 import { findTcode, hasRight } from "../lib/tcodes";
 import { displayText } from "../lib/terms";
 import { formatPaisa } from "../lib/td";
@@ -14,7 +15,7 @@ import { paidPercent, reports, type DashboardKpis, type WeekDay } from "../lib/r
 import { useApp } from "../store/app";
 import { openTcode } from "../store/nav";
 import CommandTree from "./CommandTree";
-import { KpiCard, btnLight, mono } from "./ui";
+import { AlertBar, KpiCard, btnLight, mono } from "./ui";
 
 /** Rust returns at most this many stock rows; a full page means a total could be incomplete. */
 const STOCK_ROW_LIMIT = 5000;
@@ -38,6 +39,7 @@ export default function Tx01() {
       {front && <CommandTree user={user} />}
       {front && <Resizer width={navWidth} onChange={(w) => { setNavWidth(w); saveNavWidth(w); }} />}
       <div className="home-main">
+        {user.role === "OWNER" && <PinLockAlerts />}
         {cart.length > 0 && (
           <button className="tz-alert tz-alert-ok text-left" onClick={() => openTcode("TS01")}>
             <b>BILL IN PROGRESS</b><span aria-hidden="true">·</span><span><b className={mono}>{cart.length}</b> line(s) kept. Open the bill</span>
@@ -310,6 +312,37 @@ function Safety({ user }: { user: UserDto }) {
         )}
       </div>
     </section>
+  );
+}
+
+/** EA-33: cashier PIN lockouts the Owner has not marked as seen (red Capsule alert); "Mark as seen" writes an audit row. */
+function PinLockAlerts() {
+  const alerts = useApp((s) => s.tx01?.owner?.pinLockAlerts);
+  const loadTx01 = useApp((s) => s.loadTx01);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const text = pinAlertText(alerts, fmtShop);
+  if (!text) return null;
+  async function seen() {
+    setBusy(true);
+    setNote("");
+    try {
+      await api.pinLockAlertsAck();
+      await loadTx01();
+    } catch (e) {
+      setNote(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      <AlertBar tone="danger" label="PIN lockout">
+        {text}{" "}
+        <button className={`${btnLight} text-xs`} disabled={busy} onClick={() => void seen()}>Mark as seen</button>
+      </AlertBar>
+      {note && <p className="text-xs text-danger">{note}</p>}
+    </div>
   );
 }
 

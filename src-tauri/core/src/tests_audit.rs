@@ -215,6 +215,9 @@ fn b1_no_posting_path_bypasses_the_guard() {
         // F5 (C2): one audit-only row when the stored tax mode disagrees with the licence (at start-up or after a sync
         // round); it refuses pricing, never posts, and must be recorded even under a clock rollback.
         ("app.rs", "check_tax_mode"),
+        // EA-33: the Owner marking cashier PIN lockout alerts as seen writes one audit-only row (no posting, no stock or
+        // money); it must work even while posting is blocked, so the alert can always be cleared.
+        ("auth.rs", "ack_pin_lock_alerts"),
     ];
     const ALLOWED_TX: &[&str] = &["app.rs", "migrations.rs", "restore.rs"];
     // R0 follow-up: financial posting and protected workflows may NEVER be on the allowlist, whatever a future change
