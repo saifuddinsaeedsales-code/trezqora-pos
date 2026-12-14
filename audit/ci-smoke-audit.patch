@@ -1,0 +1,202 @@
+diff --git a/.github/scripts/installer-smoke.ps1 b/.github/scripts/installer-smoke.ps1
+index 49870a4..e557838 100644
+--- a/.github/scripts/installer-smoke.ps1
++++ b/.github/scripts/installer-smoke.ps1
+@@ -19,6 +19,10 @@ $Product = 'TREZQORA'
+ $ProcName = 'trezqora-app'
+ $ExeName = "$ProcName.exe"
+ $DefaultDir = Join-Path $env:LOCALAPPDATA $Product
++# The shop's database and fallback backups live here (src-tauri/src/state.rs resolve_paths), inside the default
++# install folder. Uninstall must keep them; a synthetic marker file stands in for the shop's data.
++$KeepDirs = @((Join-Path $DefaultDir 'Data'), (Join-Path $DefaultDir 'Backups'))
++$MarkerName = 'trezqora-smoke-marker.txt'
+ $UninstallKeys = @(
+     "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
+     "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
+@@ -86,6 +90,7 @@ function Invoke-Uninstall([string]$dir) {
+ 
+ $installDir = $DefaultDir
+ $installed = $false
++$madeDirs = @()
+ $code = 0
+ try {
+     Step "fault injection: $Fault"
+@@ -135,18 +140,29 @@ try {
+     if (Get-Process -Name $ProcName -ErrorAction SilentlyContinue) { Fail 'app is still running after close' }
+     Step 'app closed'
+ 
+-    # 5. Silent uninstall, then the program files must be gone.
++    # 5. Synthetic markers in the shop folders that uninstall must keep.
++    foreach ($d in $KeepDirs) {
++        if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null; $madeDirs += $d }
++        Set-Content -LiteralPath (Join-Path $d $MarkerName) -Value 'TREZQORA smoke test marker (synthetic, not shop data)'
++        Step "marker written: $(Join-Path $d $MarkerName)"
++    }
++
++    # 6. Silent uninstall, then the program files must be gone and the shop folders kept.
+     if (-not (Invoke-Uninstall $installDir)) { Fail "uninstaller missing in $installDir" }
+     $installed = $false
+     $left = @($ExeName, 'uninstall.exe') | Where-Object { Test-Path (Join-Path $installDir $_) }
+     if ($left) { Fail "program files still present after uninstall: $($left -join ', ')" }
+     if (Get-UninstallEntry) { Fail 'uninstall entry still in the registry after uninstall' }
++    foreach ($d in $KeepDirs) {
++        if (-not (Test-Path -LiteralPath (Join-Path $d $MarkerName) -PathType Leaf)) { Fail "uninstall removed shop data: $d (marker gone)" }
++    }
++    Step 'shop Data and Backups folders kept after uninstall'
+     if (Test-Path $installDir) {
+         # The shop's data lives in %LOCALAPPDATA%\TREZQORA\Data; the uninstaller keeps it by design.
+         Step "remaining (kept by design, not program files):"
+         Get-ChildItem -Path $installDir -Force | ForEach-Object { Write-Host "  $($_.Name)" }
+     }
+-    Step 'PASS: install, app present, running after wait, closed, uninstalled, program files removed'
++    Step 'PASS: install, app present, running after wait, closed, uninstalled, program files removed, shop folders kept'
+ }
+ catch {
+     Write-Host $_.Exception.Message
+@@ -154,6 +170,11 @@ catch {
+ }
+ finally {
+     Stop-App
++    # Remove only this script's own marker, and a folder only if this script made it and it is now empty.
++    foreach ($d in $KeepDirs) { Remove-Item -LiteralPath (Join-Path $d $MarkerName) -Force -ErrorAction SilentlyContinue }
++    foreach ($d in $madeDirs) {
++        if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force)) { Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue }
++    }
+     if ($installed) {
+         try { [void](Invoke-Uninstall $installDir) } catch { Write-Host "cleanup uninstall failed: $($_.Exception.Message)" }
+     }
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 48ed5aa..e4ecfca 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -23,6 +23,8 @@ jobs:
+     timeout-minutes: 45
+     steps:
+       - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
+ 
+       - uses: actions/setup-node@v4
+         with:
+@@ -71,6 +73,8 @@ jobs:
+     timeout-minutes: 20
+     steps:
+       - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-node@v4
+         with:
+           node-version: 20
+@@ -90,11 +94,14 @@ jobs:
+     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+     runs-on: windows-latest
+     timeout-minutes: 60
+-    # Release upload needs write; plain main builds only need read.
++    # Release upload on v* tags needs write. `permissions` cannot depend on the ref, so the job keeps write,
++    # but the token is passed to tauri-action only on a v* tag and checkout does not persist it.
+     permissions:
+       contents: write
+     steps:
+       - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-node@v4
+         with:
+           node-version: 20
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 71ba791..205989d 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -38,8 +38,8 @@ security, testing). The Owner is not a programmer.
+ Roadmap, one item at a time:
+ 1. Flaky lan_net test: DONE (PR #25). M1, M2, M3: DONE.
+ 2. M4 (docs/PRINCIPLES_GAP_REPORT.md): DONE.
+-3. CI installer smoke check
+-4. Start-up tax-mode consistency check ("C2"; target test in `src-tauri/core/tests/r2b0_pkr_baseline.rs`)
++3. CI installer smoke check: DONE (`.github/scripts/installer-smoke.ps1`; passed on main 11 Dec 2026; audited 14 Dec 2026).
++4. Start-up tax-mode consistency check ("C2"): DONE (F5; target test in `src-tauri/core/tests/r2b0_pkr_baseline.rs` runs always).
+ 5. Vendor PUBLIC key and keygen compatibility with `docs/ENTITLEMENT_CONTRACT.md` (public key only; never create or request a private key)
+ 6. FBR integration decision: FBR is an optional module; safety gates DONE (11 Dec 2026, switch-on refused until a connector exists). Building a connector is not approved.
+ 7. Cashier and Owner manuals, Windows test checklist
+diff --git a/DECISIONS.md b/DECISIONS.md
+index dc65c9a..10c2c96 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -193,3 +193,4 @@
+ - 2026-12 (EA-29, EA-39): the read-only runtime verifier adds control totals: invoice and return totals (A2), document vs stock movement quantities (A4), shift expected cash (A6), GRN totals vs paid lines vs supplier ledger (A7) and ledger party links; findings are reported, nothing is changed.
+ - 2026-12 (EA-18, EA-06): MAC and row-hash compares are constant-time (`crypto::ct_eq`); the backup container is streamed in 64 KiB chunks (restore still reads the backup into memory).
+ - 2026-12 (EA-20, EA-17, EA-37): migrations 5.2.4 to 5.2.9 have tested down scripts (`migrations::rollback_last`, newest only, refused for older versions and while a bill draft exists; not wired to any screen); a test fails if a Tauri command has no session check and is not on the reviewed pre-login list; shared cases in `core/testdata/mock_parity.json` keep the DEMO mock's rounding, MRP warning and request-id rules equal to Rust.
++- 2026-12 (CI smoke audit, Owner decision 14 Dec 2026, Option A): every `actions/checkout` sets `persist-credentials: false`, so the job token is no longer left in `.git/config` while `npm ci` and cargo build scripts run (the installer job's token can write). Permissions stay `contents: read` by default; only the installer job keeps `contents: write` (job permissions cannot depend on the ref, and tauri-action needs write to upload the draft release on `v*` tags; the token is passed to it only on a `v*` tag). The smoke script now writes a synthetic marker in `%LOCALAPPDATA%\TREZQORA\Data` and `...\Backups` before the silent uninstall and fails if either is gone afterwards (until now "data kept on uninstall" was claimed, not checked); it removes only its own marker. `src/lib/ciSmoke.build.test.ts` checks this on LF and CRLF text (the earlier draft PR #38 failed on the Windows runner because its text checks assumed LF). No new action, no dependency, no pinning, no other workflow change; the PowerShell change is proven only when the installer job runs on main.
+diff --git a/src/lib/ciSmoke.build.test.ts b/src/lib/ciSmoke.build.test.ts
+new file mode 100644
+index 0000000..14a8616
+--- /dev/null
++++ b/src/lib/ciSmoke.build.test.ts
+@@ -0,0 +1,67 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++
++// CI installer smoke check audit (roadmap item 3). These read the workflow and the smoke script as text; the real
++// proof is the Windows installer job on main. Every check runs on an LF and a CRLF copy, because the Windows CI
++// checkout turns line ends into CRLF. Synthetic marker text only, no shop data.
++const raw = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8").replace(/\r\n/g, "\n");
++const variants = (p: string): [string, string][] => {
++  const lf = raw(p);
++  return [
++    ["LF", lf],
++    ["CRLF", lf.replace(/\n/g, "\r\n")],
++  ];
++};
++const lf = (t: string) => t.replace(/\r\n/g, "\n");
++
++describe.each(variants("../../.github/workflows/ci.yml"))("CI workflow permissions (%s)", (_eol, text) => {
++  const ci = lf(text);
++  const head = ci.slice(0, ci.indexOf("\njobs:"));
++  const jobs = ci.slice(ci.indexOf("\njobs:"));
++  const installerAt = jobs.indexOf("\n  installer:");
++
++  it("is read-only by default", () => {
++    expect(head).toMatch(/\npermissions:\n\s+contents: read\n/);
++  });
++
++  it("never leaves the job token in the git config of a checkout", () => {
++    const checkouts = jobs.split("uses: actions/checkout@").slice(1);
++    expect(checkouts.length).toBe(3);
++    for (const c of checkouts) expect(c).toMatch(/^v\d+\n\s+with:\n\s+persist-credentials: false\n/);
++  });
++
++  it("raises contents to write only in the installer job (draft release upload on v* tags)", () => {
++    expect(installerAt).toBeGreaterThan(0);
++    expect(jobs.match(/contents: write/g) ?? []).toHaveLength(1);
++    expect(jobs.slice(installerAt)).toContain("contents: write");
++    // The token reaches tauri-action only on a v* tag.
++    expect(jobs).toContain("GITHUB_TOKEN: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.GITHUB_TOKEN || '' }}");
++  });
++});
++
++describe.each(variants("../../.github/scripts/installer-smoke.ps1"))("installer smoke script (%s)", (_eol, text) => {
++  const ps = lf(text);
++  const uninstallAt = ps.indexOf("# 6. Silent uninstall");
++  const before = ps.slice(0, uninstallAt);
++  const after = ps.slice(uninstallAt);
++
++  it("puts a synthetic marker in the shop Data and Backups folders before uninstalling", () => {
++    expect(uninstallAt).toBeGreaterThan(0);
++    // src-tauri/src/state.rs resolve_paths: %LOCALAPPDATA%\TREZQORA\Data and ...\Backups.
++    expect(before).toMatch(/\$KeepDirs = @\(\(Join-Path \$DefaultDir 'Data'\), \(Join-Path \$DefaultDir 'Backups'\)\)/);
++    expect(before).toMatch(/Set-Content -LiteralPath \(Join-Path \$d \$MarkerName\)/);
++  });
++
++  it("fails when uninstall removed a shop folder, before it can report PASS", () => {
++    const check = after.indexOf("Fail \"uninstall removed shop data: $d");
++    expect(check).toBeGreaterThan(0);
++    expect(check).toBeLessThan(after.indexOf("Step 'PASS:"));
++  });
++
++  it("removes only its own marker at the end", () => {
++    const fin = ps.slice(ps.lastIndexOf("finally {"));
++    expect(fin).toMatch(/Remove-Item -LiteralPath \(Join-Path \$d \$MarkerName\)/);
++    expect(fin).not.toMatch(/Remove-Item[^\n]*-Recurse/);
++  });
++});

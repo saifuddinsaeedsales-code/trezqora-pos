@@ -19,6 +19,10 @@ $Product = 'TREZQORA'
 $ProcName = 'trezqora-app'
 $ExeName = "$ProcName.exe"
 $DefaultDir = Join-Path $env:LOCALAPPDATA $Product
+# The shop's database and fallback backups live here (src-tauri/src/state.rs resolve_paths), inside the default
+# install folder. Uninstall must keep them; a synthetic marker file stands in for the shop's data.
+$KeepDirs = @((Join-Path $DefaultDir 'Data'), (Join-Path $DefaultDir 'Backups'))
+$MarkerName = 'trezqora-smoke-marker.txt'
 $UninstallKeys = @(
     "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
     "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product",
@@ -86,6 +90,7 @@ function Invoke-Uninstall([string]$dir) {
 
 $installDir = $DefaultDir
 $installed = $false
+$madeDirs = @()
 $code = 0
 try {
     Step "fault injection: $Fault"
@@ -135,18 +140,29 @@ try {
     if (Get-Process -Name $ProcName -ErrorAction SilentlyContinue) { Fail 'app is still running after close' }
     Step 'app closed'
 
-    # 5. Silent uninstall, then the program files must be gone.
+    # 5. Synthetic markers in the shop folders that uninstall must keep.
+    foreach ($d in $KeepDirs) {
+        if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null; $madeDirs += $d }
+        Set-Content -LiteralPath (Join-Path $d $MarkerName) -Value 'TREZQORA smoke test marker (synthetic, not shop data)'
+        Step "marker written: $(Join-Path $d $MarkerName)"
+    }
+
+    # 6. Silent uninstall, then the program files must be gone and the shop folders kept.
     if (-not (Invoke-Uninstall $installDir)) { Fail "uninstaller missing in $installDir" }
     $installed = $false
     $left = @($ExeName, 'uninstall.exe') | Where-Object { Test-Path (Join-Path $installDir $_) }
     if ($left) { Fail "program files still present after uninstall: $($left -join ', ')" }
     if (Get-UninstallEntry) { Fail 'uninstall entry still in the registry after uninstall' }
+    foreach ($d in $KeepDirs) {
+        if (-not (Test-Path -LiteralPath (Join-Path $d $MarkerName) -PathType Leaf)) { Fail "uninstall removed shop data: $d (marker gone)" }
+    }
+    Step 'shop Data and Backups folders kept after uninstall'
     if (Test-Path $installDir) {
         # The shop's data lives in %LOCALAPPDATA%\TREZQORA\Data; the uninstaller keeps it by design.
         Step "remaining (kept by design, not program files):"
         Get-ChildItem -Path $installDir -Force | ForEach-Object { Write-Host "  $($_.Name)" }
     }
-    Step 'PASS: install, app present, running after wait, closed, uninstalled, program files removed'
+    Step 'PASS: install, app present, running after wait, closed, uninstalled, program files removed, shop folders kept'
 }
 catch {
     Write-Host $_.Exception.Message
@@ -154,6 +170,11 @@ catch {
 }
 finally {
     Stop-App
+    # Remove only this script's own marker, and a folder only if this script made it and it is now empty.
+    foreach ($d in $KeepDirs) { Remove-Item -LiteralPath (Join-Path $d $MarkerName) -Force -ErrorAction SilentlyContinue }
+    foreach ($d in $madeDirs) {
+        if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force)) { Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue }
+    }
     if ($installed) {
         try { [void](Invoke-Uninstall $installDir) } catch { Write-Host "cleanup uninstall failed: $($_.Exception.Message)" }
     }
