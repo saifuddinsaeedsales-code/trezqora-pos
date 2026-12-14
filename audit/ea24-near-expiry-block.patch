@@ -1,0 +1,776 @@
+From a3537a486bbe49ec3793c2e6336e65f9ee3d7b3e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 09:35:32 +0000
+Subject: [PATCH] EA-24: optional Owner setting to block near-expiry sales
+ (default OFF)
+
+New TV09 switch "Block the sale of stock with 30 days or less to expiry"
+(app_settings.block_near_expiry_sale, additive migration 5.2.10 with a down
+script). Owner + Owner PIN, audit-logged. The level is the existing screen
+warning level (30 days, fixed). FEFO order and the hard block of expired,
+recalled and blocked batches are unchanged. This counter only.
+Migration-list tests extended with 5.2.10; their version helpers now sort by
+application order (a text sort puts 5.2.10 before 5.2.2).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqhRmXadRa6SqcMWpS
+---
+ DECISIONS.md                                  |   1 +
+ schema.sql                                    |   2 +
+ .../migrations/0011_near_expiry_block.sql     |  11 ++
+ .../down/0011_near_expiry_block.down.sql      |   2 +
+ src-tauri/core/src/expiry.rs                  |   4 +
+ src-tauri/core/src/lib.rs                     |   2 +
+ src-tauri/core/src/migrations.rs              |   7 +
+ src-tauri/core/src/pos.rs                     |  49 ++++---
+ src-tauri/core/src/settings.rs                |  32 ++++-
+ src-tauri/core/src/tests.rs                   |   4 +-
+ src-tauri/core/src/tests_audit.rs             |  12 +-
+ src-tauri/core/src/tests_ea20_rollback.rs     |   7 +-
+ src-tauri/core/src/tests_ea24_near_expiry.rs  | 135 ++++++++++++++++++
+ src-tauri/core/src/tests_r0.rs                |   2 +-
+ src-tauri/core/src/tests_r2a.rs               |   2 +-
+ src-tauri/core/src/tests_stage6.rs            |   9 +-
+ src-tauri/src/lib.rs                          |   1 +
+ src-tauri/src/settings_cmd.rs                 |   8 ++
+ src/lib/mock.ts                               |   7 +-
+ src/lib/nearExpiry.build.test.ts              |  46 ++++++
+ src/lib/settings.ts                           |   3 +
+ src/screens/Settings.tsx                      |   7 +
+ 22 files changed, 319 insertions(+), 34 deletions(-)
+ create mode 100644 src-tauri/core/migrations/0011_near_expiry_block.sql
+ create mode 100644 src-tauri/core/migrations/down/0011_near_expiry_block.down.sql
+ create mode 100644 src-tauri/core/src/tests_ea24_near_expiry.rs
+ create mode 100644 src/lib/nearExpiry.build.test.ts
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 7459760..2b45748 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -197,3 +197,4 @@
+ - 2026-12 (EA-15, Batch B item 1): the CI `cargo audit` step has no `--ignore` any more. RUSTSEC-2026-0620 is fixed (curve25519-dalek 5.x only, see Stage 3 line), so its ignore was stale. RUSTSEC-2026-0543 (chrono unmaintained, no fixed version) is a warning that does not fail `cargo audit` (exit 0 with and without the ignore, cargo-audit 0.23.0, 14 Dec 2026), so it stays visible in the CI log instead of being hidden. No dependency added or bumped. A new exception needs the Owner's approval and a line here (guard: `src/lib/cargoAudit.build.test.ts`).
+ - 2026-12 (EA-38, Batch B item 2): the shell banner (posting blocked, clock warning, licence expiring) no longer uses the amber `warn` token; like the backup banner it uses the Capsule palette: posting blocked is red (`bg-danger`), a clock warning or an expiring licence is Deep Navy with a Mint rule. Text and `role="alert"` unchanged; logic moved to `src/lib/shellBanner.ts` for a test. The amber token on base screens (TI01 bands, TP01/TV01 pills, `tz-pill-warn`, `tz-alert-warn`) is not changed in this item.
+ - 2026-12 (EA-33, Batch B item 3): PIN lengths are unchanged (Owner 6-12, Cashier 4-6). A cashier lockout (5 wrong PINs at login or at a PIN check) now shows the Owner a red "PIN lockout" alert on TX01 (front page and dashboard), read from the existing `LOGIN_USER_LOCKED` / `PIN_CHECK_USER_LOCKED` audit rows, until the Owner presses "Mark as seen" (new command `pin_lock_alerts_ack`, Owner only, writes `PIN_LOCK_ALERT_SEEN` with the count). No migration. Owner lockouts are not in this alert. Clock unlock now checks the Owner PIN before its transaction, so a wrong PIN there is counted and audit-logged instead of being rolled back (all other Owner-PIN callers already kept it).
++- 2026-12 (EA-24, Batch B item 4): optional setting "Block the sale of stock with 30 days or less to expiry" (TV09 Settings, `app_settings.block_near_expiry_sale`, migration 5.2.10 with a down script). Default OFF; Owner + Owner PIN only; each change is audit-logged (`SETTINGS_NEAR_EXPIRY_BLOCK_SET`, "OFF -> ON"). The level is the existing screen warning level, fixed at 30 days (`expiry::NEAR_EXPIRY_WARN_DAYS`: TX01 "Near expiry (30 days)", TI02 red band); it is not configurable (thresholds stay after launch, decision 12). When ON, the POS picks only batches with more than 30 days left; FEFO order among them (expiry, paid before FOC, id) and the hard block of expired, recalled and blocked batches are unchanged. This counter only (like the F4 limit; not sent by LAN sync). The test helpers that list applied migrations sort by application order, since a text sort puts 5.2.10 before 5.2.2.
+diff --git a/schema.sql b/schema.sql
+index 4614b73..dd3187b 100644
+--- a/schema.sql
++++ b/schema.sql
+@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
+ );
+ -- (v5.2.8, migration src-tauri/core/migrations/0009_supplier_return_pin_limit.sql, adds app_settings.supplier_return_pin_above_paisa:
+ --  F4 Owner PIN limit for a non-Owner's supplier return, integer paisa, default 500000 = Rs 5,000, this counter only.)
++-- (v5.2.10, migration src-tauri/core/migrations/0011_near_expiry_block.sql, adds app_settings.block_near_expiry_sale:
++--  EA-24 optional block of sales with 30 days or less to expiry, default 0 = OFF, Owner + Owner PIN, this counter only.)
+ 
+ -- 2. Offline hardware-locked license & anti-clock-tamper state
+ CREATE TABLE IF NOT EXISTS license_state (
+diff --git a/src-tauri/core/migrations/0011_near_expiry_block.sql b/src-tauri/core/migrations/0011_near_expiry_block.sql
+new file mode 100644
+index 0000000..9471902
+--- /dev/null
++++ b/src-tauri/core/migrations/0011_near_expiry_block.sql
+@@ -0,0 +1,11 @@
++-- v5.2.10 (EA-24, enterprise audit; Batch B item 4): additive. One new app_settings column: when 1, the POS does not
++-- sell stock at the screen's near-expiry warning level (30 days or less left, `expiry::NEAR_EXPIRY_WARN_DAYS`), in
++-- addition to the existing hard block of expired, recalled and blocked batches. Default 0 = OFF (behaviour unchanged).
++-- Only the Owner, with the Owner PIN, changes it (audit-logged). It belongs to the counter it is set on (like the F4
++-- supplier-return PIN limit); it is not sent by LAN sync. No existing row, chained field or stored value is rewritten;
++-- the existing row takes the default.
++-- Rollback (no data loss; the POS then sells near-expiry stock again, as before):
++--   ALTER TABLE app_settings DROP COLUMN block_near_expiry_sale;
++--   DELETE FROM schema_migrations WHERE version = '5.2.10';
++ALTER TABLE app_settings ADD COLUMN block_near_expiry_sale INTEGER NOT NULL DEFAULT 0
++    CHECK (block_near_expiry_sale IN (0, 1));
+diff --git a/src-tauri/core/migrations/down/0011_near_expiry_block.down.sql b/src-tauri/core/migrations/down/0011_near_expiry_block.down.sql
+new file mode 100644
+index 0000000..2a6177f
+--- /dev/null
++++ b/src-tauri/core/migrations/down/0011_near_expiry_block.down.sql
+@@ -0,0 +1,2 @@
++-- Rollback of v5.2.10 (EA-24). The near-expiry sale block setting is dropped with its column.
++ALTER TABLE app_settings DROP COLUMN block_near_expiry_sale;
+diff --git a/src-tauri/core/src/expiry.rs b/src-tauri/core/src/expiry.rs
+index 412efdb..003bea0 100644
+--- a/src-tauri/core/src/expiry.rs
++++ b/src-tauri/core/src/expiry.rs
+@@ -8,6 +8,10 @@ fn bad(raw: &str) -> CoreError {
+     CoreError::Invalid(format!("expiry \"{raw}\" must be MM/YY, MM/YYYY or YYYY-MM-DD"))
+ }
+ 
++/// EA-24: the screen's near-expiry warning level in days (TX01 "Near expiry (30 days)", TI02 red band). Fixed, not a
++/// setting. With `app_settings.block_near_expiry_sale` ON the POS does not sell stock with this many days or fewer left.
++pub const NEAR_EXPIRY_WARN_DAYS: i64 = 30;
++
+ /// Last calendar day of a month (handles leap years).
+ pub fn last_day_of_month(year: i32, month: u32) -> Result<NaiveDate> {
+     let (ny, nm) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index 1cde228..4137e0a 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -91,6 +91,8 @@ mod tests_ea19_newer_db;
+ #[cfg(test)]
+ mod tests_ea20_rollback;
+ #[cfg(test)]
++mod tests_ea24_near_expiry;
++#[cfg(test)]
+ mod tests_ea30_prelogin_restore;
+ #[cfg(test)]
+ mod tests_ea33_pin_alert;
+diff --git a/src-tauri/core/src/migrations.rs b/src-tauri/core/src/migrations.rs
+index c8d54ef..522cd44 100644
+--- a/src-tauri/core/src/migrations.rs
++++ b/src-tauri/core/src/migrations.rs
+@@ -20,6 +20,7 @@ const M0007: &str = include_str!("../migrations/0007_entitlements.sql");
+ const M0008: &str = include_str!("../migrations/0008_immutability_guards.sql");
+ const M0009: &str = include_str!("../migrations/0009_supplier_return_pin_limit.sql");
+ const M0010: &str = include_str!("../migrations/0010_sale_post_requests.sql");
++const M0011: &str = include_str!("../migrations/0011_near_expiry_block.sql");
+ 
+ /// EA-20: scripted rollbacks, one per additive migration (`migrations/down/`). Migrations 5.2.0 to 5.2.3 have none on
+ /// purpose: rolling them back would destroy the chain secret, LAN sync capture, held sync rows or chain heads.
+@@ -31,6 +32,7 @@ fn down_sql(version: &str) -> Option<&'static str> {
+         "5.2.7" => include_str!("../migrations/down/0008_immutability_guards.down.sql"),
+         "5.2.8" => include_str!("../migrations/down/0009_supplier_return_pin_limit.down.sql"),
+         "5.2.9" => include_str!("../migrations/down/0010_sale_post_requests.down.sql"),
++        "5.2.10" => include_str!("../migrations/down/0011_near_expiry_block.down.sql"),
+         _ => return None,
+     })
+ }
+@@ -92,6 +94,11 @@ pub fn all() -> Vec<Migration> {
+             description: "EA-07: one post per bill request id (sale idempotency)",
+             sql: M0010.to_string(),
+         },
++        Migration {
++            version: "5.2.10",
++            description: "EA-24: optional block of near-expiry sales (app_settings column)",
++            sql: M0011.to_string(),
++        },
+     ]
+ }
+ 
+diff --git a/src-tauri/core/src/pos.rs b/src-tauri/core/src/pos.rs
+index f34dccf..0081746 100644
+--- a/src-tauri/core/src/pos.rs
++++ b/src-tauri/core/src/pos.rs
+@@ -196,12 +196,13 @@ fn load_med(conn: &Connection, id: i64) -> Result<Option<(Med, bool)>> {
+         .optional()?)
+ }
+ 
+-/// FEFO pick for `qty` EA, skipping what earlier lines of the same bill already took (`taken`).
++/// FEFO pick for `qty` EA, skipping what earlier lines of the same bill already took (`taken`). Only batches whose
++/// expiry is on or after `min_expiry` are picked (the local date, or later with the EA-24 near-expiry block).
+ fn fefo(
+     conn: &Connection,
+     medicine_id: i64,
+     qty: i64,
+-    today: &str,
++    min_expiry: &str,
+     taken: &mut HashMap<i64, i64>,
+ ) -> Result<std::result::Result<Vec<Pick>, i64>> {
+     let mut st = conn.prepare_cached(
+@@ -209,7 +210,7 @@ fn fefo(
+          WHERE medicine_id = ?1 AND batch_status = 'ACTIVE' AND remaining_ea > 0 AND expiry_date >= ?2
+          ORDER BY expiry_date, is_foc, id",
+     )?;
+-    let rows = st.query_map(params![medicine_id, today], |r| {
++    let rows = st.query_map(params![medicine_id, min_expiry], |r| {
+         Ok((
+             Pick {
+                 batch_id: r.get(0)?,
+@@ -428,12 +429,22 @@ struct Priced {
+     controlled_any: bool,
+ }
+ 
+-fn settings(conn: &Connection) -> Result<(bool, bool)> {
+-    Ok(
+-        conn.query_row("SELECT tax_inclusive, drap_2d_enabled FROM app_settings WHERE id = 1", [], |r| {
+-            Ok((r.get::<_, i64>(0)? == 1, r.get::<_, i64>(1)? == 1))
+-        })?,
+-    )
++fn settings(conn: &Connection) -> Result<(bool, bool, bool)> {
++    Ok(conn.query_row(
++        "SELECT tax_inclusive, drap_2d_enabled, block_near_expiry_sale FROM app_settings WHERE id = 1",
++        [],
++        |r| Ok((r.get::<_, i64>(0)? == 1, r.get::<_, i64>(1)? == 1, r.get::<_, i64>(2)? == 1)),
++    )?)
++}
++
++/// EA-24: the first expiry date that may be sold. Always `today` (a pack can be sold on its expiry date); with the
++/// Owner's near-expiry block ON, the day after the warning level (more than `NEAR_EXPIRY_WARN_DAYS` days left).
++fn sell_from(today: &str, block_near_expiry: bool) -> Result<String> {
++    if !block_near_expiry {
++        return Ok(today.to_string());
++    }
++    let d = parse_date(today)? + Duration::days(crate::expiry::NEAR_EXPIRY_WARN_DAYS + 1);
++    Ok(d.format("%Y-%m-%d").to_string())
+ }
+ 
+ /// Prices one batch row (Blueprint 1.1): discount = mrp*qty*bp/10000 half up; tax-inclusive keeps tax inside MRP
+@@ -461,7 +472,16 @@ fn price(conn: &Connection, input: &SaleInput, today: &str) -> Result<Priced> {
+     if input.lines.len() > MAX_LINES {
+         return Err(CoreError::Invalid(format!("a bill can have at most {MAX_LINES} lines")));
+     }
+-    let (tax_inclusive, verify_required) = settings(conn)?;
++    let (tax_inclusive, verify_required, block_near_expiry) = settings(conn)?;
++    let min_expiry = sell_from(today, block_near_expiry)?;
++    let excluded = if block_near_expiry {
++        format!(
++            "expired, near-expiry ({} days or less) and recalled stock excluded",
++            crate::expiry::NEAR_EXPIRY_WARN_DAYS
++        )
++    } else {
++        "expired and recalled stock excluded".to_string()
++    };
+     let mut taken: HashMap<i64, i64> = HashMap::new();
+     let mut rows = Vec::new();
+     let mut qlines = Vec::new();
+@@ -486,14 +506,9 @@ fn price(conn: &Connection, input: &SaleInput, today: &str) -> Result<Priced> {
+             }
+             _ => return Err(line_err(i, "enter both the dose pattern and the duration, or neither")),
+         };
+-        let picks = match fefo(conn, l.medicine_id, l.qty_ea, today, &mut taken)? {
++        let picks = match fefo(conn, l.medicine_id, l.qty_ea, &min_expiry, &mut taken)? {
+             Ok(p) => p,
+-            Err(avail) => {
+-                return Err(line_err(
+-                    i,
+-                    format!("only {avail} EA of {} can be sold (expired and recalled stock excluded)", m.brand),
+-                ))
+-            }
++            Err(avail) => return Err(line_err(i, format!("only {avail} EA of {} can be sold ({excluded})", m.brand))),
+         };
+         let disc = discount::resolve(conn, l.medicine_id)?;
+         let (mut gross_l, mut disc_l, mut tax_l, mut total_l) = (0i64, 0i64, 0i64, 0i64);
+diff --git a/src-tauri/core/src/settings.rs b/src-tauri/core/src/settings.rs
+index 860a87c..9b06bcd 100644
+--- a/src-tauri/core/src/settings.rs
++++ b/src-tauri/core/src/settings.rs
+@@ -53,6 +53,8 @@ pub struct SettingsView {
+     pub data_dir: String,
+     /// F4: a non-Owner's supplier return above this paid value (paisa) needs the Owner PIN. This counter only.
+     pub supplier_return_pin_above_paisa: i64,
++    /// EA-24: when true the POS also refuses stock with 30 days or less to expiry. Default false. This counter only.
++    pub block_near_expiry_sale: bool,
+ }
+ 
+ fn keep_auth(e: &CoreError) -> bool {
+@@ -197,7 +199,8 @@ pub fn get(ctx: &CoreContext, u: &AuthUser) -> Result<SettingsView> {
+     perms::owner(u, "settings")?;
+     let v = ctx.conn.query_row(
+         "SELECT printer_name, printer_connection, printer_address, paper_width_mm, backup_local_dir, backup_usb_drive,
+-                backup_sync_folder, fbr_pos_id, fbr_pos_enabled, timezone, supplier_return_pin_above_paisa
++                backup_sync_folder, fbr_pos_id, fbr_pos_enabled, timezone, supplier_return_pin_above_paisa,
++                block_near_expiry_sale
+          FROM app_settings WHERE id = 1",
+         [],
+         |r| {
+@@ -222,6 +225,7 @@ pub fn get(ctx: &CoreContext, u: &AuthUser) -> Result<SettingsView> {
+                 default_backup_dir: String::new(),
+                 data_dir: String::new(),
+                 supplier_return_pin_above_paisa: r.get(10)?,
++                block_near_expiry_sale: r.get::<_, i64>(11)? == 1,
+             })
+         },
+     )?;
+@@ -321,6 +325,32 @@ pub fn set_supplier_return_pin_limit(ctx: &CoreContext, u: &AuthUser, owner_pin:
+     get(ctx, u)
+ }
+ 
++/// EA-24: switches the optional block of near-expiry sales (30 days or less left) on or off for this counter. Owner +
++/// Owner PIN, audit-logged with the old and new state. FEFO and the hard block of expired batches do not change.
++pub fn set_near_expiry_block(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, on: bool, now: &str) -> Result<SettingsView> {
++    owner_pin_local(ctx, u, owner_pin, "SETTINGS_NEAR_EXPIRY_BLOCK_SET", now, || {
++        let old: i64 = ctx
++            .conn
++            .query_row("SELECT block_near_expiry_sale FROM app_settings WHERE id = 1", [], |r| r.get(0))?;
++        ctx.conn.execute(
++            "UPDATE app_settings SET block_near_expiry_sale = ?1 WHERE id = 1",
++            params![i64::from(on)],
++        )?;
++        let word = |b: bool| if b { "ON" } else { "OFF" };
++        audit::log(
++            &ctx.conn,
++            &ctx.env,
++            "SETTINGS_NEAR_EXPIRY_BLOCK_SET",
++            Some(u.id),
++            &ctx.env.counter_code,
++            &format!("{} -> {}", word(old == 1), word(on)),
++            now,
++        )?;
++        Ok(())
++    })?;
++    get(ctx, u)
++}
++
+ /// "Test backup folders": checks every destination a backup would use right now. Owner only, creates no backup.
+ pub fn test_backup_folders(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<Vec<ProbeResult>> {
+     perms::owner(u, "the backup test")?;
+diff --git a/src-tauri/core/src/tests.rs b/src-tauri/core/src/tests.rs
+index 7a069b1..29676f3 100644
+--- a/src-tauri/core/src/tests.rs
++++ b/src-tauri/core/src/tests.rs
+@@ -310,7 +310,7 @@ fn schema_loads_with_guards_fts_and_immutability() {
+     let applied = migrations::run(&mut c, &|| Ok(())).unwrap();
+     assert_eq!(
+         applied,
+-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
++        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]
+     );
+     assert!(migrations::run(&mut c, &|| Ok(())).unwrap().is_empty()); // idempotent
+     c.execute(
+@@ -357,7 +357,7 @@ fn migration_runner_takes_safety_backup_first() {
+     let done = migrations::run(&mut c, &|| Ok(())).unwrap();
+     assert_eq!(
+         done,
+-        vec!["5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
++        vec!["5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]
+     );
+ }
+ 
+diff --git a/src-tauri/core/src/tests_audit.rs b/src-tauri/core/src/tests_audit.rs
+index fc3ec3e..ae7676c 100644
+--- a/src-tauri/core/src/tests_audit.rs
++++ b/src-tauri/core/src/tests_audit.rs
+@@ -784,7 +784,8 @@ fn mkey() -> [u8; 32] {
+ }
+ 
+ fn versions(conn: &rusqlite::Connection) -> Vec<String> {
+-    let mut st = conn.prepare("SELECT version FROM schema_migrations ORDER BY version").unwrap();
++    // Application order (rowid): a text sort would put "5.2.10" before "5.2.2".
++    let mut st = conn.prepare("SELECT version FROM schema_migrations ORDER BY rowid").unwrap();
+     let r = st.query_map([], |r| r.get(0)).unwrap();
+     r.map(|x| x.unwrap()).collect()
+ }
+@@ -829,7 +830,7 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
+     let applied = crate::migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
+     assert_eq!(
+         applied,
+-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
++        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]
+     );
+     assert!(has_table(&fresh, "lan_sync_quarantine") && has_table(&fresh, "chain_heads"));
+ 
+@@ -844,10 +845,13 @@ fn h_migration_523_fresh_upgraded_backup_and_rollback() {
+     })
+     .unwrap();
+     assert!(called.get());
+-    assert_eq!(applied, vec!["5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]);
++    assert_eq!(
++        applied,
++        vec!["5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]
++    );
+     assert_eq!(
+         versions(&old),
+-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
++        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]
+     );
+     let head = |c: &rusqlite::Connection, counter: i64| -> (i64, String) {
+         c.query_row(
+diff --git a/src-tauri/core/src/tests_ea20_rollback.rs b/src-tauri/core/src/tests_ea20_rollback.rs
+index 35efd33..911d931 100644
+--- a/src-tauri/core/src/tests_ea20_rollback.rs
++++ b/src-tauri/core/src/tests_ea20_rollback.rs
+@@ -1,5 +1,5 @@
+ //! EA-20 (enterprise audit): every migration has a scripted rollback, tested here on a database with data. The
+-//! additive migrations 5.2.4 to 5.2.9 roll back one at a time, newest first, after a verified safety copy; the
++//! additive migrations 5.2.4 to 5.2.10 roll back one at a time, newest first, after a verified safety copy; the
+ //! schema then equals a database built only up to the previous version, every posted row is kept, and the forward
+ //! migration applies again. Rollbacks that would destroy data (5.2.0 to 5.2.3: the chain secret, LAN sync, quarantine
+ //! and chain heads; 5.2.4 while an open bill draft exists) are refused. All data is synthetic.
+@@ -73,6 +73,7 @@ fn each_additive_migration_rolls_back_and_reapplies_on_a_database_with_data() {
+     };
+     let before = data(&c);
+     let steps = [
++        ("5.2.10", "5.2.9"),
+         ("5.2.9", "5.2.8"),
+         ("5.2.8", "5.2.7"),
+         ("5.2.7", "5.2.6"),
+@@ -102,7 +103,7 @@ fn each_additive_migration_rolls_back_and_reapplies_on_a_database_with_data() {
+     assert_eq!(shape(&c), at_523);
+     // Forward again: every rolled-back migration re-applies and the schema is complete.
+     let again = migrations::run(&mut c, &|| Ok(())).unwrap();
+-    assert_eq!(again, vec!["5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]);
++    assert_eq!(again, vec!["5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]);
+     assert_eq!(shape(&c), full);
+     assert_eq!(data(&c), before);
+ }
+@@ -113,7 +114,7 @@ fn rollback_of_the_draft_table_is_refused_while_a_bill_draft_exists() {
+     let path = f.ctx.paths.db_path();
+     let key = *f.ctx.db_key;
+     let mut c = crate::db::open(&path, &key).unwrap();
+-    for v in ["5.2.9", "5.2.8", "5.2.7", "5.2.6", "5.2.5"] {
++    for v in ["5.2.10", "5.2.9", "5.2.8", "5.2.7", "5.2.6", "5.2.5"] {
+         migrations::rollback_last(&mut c, v, &|| Ok(())).unwrap();
+     }
+     c.execute(
+diff --git a/src-tauri/core/src/tests_ea24_near_expiry.rs b/src-tauri/core/src/tests_ea24_near_expiry.rs
+new file mode 100644
+index 0000000..bbab132
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea24_near_expiry.rs
+@@ -0,0 +1,135 @@
++//! EA-24 (enterprise audit): an optional, Owner-only, audited setting that also blocks the sale of stock that is at the
++//! screen's near-expiry warning level (30 days or less left, the TX01 "Near expiry (30 days)" line and the TI02 red
++//! band). Default OFF. FEFO order and the hard block of expired, recalled or blocked batches are unchanged.
++//! All data is synthetic. The fixture date is 2026-12-07 (shop timezone Asia/Karachi).
++use crate::settings;
++use crate::tests_stage2::{fx, Fx, OWNER_PIN};
++use crate::tests_stage4::{line, medicine, open, q, sale, sell, staff, stock};
++use crate::CoreError;
++
++fn sold_batches(f: &Fx, invoice_id: i64) -> Vec<(i64, i64)> {
++    let mut st = f
++        .ctx
++        .conn
++        .prepare("SELECT batch_id, sold_ea FROM sales_items WHERE invoice_id = ?1 ORDER BY id")
++        .unwrap();
++    let r = st.query_map([invoice_id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
++    r.map(|x| x.unwrap()).collect()
++}
++
++fn set(f: &Fx, on: bool) {
++    settings::set_near_expiry_block(&f.ctx, &f.owner, OWNER_PIN, on, &f.now()).unwrap();
++}
++
++#[test]
++fn the_warning_level_is_the_existing_30_days_and_the_setting_is_off_by_default() {
++    let f = fx();
++    assert_eq!(crate::expiry::NEAR_EXPIRY_WARN_DAYS, 30);
++    assert!(!settings::get(&f.ctx, &f.owner).unwrap().block_near_expiry_sale);
++    // Default OFF: a pack with 10 days left is sold first (FEFO), exactly as before.
++    let m = medicine(&f, "Nearol", "TABLET", 0, false);
++    let ids = stock(
++        &f,
++        m,
++        &[
++            ("NR-NEAR", "2026-12-17", 10, 0, 100, 200),
++            ("NR-FAR", "2027-06-30", 10, 0, 100, 200),
++        ],
++    );
++    open(&f, &f.owner);
++    let inv = sell(&f, &f.owner, sale(vec![line(m, 3)])).unwrap();
++    assert_eq!(sold_batches(&f, inv.invoice_id), vec![(ids[0], 3)]);
++}
++
++#[test]
++fn only_the_owner_with_the_pin_changes_it_and_each_change_is_audited() {
++    let f = fx();
++    let cashier = staff(&f, "cash1", r#"{"pos_sale":true}"#);
++    assert!(matches!(
++        settings::set_near_expiry_block(&f.ctx, &cashier, OWNER_PIN, true, &f.now()),
++        Err(CoreError::Forbidden(_))
++    ));
++    assert!(matches!(
++        settings::set_near_expiry_block(&f.ctx, &f.owner, "000000", true, &f.now()),
++        Err(CoreError::Auth(_))
++    ));
++    assert!(!settings::get(&f.ctx, &f.owner).unwrap().block_near_expiry_sale);
++    assert_eq!(
++        q(
++            &f,
++            "SELECT count(*) FROM audit_log WHERE event_type = 'SETTINGS_NEAR_EXPIRY_BLOCK_SET'"
++        ),
++        0
++    );
++
++    set(&f, true);
++    assert!(settings::get(&f.ctx, &f.owner).unwrap().block_near_expiry_sale);
++    set(&f, false);
++    let details: Vec<String> = {
++        let mut st = f
++            .ctx
++            .conn
++            .prepare("SELECT details FROM audit_log WHERE event_type = 'SETTINGS_NEAR_EXPIRY_BLOCK_SET' ORDER BY id")
++            .unwrap();
++        let r = st.query_map([], |r| r.get(0)).unwrap();
++        r.map(|x| x.unwrap()).collect()
++    };
++    assert_eq!(details, vec!["OFF -> ON".to_string(), "ON -> OFF".to_string()]);
++    assert_eq!(
++        q(
++            &f,
++            "SELECT count(*) FROM audit_log WHERE event_type = 'OWNER_APPROVAL' AND details = 'SETTINGS_NEAR_EXPIRY_BLOCK_SET'"
++        ),
++        2
++    );
++}
++
++#[test]
++fn when_on_stock_with_30_days_or_less_is_not_sold_and_fefo_order_is_kept() {
++    let f = fx();
++    let m = medicine(&f, "Edgeol", "TABLET", 0, false);
++    // 10 days, exactly 30 days (still at the warning level), 31 days, and a later paid + FOC pair on equal expiry.
++    let ids = stock(
++        &f,
++        m,
++        &[
++            ("ED-10", "2026-12-17", 5, 0, 100, 200),
++            ("ED-30", "2027-01-06", 5, 0, 100, 200),
++            ("ED-31", "2027-01-07", 5, 0, 100, 200),
++            ("ED-FAR", "2027-06-30", 5, 5, 100, 200),
++        ],
++    );
++    let far_foc = q(&f, "SELECT id FROM stock_batches WHERE batch_number = 'ED-FAR' AND is_foc = 1");
++    open(&f, &f.owner);
++    set(&f, true);
++    let cashier = staff(&f, "cash2", r#"{"pos_sale":true}"#);
++    open(&f, &cashier);
++
++    // FEFO among what may still be sold: 31 days first, then the far paid batch, then its FOC twin.
++    let inv = sell(&f, &cashier, sale(vec![line(m, 12)])).unwrap();
++    assert_eq!(sold_batches(&f, inv.invoice_id), vec![(ids[2], 5), (ids[3], 5), (far_foc, 2)]);
++
++    // Only 3 sellable EA remain (FOC); the 10 near-expiry EA do not count, and the message says why.
++    let e = sell(&f, &cashier, sale(vec![line(m, 4)])).unwrap_err().to_string();
++    assert!(e.contains("only 3 EA"), "{e}");
++    assert!(e.contains("near-expiry"), "{e}");
++
++    // Switched OFF again: the near-expiry stock sells first again (FEFO unchanged).
++    set(&f, false);
++    let inv = sell(&f, &cashier, sale(vec![line(m, 6)])).unwrap();
++    assert_eq!(sold_batches(&f, inv.invoice_id), vec![(ids[0], 5), (ids[1], 1)]);
++}
++
++#[test]
++fn expired_stock_stays_blocked_in_both_modes() {
++    let f = fx();
++    let m = medicine(&f, "Pastol", "TABLET", 0, false);
++    stock(&f, m, &[("PS-OLD", "2026-12-08", 5, 0, 100, 200)]);
++    f.clock.advance(3 * 86_400); // the batch is now past expiry
++    open(&f, &f.owner);
++    for on in [false, true] {
++        set(&f, on);
++        let e = sell(&f, &f.owner, sale(vec![line(m, 1)])).unwrap_err().to_string();
++        assert!(e.contains("only 0 EA"), "on={on}: {e}");
++    }
++}
+diff --git a/src-tauri/core/src/tests_r0.rs b/src-tauri/core/src/tests_r0.rs
+index 0d48da7..f08620b 100644
+--- a/src-tauri/core/src/tests_r0.rs
++++ b/src-tauri/core/src/tests_r0.rs
+@@ -159,7 +159,7 @@ fn r0_migration_525_upgrades_with_a_verified_backup_keeps_data_and_rolls_back()
+     })
+     .unwrap();
+     assert!(called.get(), "a verified safety copy is taken before the upgrade");
+-    assert_eq!(applied, vec!["5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]); // 5.2.6 = R2-A entitlement state, 5.2.7 = F8 guards, 5.2.8 = F4 limit, 5.2.9 = EA-07 request ids, applied in the same run
++    assert_eq!(applied, vec!["5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]); // 5.2.6 = R2-A entitlement state, 5.2.7 = F8 guards, 5.2.8 = F4 limit, 5.2.9 = EA-07 request ids, 5.2.10 = EA-24 setting, applied in the same run
+     assert!(NEW_INDEXES.iter().all(|i| index_names(&old).iter().any(|n| n == i)));
+     // Data untouched.
+     let n: i64 = old.query_row("SELECT count(*) FROM medicines", [], |r| r.get(0)).unwrap();
+diff --git a/src-tauri/core/src/tests_r2a.rs b/src-tauri/core/src/tests_r2a.rs
+index 1960968..3663b89 100644
+--- a/src-tauri/core/src/tests_r2a.rs
++++ b/src-tauri/core/src/tests_r2a.rs
+@@ -968,7 +968,7 @@ fn r2a_migration_526_is_additive_verified_backed_up_rolls_back_and_reapplies_on_
+     })
+     .unwrap();
+     assert!(called.get(), "a verified safety copy is taken before the upgrade");
+-    assert_eq!(applied, vec!["5.2.6", "5.2.7", "5.2.8", "5.2.9"]);
++    assert_eq!(applied, vec!["5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]);
+     assert!(has_table(&old, NEW_TABLE));
+     // Data untouched; the new table starts empty.
+     let counts = |c: &rusqlite::Connection| -> (i64, i64, i64) {
+diff --git a/src-tauri/core/src/tests_stage6.rs b/src-tauri/core/src/tests_stage6.rs
+index 194fef2..388f4c9 100644
+--- a/src-tauri/core/src/tests_stage6.rs
++++ b/src-tauri/core/src/tests_stage6.rs
+@@ -969,7 +969,8 @@ fn old_db(path: &std::path::Path) -> rusqlite::Connection {
+ }
+ 
+ fn versions(conn: &rusqlite::Connection) -> Vec<String> {
+-    let mut st = conn.prepare("SELECT version FROM schema_migrations ORDER BY version").unwrap();
++    // Application order (rowid): a text sort would put "5.2.10" before "5.2.2".
++    let mut st = conn.prepare("SELECT version FROM schema_migrations ORDER BY rowid").unwrap();
+     let r = st.query_map([], |r| r.get(0)).unwrap();
+     r.map(|x| x.unwrap()).collect()
+ }
+@@ -981,7 +982,7 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
+     let applied = migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
+     assert_eq!(
+         applied,
+-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
++        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]
+     );
+     assert_eq!(
+         fresh
+@@ -1004,11 +1005,11 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
+     assert!(called.get());
+     assert_eq!(
+         applied,
+-        vec!["5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
++        vec!["5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]
+     );
+     assert_eq!(
+         versions(&old),
+-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
++        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]
+     );
+     assert_eq!(
+         old.query_row("SELECT username FROM users WHERE id = 1", [], |r| r.get::<_, String>(0))
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 8007e0f..4adebfe 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -53,6 +53,7 @@ pub fn run() {
+             settings_cmd::settings_set_backup,
+             settings_cmd::settings_set_fbr_pos_id,
+             settings_cmd::settings_set_supplier_return_limit,
++            settings_cmd::settings_set_near_expiry_block,
+             settings_cmd::settings_set_timezone,
+             settings_cmd::settings_test_backup,
+             settings_cmd::settings_test_print,
+diff --git a/src-tauri/src/settings_cmd.rs b/src-tauri/src/settings_cmd.rs
+index 9bf1dce..afa01e2 100644
+--- a/src-tauri/src/settings_cmd.rs
++++ b/src-tauri/src/settings_cmd.rs
+@@ -43,6 +43,14 @@ pub async fn settings_set_supplier_return_limit(state: State<'_, AppState>, owne
+     settings::set_supplier_return_pin_limit(ctx, &u, &owner_pin, paisa, &now_of(&g)).map_err(err)
+ }
+ 
++/// EA-24: optional block of near-expiry sales (Owner + Owner PIN, audit-logged in the core; this counter only).
++#[tauri::command]
++pub async fn settings_set_near_expiry_block(state: State<'_, AppState>, owner_pin: String, on: bool) -> Cmd<SettingsView> {
++    let g = lock(&state)?;
++    let (ctx, u) = td_ctx(&g)?;
++    settings::set_near_expiry_block(ctx, &u, &owner_pin, on, &now_of(&g)).map_err(err)
++}
++
+ /// Shop timezone (Owner + Owner PIN + primary counter; every attempt is audit-logged in the core).
+ #[tauri::command]
+ pub async fn settings_set_timezone(state: State<'_, AppState>, owner_pin: String, timezone: String) -> Cmd<SettingsView> {
+diff --git a/src/lib/mock.ts b/src/lib/mock.ts
+index 290dea7..5e6dd2f 100644
+--- a/src/lib/mock.ts
++++ b/src/lib/mock.ts
+@@ -105,8 +105,10 @@ addBatch({ medicineId: 2, batchNumber: "DEMO-S1", expiryDate: addDays(300), isFo
+ addBatch({ medicineId: 3, batchNumber: "DEMO-B3", expiryDate: addDays(200), isFoc: false, status: "ACTIVE", initialEa: 100, remainingEa: 100, costPerEaPaisa: 900, mrpPerEaPaisa: 1200, grnNumber: "GRN-OPENING", grnId: 0 });
+ addBatch({ medicineId: 4, batchNumber: "DEMO-V1", expiryDate: addDays(120), isFoc: false, status: "ACTIVE", initialEa: 5, remainingEa: 5, costPerEaPaisa: 150000, mrpPerEaPaisa: 185000, grnNumber: "GRN-OPENING", grnId: 0 });
+ 
++/** EA-24: like Rust `pos::sell_from`: today, or with the Owner's near-expiry block ON more than 30 days ahead. */
++const sellFrom = () => (demoSettings.blockNearExpirySale ? addDays(31) : today());
+ const sellable = (medicineId: number) => BATCHES
+-  .filter((b) => b.medicineId === medicineId && b.status === "ACTIVE" && b.remainingEa > 0 && b.expiryDate >= today())
++  .filter((b) => b.medicineId === medicineId && b.status === "ACTIVE" && b.remainingEa > 0 && b.expiryDate >= sellFrom())
+   .sort((x, y) => (x.expiryDate < y.expiryDate ? -1 : x.expiryDate > y.expiryDate ? 1 : Number(x.isFoc) - Number(y.isFoc) || x.id - y.id));
+ const onHand = (medicineId: number) => BATCHES.filter((b) => b.medicineId === medicineId && b.status === "ACTIVE").reduce((a, b) => a + b.remainingEa, 0);
+ 
+@@ -473,6 +475,7 @@ const demoSettings = {
+   fbrPosId: "",
+   timezone: "Asia/Karachi",
+   supplierReturnPinAbovePaisa: 500_000,
++  blockNearExpirySale: false,
+ };
+ const demoZones = DEMO_ZONES;
+ /** The browser preview reaches no folder: a configured USB / synced folder is always "not found" here (like an unplugged drive). */
+@@ -484,6 +487,7 @@ const settingsView = () => ({
+   hardware: { ...demoSettings.hardware }, backup: { ...demoSettings.backup }, fbrPosId: demoSettings.fbrPosId, fbrPosEnabled: false, fbrConnected: false,
+   counterCode: "C1", timezone: demoSettings.timezone, supportedTimezones: demoZones, defaultBackupDir: "C:\\DEMO\\Backups", dataDir: "C:\\DEMO\\Data",
+   supplierReturnPinAbovePaisa: demoSettings.supplierReturnPinAbovePaisa,
++  blockNearExpirySale: demoSettings.blockNearExpirySale,
+ });
+ 
+ const LEGACY_MODULES = ["POS", "INVENTORY", "PURCHASING", "FINANCE", "MULTI_COUNTER", "CONTROLLED_DRUGS", "FBR"];
+@@ -812,6 +816,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
+     if (!Number.isSafeInteger(p) || p < 0) fail("the supplier return limit cannot be below 0");
+     demoSettings.supplierReturnPinAbovePaisa = p; return settingsView();
+   },
++  settings_set_near_expiry_block: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.blockNearExpirySale = a.on === true; return settingsView(); },
+   settings_set_fbr_pos_id: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.fbrPosId = String(a.id ?? ""); return settingsView(); },
+   settings_test_backup: () => { ownerOnly(); return [{ layer: "L2_LOCAL", dir: "C:\\DEMO\\Backups", ok: true, error: "" }, ...demoMissingFolders().map((m) => ({ layer: m.layer, dir: m.dir, ok: false, error: "folder not found" }))]; },
+   settings_test_print: () => { ownerOnly(); return "DEMO DATA preview: no printer is contacted"; },
+diff --git a/src/lib/nearExpiry.build.test.ts b/src/lib/nearExpiry.build.test.ts
+new file mode 100644
+index 0000000..cefb6a4
+--- /dev/null
++++ b/src/lib/nearExpiry.build.test.ts
+@@ -0,0 +1,46 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++import { mockInvoke } from "./mock";
++
++// EA-24: optional "do not sell stock with 30 days or less to expiry" (TX01 / TI02 near-expiry warning level). Default
++// OFF, Owner + Owner PIN, audit-logged in Rust. The DEMO mock follows the same rule. Synthetic data only.
++type View = { blockNearExpirySale: boolean };
++const quote = (qtyEa: number) =>
++  mockInvoke("pos_quote", { input: { customerId: null, lines: [{ medicineId: 1, qtyEa, dosePattern: "", durationCode: "" }] } });
++
++describe("near-expiry sale block in the DEMO mock (EA-24)", () => {
++  it("is OFF by default, Owner + PIN only, and then keeps the 25-day DEMO batch out of the sale", async () => {
++    await mockInvoke("login", { username: "demo.cashier", pin: "222222" });
++    await expect(mockInvoke("settings_set_near_expiry_block", { ownerPin: "111111", on: true })).rejects.toBeTruthy();
++    await mockInvoke("logout", {});
++    await mockInvoke("login", { username: "demo.owner", pin: "111111" });
++    expect(((await mockInvoke("settings_get", {})) as View).blockNearExpirySale).toBe(false);
++    await expect(quote(130)).resolves.toBeTruthy(); // 30 (25 days left) + 100 (400 days left)
++    await expect(mockInvoke("settings_set_near_expiry_block", { ownerPin: "000000", on: true })).rejects.toBeTruthy();
++    const on = (await mockInvoke("settings_set_near_expiry_block", { ownerPin: "111111", on: true })) as View;
++    expect(on.blockNearExpirySale).toBe(true);
++    await expect(quote(101)).rejects.toMatch(/only 100 EA/);
++    await expect(quote(100)).resolves.toBeTruthy();
++    const off = (await mockInvoke("settings_set_near_expiry_block", { ownerPin: "111111", on: false })) as View;
++    expect(off.blockNearExpirySale).toBe(false);
++    await expect(quote(130)).resolves.toBeTruthy();
++    await mockInvoke("logout", {});
++  });
++});
++
++// The Settings screen offers the switch; checked on an LF and a CRLF copy (Windows CI is CRLF).
++const screen = readFileSync(new URL("../screens/Settings.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
++describe.each([["LF", screen], ["CRLF", screen.replace(/\n/g, "\r\n")]])("Settings near-expiry switch (%s)", (_eol, text) => {
++  const src = text.replace(/\r\n/g, "\n");
++  const at = src.indexOf("Near-expiry sales");
++  const block = at < 0 ? "" : src.slice(at, at + 1400);
++  it("has an Owner-PIN switch that says it is off by default and what it does", () => {
++    expect(at).toBeGreaterThan(0);
++    expect(block).toContain("settingsApi.setNearExpiryBlock(pin, ");
++    expect(block).toContain("needPin");
++    expect(block).toContain("30 days or less");
++    expect(block).toContain("Off by default");
++    expect(block).not.toMatch(/\b(bg|text|border|tz-alert|tz-pill)-warn|amber/); // no amber token (the word "warning" is fine)
++  });
++});
+diff --git a/src/lib/settings.ts b/src/lib/settings.ts
+index e23ecc9..22e6488 100644
+--- a/src/lib/settings.ts
++++ b/src/lib/settings.ts
+@@ -9,6 +9,8 @@ export interface SettingsView {
+   fbrConnected: boolean; counterCode: string; timezone: string; supportedTimezones: string[]; defaultBackupDir: string; dataDir: string;
+   /** F4: a non-Owner's supplier return above this paid value (paisa) needs the Owner PIN. This counter only. */
+   supplierReturnPinAbovePaisa: number;
++  /** EA-24: true = the POS also refuses stock with 30 days or less to expiry. Default false. This counter only. */
++  blockNearExpirySale: boolean;
+ }
+ export interface Probe { layer: string; dir: string; ok: boolean; error: string }
+ export interface BackupStatus {
+@@ -24,6 +26,7 @@ export const settingsApi = {
+   setBackup: (ownerPin: string, input: BackupSettings) => invoke<SettingsView>("settings_set_backup", { ownerPin, input }),
+   setFbrPosId: (ownerPin: string, id: string) => invoke<SettingsView>("settings_set_fbr_pos_id", { ownerPin, id }),
+   setSupplierReturnLimit: (ownerPin: string, paisa: number) => invoke<SettingsView>("settings_set_supplier_return_limit", { ownerPin, paisa }),
++  setNearExpiryBlock: (ownerPin: string, on: boolean) => invoke<SettingsView>("settings_set_near_expiry_block", { ownerPin, on }),
+   setTimezone: (ownerPin: string, timezone: string) => invoke<SettingsView>("settings_set_timezone", { ownerPin, timezone }),
+   testBackup: () => invoke<Probe[]>("settings_test_backup"),
+   testPrint: () => invoke<string>("settings_test_print"),
+diff --git a/src/screens/Settings.tsx b/src/screens/Settings.tsx
+index 7e72fc7..c37cebe 100644
+--- a/src/screens/Settings.tsx
++++ b/src/screens/Settings.tsx
+@@ -161,6 +161,13 @@ export default function SettingsTab({ onError, onOk }: P) {
+         <button className={btn} disabled={busy !== "" || retPaisa === null || needPin || retPaisa === view.supplierReturnPinAbovePaisa} onClick={() => void act("ret", async () => saved(await settingsApi.setSupplierReturnLimit(pin, retPaisa ?? 0), "Supplier return limit"))}>Save limit</button>
+       </div>
+ 
++      <div className="space-y-2 tz-section">
++        <b>Near-expiry sales</b>
++        <p>Block the sale of stock with 30 days or less to expiry: <b>{view.blockNearExpirySale ? "ON" : "OFF"}</b></p>
++        <p className="text-xs text-muted">Off by default. When on, this counter does not sell stock at the near-expiry warning level (30 days or less left) and sells the next batch instead. Expired, recalled and blocked stock is never sold, on or off. Applies to this counter.</p>
++        <button className={btn} disabled={busy !== "" || needPin} onClick={() => void act("nexp", async () => saved(await settingsApi.setNearExpiryBlock(pin, !view.blockNearExpirySale), "Near-expiry sale setting"))}>{view.blockNearExpirySale ? "Turn off" : "Turn on"}</button>
++      </div>
++
+       <div className="space-y-2 tz-section">
+         <b>FBR</b>
+         <AlertBar tone="notice" label="FBR not connected">
+-- 
+2.43.0
+
