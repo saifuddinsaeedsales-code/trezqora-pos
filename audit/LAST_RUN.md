@@ -1,3 +1,41 @@
+# LAST RUN: Batch B item 3, EA-33 (cashier PIN lockout alert), 14 Dec 2026
+
+Branch `claude/ea33-pin-lockout-alert` from main `21822e8` (PR #41 merged by the Owner). Code commit `1f4d4fa4acaea671917419251d4bc1a7034487e6`. Draft PR, not merged.
+Patch `audit/ea33-pin-lockout-alert.patch` = origin/main..1f4d4fa (1 commit, 13 files, +327 -4), SHA-256 `83aea05825744d4af17f27480f4a68d9ae7a9060ebdf0c7fba8e956f54aa992a` (`git apply --check` on main: ok).
+Source: `claude/enterprise-audit` (PR #36, read only) EA-33: "4-digit cashier PINs with a 60-minute lockout cap allow slow, endless guessing; no Owner alert" (`core/src/auth.rs:115-127`, `:143`).
+
+## What was found (main 21822e8)
+- `core/src/auth.rs:215-263` `check_pin`: 5 wrong PINs lock the user and write `LOGIN_USER_LOCKED` / `PIN_CHECK_USER_LOCKED`; `db::atomic(.., keep_auth_effects, ..)` (`auth.rs:266-268`, `db.rs:105`) keeps the counter and audit rows when the PIN is wrong. Nothing showed the Owner.
+- Rollback hole: `core/src/app.rs:971-972` `unlock_clock` opened `self.conn.transaction()` and then checked the Owner PIN inside it; a wrong PIN returned early, the transaction was dropped and rolled back, so the failed-attempt count, lockout and `PIN_CHECK_FAILED` audit row were lost (endless guessing on that path). Every other Owner-PIN caller was checked: they call `approve_with_owner_pin` before `db::posting`, or inside a `posting` that keeps `CoreError::Auth` (`lan.rs:465,786`, `sync.rs:226`, `tv.rs:16`, `settings.rs:58`), or at top level (`tv_cmd.rs:264`, `restore.rs:720`, `session.rs:43`).
+
+## Evidence
+
+| Finding | File:line after | Test | RED (before the fix) | GREEN |
+|---|---|---|---|---|
+| EA-33 alert | `core/src/auth.rs:337-398` (`pin_lock_alerts`, `ack_pin_lock_alerts`), `src/commands.rs` (`tx01_summary` owner `pin_lock_alerts`, new `pin_lock_alerts_ack`), `src/lib.rs` (registered) | `tests_ea33_pin_alert::cashier_lockout_alerts_the_owner_until_marked_seen` | compile error E0425 `cannot find function pin_lock_alerts in module auth` (the feature did not exist) | passed |
+| EA-33 rollback | `core/src/app.rs:971-974` (PIN check before the transaction) | `tests_ea33_pin_alert::a_wrong_owner_pin_on_clock_unlock_is_counted_and_logged` | `assertion left == right failed, left: 0, right: 1` (failed_attempts rolled back to 0) | passed |
+| PIN length unchanged | `core/src/auth.rs:113-128` (not edited) | `tests_ea33_pin_alert::pin_length_rules_are_unchanged` | passed (guard; nothing to fix) | passed |
+| UI alert | `src/lib/pinAlerts.ts`, `src/screens/Tx01.tsx:42`, `:318-345`, `src/lib/api.ts`, `src/lib/mock.ts` | `src/lib/pinAlerts.build.test.ts` (4 + source check x LF and CRLF = 6) | `Cannot find module './pinAlerts'` | 6 passed |
+
+Behaviour: TX01 (front page and dashboard) shows the Owner a red Capsule `AlertBar` "PIN lockout · N cashier lockout(s) after 5 wrong PINs: username (name) at shop time …" with "Mark as seen". The alert reads the existing lock audit rows of CASHIER users newer than the last `PIN_LOCK_ALERT_SEEN` row (max 20 listed). "Mark as seen" is Owner only (session `require_owner` in the command and `perms::owner` in core) and writes one chained audit row `PIN_LOCK_ALERT_SEEN` with the count. No migration, no new dependency, no amber, no icon.
+Reviewed test allowlist change: `tests_audit.rs` `ALLOWED_ATOMIC` gets `("auth.rs", "ack_pin_lock_alerts")` (audit-only row, must work while posting is blocked); `NEVER_ALLOWLISTED` untouched. This is the project's existing review mechanism, not a removed check.
+pkr_golden.txt SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0`, unchanged vs main.
+
+## Self-review (hostile)
+- "Seen" is time-based (`created_at` > last seen row). A lock written on another counter with a clock behind the primary's can be hidden by an earlier "seen"; a lock in the same second as the "seen" counts as seen. "Seen" also clears a lockout that arrived after the screen was loaded (the audit row records the true count).
+- Owner lockouts are not alerted (request named cashiers); a cashier guessing the Owner PIN at an Owner-PIN prompt locks the Owner account, which is not in this alert.
+- `unlock_clock` now commits the `OWNER_APPROVAL` row even when the vendor token is then refused, same as the other Owner-PIN callers.
+- Guessing is still possible at 5 tries/hour after level 4 (PIN length unchanged by instruction); the alert makes it visible, it does not stop it.
+- UI test is source-shape + pure function (no DOM test library allowed).
+
+## Gates on 1f4d4fa (Linux container)
+npm run lint 0; npm test 0 (51 files, 228 passed); npm run build 0; cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (366 passed, 0 failed, 11 ignored, pre-existing).
+First full run on the work tree: lint and build 2 (`node:fs` types in a `.test.ts`; renamed to `.build.test.ts` like the other source tests), fmt 1 (formatting), cargo test 101 (`b1_no_posting_path_bypasses_the_guard` flagged the new `db::atomic`; allowlisted as above). All rerun after the fixes; results above.
+NOT run: GitHub CI on this PR (pending at write time), the alert on a real screen or screenshot, Windows build, LAN two-counter check.
+
+## Needs the Owner
+Decide whether Owner lockouts should also be alerted, approve the allowlist line, and merge only when CI is green.
+
 # LAST RUN: Batch B item 2, EA-38 (amber shell banner), 14 Dec 2026
 
 Branch `claude/ea38-shell-banner` from main `1c2d842` (PR #40 merged by the Owner). Code commit `01b787a42f44fa1246233c9793fcf7771b149bdd`. Draft PR, not merged.
