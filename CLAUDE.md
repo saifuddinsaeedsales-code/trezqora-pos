@@ -38,8 +38,8 @@ security, testing). The Owner is not a programmer.
 Roadmap, one item at a time:
 1. Flaky lan_net test: DONE (PR #25). M1, M2, M3: DONE.
 2. M4 (docs/PRINCIPLES_GAP_REPORT.md): DONE.
-3. CI installer smoke check
-4. Start-up tax-mode consistency check ("C2"; target test in `src-tauri/core/tests/r2b0_pkr_baseline.rs`)
+3. CI installer smoke check: DONE (`.github/scripts/installer-smoke.ps1`; passed on main 11 Dec 2026; audited 14 Dec 2026).
+4. Start-up tax-mode consistency check ("C2"): DONE (F5; target test in `src-tauri/core/tests/r2b0_pkr_baseline.rs` runs always).
 5. Vendor PUBLIC key and keygen compatibility with `docs/ENTITLEMENT_CONTRACT.md` (public key only; never create or request a private key)
 6. FBR integration decision: FBR is an optional module; safety gates DONE (11 Dec 2026, switch-on refused until a connector exists). Building a connector is not approved.
 7. Cashier and Owner manuals, Windows test checklist
