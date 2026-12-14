@@ -9,6 +9,9 @@ mod single_instance;
 mod state;
 mod tv_cmd;
 
+#[cfg(test)]
+mod tests_ea17_perm;
+
 use state::AppState;
 use tauri::Manager;
 
@@ -90,6 +93,7 @@ pub fn run() {
             commands::po_pending_shares,
             commands::grn_post,
             commands::grn_post_urgent,
+            commands::grn_mrp_check,
             commands::grn_get,
             commands::doc_flow,
             commands::ret_post,

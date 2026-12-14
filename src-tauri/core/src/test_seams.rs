@@ -21,6 +21,22 @@ pub(crate) fn fbr_connector_available() -> bool {
 #[cfg(test)]
 pub(crate) use imp::{fbr_connector_available, set_fbr_connector_for_test};
 
+/// EA-05: called by `util::write_durable` right after a file's data was flushed to disk (fsync), before the rename.
+#[cfg(not(test))]
+#[inline(always)]
+pub(crate) fn durable_synced(_path: &std::path::Path) {}
+
+#[cfg(test)]
+pub(crate) use imp::{durable_synced, take_durable_synced};
+
+/// EA-06: called with the size of every in-memory buffer the backup write path fills with backup data.
+#[cfg(not(test))]
+#[inline(always)]
+pub(crate) fn backup_buffer(_len: usize) {}
+
+#[cfg(test)]
+pub(crate) use imp::{backup_buffer, take_backup_buffer_peak};
+
 #[cfg(test)]
 mod imp {
     use std::cell::RefCell;
@@ -62,6 +78,34 @@ mod imp {
 
     pub(crate) fn fbr_connector_available() -> bool {
         FBR_CONNECTOR.with(|c| c.get())
+    }
+
+    thread_local! {
+        // EA-05: files flushed to disk on THIS thread, so parallel tests never see each other's writes.
+        static SYNCED: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    thread_local! {
+        // EA-06: the largest backup buffer seen on THIS thread.
+        static BUF_PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(crate) fn backup_buffer(len: usize) {
+        BUF_PEAK.with(|p| p.set(p.get().max(len)));
+    }
+
+    /// Tests only: the largest backup buffer on this thread since the last call.
+    pub(crate) fn take_backup_buffer_peak() -> usize {
+        BUF_PEAK.with(|p| p.replace(0))
+    }
+
+    pub(crate) fn durable_synced(path: &std::path::Path) {
+        SYNCED.with(|s| s.borrow_mut().push(path.to_path_buf()));
+    }
+
+    /// Tests only: the files flushed to disk on this thread since the last call.
+    pub(crate) fn take_durable_synced() -> Vec<std::path::PathBuf> {
+        SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()))
     }
 
     thread_local! {

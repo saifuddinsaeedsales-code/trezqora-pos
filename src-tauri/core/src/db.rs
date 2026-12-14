@@ -85,6 +85,15 @@ impl ReadHandle {
     }
 }
 
+/// EA-04: after a panic in a command that held this connection, rolls back any transaction or SAVEPOINT it left
+/// open, so the half-done work is dropped and the next command does not run nested inside it.
+pub fn recover_after_panic(conn: &Connection) -> Result<()> {
+    if !conn.is_autocommit() {
+        conn.execute_batch("ROLLBACK")?;
+    }
+    Ok(())
+}
+
 /// Runs `f` inside a SAVEPOINT (works whether or not an outer transaction exists). The work is kept when `f`
 /// succeeds or when `keep_on_err` says the error still has effects that must persist (e.g. a failed-PIN counter);
 /// otherwise it is rolled back. Keeps multi-statement writes atomic without needing `&mut Connection`.

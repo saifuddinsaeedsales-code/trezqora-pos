@@ -35,6 +35,30 @@ pub struct Inner {
 pub struct AppState(pub Mutex<Inner>);
 
 impl AppState {
+    /// EA-04: the state lock for every command, LAN handler and worker. A panic while another caller held it
+    /// poisons the mutex; instead of failing every later command until a restart, the lock is taken back, any
+    /// transaction the panicking command left open is rolled back, and the poison mark is cleared. If that rollback
+    /// fails the installation is closed (not ready, restart needed) so no later write can run inside the left-over
+    /// transaction. Never returns `Err`; the `LockResult` keeps the call sites unchanged.
+    pub fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Inner>> {
+        match self.0.lock() {
+            Ok(g) => Ok(g),
+            Err(poisoned) => {
+                let mut g = poisoned.into_inner();
+                let failed = g
+                    .ctx
+                    .as_ref()
+                    .is_some_and(|ctx| trezqora_core::db::recover_after_panic(&ctx.conn).is_err());
+                if failed {
+                    g.ctx = None;
+                    g.boot = Boot::Failed("an internal error stopped the database; please restart TREZQORA".into());
+                }
+                self.0.clear_poison();
+                Ok(g)
+            }
+        }
+    }
+
     pub fn new(paths: AppPaths) -> Self {
         AppState(Mutex::new(Inner {
             paths,
@@ -82,7 +106,11 @@ fn ensure_boot_with(g: &mut Inner, probe: &dyn HardwareProbe) {
     g.machine = Some(MachineId::from_parts(&parts));
     let probe = FixedProbe(parts);
     if !app::is_initialized(&g.paths) {
-        g.boot = Boot::NotSetup;
+        // EA-36: leftovers of an interrupted restore are not a new computer.
+        g.boot = match app::interrupted_restore(&g.paths) {
+            Some(m) => Boot::Failed(m),
+            None => Boot::NotSetup,
+        };
         return;
     }
     let pk = match license::vendor_public_key() {
@@ -184,6 +212,43 @@ mod tests {
         assert_eq!(probe.0.load(Ordering::SeqCst), 1);
         assert_eq!(g.boot, Boot::NotSetup);
         assert!(g.machine.is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// EA-04: a panic while a command held the state lock poisons it. The next caller gets the lock back instead of
+    /// "state is unavailable" on every command until a restart.
+    #[test]
+    fn a_poisoned_state_lock_is_recovered_by_the_next_caller() {
+        let (base, g) = inner("poison");
+        let state = std::sync::Arc::new(AppState(Mutex::new(g)));
+        let s2 = state.clone();
+        let r = std::thread::spawn(move || {
+            let _g = s2.0.lock().unwrap();
+            panic!("simulated panic inside a command");
+        })
+        .join();
+        assert!(r.is_err(), "the helper thread panicked while holding the lock");
+        assert!(state.0.is_poisoned());
+        let g = state.lock().expect("the next command gets the state back");
+        assert_eq!(g.boot, Boot::NotBooted, "the state is the same as before the panic");
+        drop(g);
+        assert!(!state.0.is_poisoned(), "the poison mark is cleared");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// EA-36: leftovers of a restore cut by a power failure (previous data renamed `*.pre-restore-*`, no live
+    /// database) must not open the First-Time Wizard; the start screen explains and offers Restore from backup.
+    #[test]
+    fn an_interrupted_restore_is_not_shown_as_a_new_computer() {
+        let (base, mut g) = inner("interrupted");
+        std::fs::create_dir_all(&g.paths.data_dir).unwrap();
+        std::fs::write(g.paths.data_dir.join("trezqora.pre-restore-20261212100000"), b"old").unwrap();
+        let probe = CountingProbe(AtomicUsize::new(0));
+        ensure_boot_with(&mut g, &probe);
+        match &g.boot {
+            Boot::Failed(m) => assert!(m.contains("restore was interrupted"), "{m}"),
+            other => panic!("expected the interrupted-restore message, got {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }

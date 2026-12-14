@@ -981,7 +981,7 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
     let applied = migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
     assert_eq!(
         applied,
-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
+        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
     );
     assert_eq!(
         fresh
@@ -1002,10 +1002,13 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
     })
     .unwrap();
     assert!(called.get());
-    assert_eq!(applied, vec!["5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]);
+    assert_eq!(
+        applied,
+        vec!["5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
+    );
     assert_eq!(
         versions(&old),
-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8"]
+        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
     );
     assert_eq!(
         old.query_row("SELECT username FROM users WHERE id = 1", [], |r| r.get::<_, String>(0))

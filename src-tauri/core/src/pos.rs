@@ -77,6 +77,10 @@ pub struct SaleInput {
     /// Phone for refill reminders (courses of 15+ days); falls back to the customer's phone.
     #[serde(default)]
     pub refill_phone: String,
+    /// EA-07: one id per bill, made by the screen. A second post with the same id is refused (no double sale).
+    /// Empty = no check (older callers).
+    #[serde(default)]
+    pub request_id: String,
 }
 
 struct Med {
@@ -630,6 +634,24 @@ pub fn post_sale(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) 
 fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> Result<SaleResult> {
     let conn = &ctx.conn;
     let env = &ctx.env;
+    let request_id = input.request_id.trim();
+    if !request_id.is_empty() {
+        if !(8..=64).contains(&request_id.len()) {
+            return Err(CoreError::Invalid("the bill request id is not valid; reopen the bill".into()));
+        }
+        let done: Option<String> = conn
+            .query_row(
+                "SELECT i.invoice_number FROM sale_post_requests r JOIN sales_invoices i ON i.id = r.invoice_id WHERE r.request_id = ?1",
+                [request_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(n) = done {
+            return Err(CoreError::Invalid(format!(
+                "this bill was already posted as {n}; it was not posted again"
+            )));
+        }
+    }
     let shift = shift::require_open(conn, env.counter_id, u.id)?;
     shift::ensure_not_before_open(&shift, now)?;
     let today = local_today(conn, now)?;
@@ -766,6 +788,13 @@ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &SaleInput, now: &str) -> 
             now
         ],
     )?;
+    if !request_id.is_empty() {
+        // EA-07: same transaction as the invoice, so a refused or failed post never uses up the id.
+        conn.execute(
+            "INSERT INTO sale_post_requests(request_id, invoice_id, created_at) VALUES (?1, ?2, ?3)",
+            params![request_id, invoice_id, now],
+        )?;
+    }
     crate::tv::fbr_on_sale(conn, invoice_id, &invoice_number, now)?;
     let patient = PatientRef {
         name: pat.name.trim(),

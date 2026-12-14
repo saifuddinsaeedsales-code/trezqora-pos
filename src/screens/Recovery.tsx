@@ -127,6 +127,7 @@ export function RestoreFromBackup() {
   const [r, setR] = useState<RestoreReport | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [understood, setUnderstood] = useState(false);
   async function go() {
     setErr(""); setBusy(true);
     try { const x = await tv.restoreFromBackup(path.trim(), code.trim()); setR(x); await refresh(); } catch (e) { setErr(message(e)); } finally { setBusy(false); }
@@ -134,10 +135,14 @@ export function RestoreFromBackup() {
   return (
     <div className="space-y-2">
       <b>Disaster Recovery: restore a backup</b>
+      {/* EA-30: this path cannot always compare the backup with this computer's data, so it says so before the restore. */}
+      <p role="alert" className="tz-error">This restore replaces the data on this computer with the backup. If this computer's data cannot be opened, it cannot be compared: bills and records posted after this backup may be lost. The old files are kept beside the restored ones.</p>
+      <label className="flex items-center gap-2 text-xs"><input type="checkbox" aria-label="I understand the restore replaces this computer's data" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />I understand the restore replaces this computer's data.</label>
       <input aria-label="Backup file path" className="tz-input w-full" placeholder="Backup file path (.trezbackup)" value={path} onChange={(e) => setPath(e.target.value)} />
       <input aria-label="Owner recovery code" className="tz-input w-full" placeholder="Owner recovery code" value={code} onChange={(e) => setCode(e.target.value)} />
-      <button className="tz-btn tz-btn-primary" disabled={busy || !path.trim() || !code.trim()} onClick={() => void go()}>Check and restore</button>
+      <button className="tz-btn tz-btn-primary" disabled={busy || !path.trim() || !code.trim() || !understood} onClick={() => void go()}>Check and restore</button>
       {(!path.trim() || !code.trim()) && <p className="text-xs text-muted">Enter {!path.trim() ? "the backup file path" : "the Owner recovery code"} to restore.</p>}
+      {path.trim() && code.trim() && !understood && <p className="text-xs text-muted">Tick the box above to confirm before restoring.</p>}
       {err && <p role="alert" className="tz-error">{err}</p>}
       {r && (
         <ul className="text-xs">

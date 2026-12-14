@@ -105,7 +105,7 @@ struct AppBackend {
 impl Backend for AppBackend {
     fn sync(&self, path: &'static str, req: lan::Authed) -> Response {
         let state = self.app.state::<AppState>();
-        let Ok(g) = state.0.lock() else { return forbidden() };
+        let Ok(g) = state.lock() else { return forbidden() };
         let now = g.clock.now_utc();
         let Some(ctx) = g.ctx.as_ref() else { return forbidden() };
         match sync::serve_authed(ctx, path, req, &now) {
@@ -116,7 +116,7 @@ impl Backend for AppBackend {
 
     fn pair(&self, confirm: bool, body: &[u8]) -> Response {
         let state = self.app.state::<AppState>();
-        let Ok(mut g) = state.0.lock() else { return forbidden() };
+        let Ok(mut g) = state.lock() else { return forbidden() };
         let now = g.clock.now_utc();
         let crate::state::Inner { ctx, pairing, .. } = &mut *g;
         let (Some(ctx), Some(session)) = (ctx.as_ref(), pairing.as_mut()) else {
@@ -478,7 +478,7 @@ fn post_sync(address: &str, path: &str, req: &lan::WireRequest) -> Result<Vec<u8
 /// One sync round on a secondary. The state lock is released while the network call runs.
 fn sync_once(app: &AppHandle) -> Result<(usize, usize), String> {
     let state = app.state::<AppState>();
-    let lock = || state.0.lock().map_err(|_| "state is unavailable".to_string());
+    let lock = || state.lock().map_err(|_| "state is unavailable".to_string());
     let (client, address) = {
         let g = lock()?;
         let ctx = g.ctx.as_ref().ok_or("not ready")?;
@@ -539,7 +539,7 @@ fn sync_once(app: &AppHandle) -> Result<(usize, usize), String> {
 pub fn sync_now(app: &AppHandle) -> SyncStatus {
     let r = sync_once(app);
     let state = app.state::<AppState>();
-    let now = state.0.lock().map(|g| g.clock.now_utc()).unwrap_or_default();
+    let now = state.lock().map(|g| g.clock.now_utc()).unwrap_or_default();
     let st = match r {
         Ok((pushed, pulled)) => SyncStatus {
             at: now,
@@ -556,7 +556,7 @@ pub fn sync_now(app: &AppHandle) -> SyncStatus {
             error,
         },
     };
-    if let Ok(mut g) = state.0.lock() {
+    if let Ok(mut g) = state.lock() {
         g.last_sync = Some(st.clone());
     }
     st
@@ -577,7 +577,7 @@ pub struct Found {
 fn send_beacon(app: &AppHandle) {
     let state = app.state::<AppState>();
     let payload = {
-        let Ok(g) = state.0.lock() else { return };
+        let Ok(g) = state.lock() else { return };
         let Some(ctx) = g.ctx.as_ref() else { return };
         let Ok(l) = sync::lan_local(&ctx.conn) else { return };
         if !l.is_primary || !l.listen_lan {
@@ -603,7 +603,7 @@ pub fn discover(app: &AppHandle) -> Result<Vec<Found>, String> {
     sock.set_read_timeout(Some(Duration::from_millis(300))).map_err(|e| e.to_string())?;
     let secret = {
         let state = app.state::<AppState>();
-        let g = state.0.lock().map_err(|_| "state is unavailable".to_string())?;
+        let g = state.lock().map_err(|_| "state is unavailable".to_string())?;
         g.ctx.as_ref().and_then(|c| c.chain_master_secret().ok())
     };
     let mut out: Vec<Found> = Vec::new();
@@ -637,7 +637,7 @@ fn supervise(app: &AppHandle, tick: u64) {
     let state = app.state::<AppState>();
     let mut run_sync = false;
     {
-        let Ok(mut g) = state.0.lock() else { return };
+        let Ok(mut g) = state.lock() else { return };
         ensure_boot(&mut g);
         if g.boot != Boot::Ready {
             return;
@@ -701,7 +701,7 @@ pub fn spawn_workers(app: AppHandle) {
 /// Restarts the server on the next tick (after the Owner changes the LAN switch).
 pub fn restart_server(app: &AppHandle) {
     let state = app.state::<AppState>();
-    if let Ok(mut g) = state.0.lock() {
+    if let Ok(mut g) = state.lock() {
         if let Some(old) = g.server.take() {
             let _ = old.stop.send(());
         }

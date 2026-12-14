@@ -414,6 +414,51 @@ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> R
     })
 }
 
+/// EA-35: a GRN line's MRP compared with the medicine's last paid batch MRP. A change of more than this many basis
+/// points (20 %) is warned about before posting; it never blocks the GRN.
+pub const MRP_WARN_BP: i64 = 2_000;
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MrpLine {
+    pub medicine_id: i64,
+    pub mrp_per_ea_paisa: i64,
+}
+
+/// EA-35: read-only. One warning per line whose MRP differs from the last paid batch of that medicine by more than
+/// `MRP_WARN_BP`. Lines with no earlier batch, or an MRP of 0 or less (refused on post anyway), give no warning.
+/// Needs `tm_grn` (the same right as posting).
+pub fn mrp_check(ctx: &CoreContext, u: &AuthUser, lines: &[MrpLine]) -> Result<Vec<String>> {
+    perms::has(u, perms::tm_grn, "tm_grn")?;
+    let mut out = Vec::new();
+    for l in lines {
+        if l.mrp_per_ea_paisa <= 0 {
+            continue;
+        }
+        let last: Option<(i64, String)> = ctx
+            .conn
+            .query_row(
+                "SELECT b.mrp_per_ea_paisa, m.brand_name FROM stock_batches b JOIN medicines m ON m.id = b.medicine_id
+                 WHERE b.medicine_id = ?1 AND b.is_foc = 0 AND b.mrp_per_ea_paisa > 0 ORDER BY b.id DESC LIMIT 1",
+                params![l.medicine_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((old, brand)) = last else { continue };
+        let diff_bp = (i128::from(l.mrp_per_ea_paisa) - i128::from(old)) * 10_000 / i128::from(old);
+        if diff_bp.abs() > i128::from(MRP_WARN_BP) {
+            let pct = diff_bp.abs() / 100;
+            let dir = if diff_bp > 0 { "above" } else { "below" };
+            out.push(format!(
+                "{brand}: MRP Rs {} per EA is {pct}% {dir} the last batch (Rs {}); check it before posting",
+                money::format_paisa(l.mrp_per_ea_paisa),
+                money::format_paisa(old)
+            ));
+        }
+    }
+    Ok(out)
+}
+
 /// Posts a GRN against an approved PO, atomically. Needs `tm_grn`.
 pub fn post(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> Result<GrnResult> {
     perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tm_grn, "tm_grn")?;

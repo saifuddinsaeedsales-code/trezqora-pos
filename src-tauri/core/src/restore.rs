@@ -151,6 +151,11 @@ fn verify_into(
     if !check(checks, "integrity", integrity == "ok", integrity.clone()) {
         return Ok(None);
     }
+    // EA-19: a backup written by a newer TREZQORA is refused before anything is switched.
+    if let Err(e) = crate::migrations::check_not_newer(&conn) {
+        check(checks, "schema", false, e.to_string());
+        return Ok(None);
+    }
     let secret = match load_secret(&conn, &master, "chain_master_secret") {
         Ok(s) => s,
         Err(e) => {
@@ -634,7 +639,10 @@ fn compare_with_live(
                 checks,
                 "rollback",
                 true,
-                format!("this computer's database cannot be opened ({e}); its files are kept beside the restored one"),
+                // EA-30: allowed (disaster path), but said plainly: nothing on this computer could be compared.
+                format!(
+                    "WARNING: this computer's database cannot be opened ({e}), so it could not be compared with the backup. Bills and other records posted on this computer after the backup may be lost. Its files are kept beside the restored one (*.pre-restore-*)"
+                ),
             );
             (true, Loss::default())
         }

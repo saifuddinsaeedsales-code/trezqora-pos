@@ -26,6 +26,11 @@ pub struct Keyring {
     recovery: String,
 }
 
+/// EA-05: the previous good keyring, next to `keyring.json`.
+pub fn bak_path(path: &Path) -> std::path::PathBuf {
+    path.with_extension("json.bak")
+}
+
 /// 128-bit recovery code as 26 base32 characters in groups of 4 (e.g. `ABCD-EFGH-...`).
 pub fn generate_recovery_code() -> String {
     let bytes = random_bytes::<16>();
@@ -165,15 +170,36 @@ impl Keyring {
         }
     }
 
+    /// EA-05: flushed to disk before it replaces the old file. The previous good keyring is kept as
+    /// `keyring.json.bak` (the new one when there is no good previous file), so losing `keyring.json` to a power cut
+    /// does not need a restore. A damaged `keyring.json` never overwrites a good `.bak`.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        let bytes = serde_json::to_vec_pretty(self)?;
+        let bak = bak_path(path);
+        let previous = std::fs::read(path).ok().filter(|b| serde_json::from_slice::<Keyring>(b).is_ok());
+        let bak_good = std::fs::read(&bak)
+            .ok()
+            .is_some_and(|b| serde_json::from_slice::<Keyring>(&b).is_ok());
+        match previous {
+            Some(prev) => crate::util::write_durable(&bak, &path.with_extension("json.bak.tmp"), &prev)?,
+            None if !bak_good || !path.exists() => crate::util::write_durable(&bak, &path.with_extension("json.bak.tmp"), &bytes)?,
+            None => {}
+        }
+        crate::util::write_durable(path, &path.with_extension("json.tmp"), &bytes)
     }
 
+    /// Reads `keyring.json`; when it is missing or damaged, the `keyring.json.bak` copy (EA-05).
     pub fn load(path: &Path) -> Result<Keyring> {
-        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+        let main = std::fs::read(path)
+            .map_err(CoreError::from)
+            .and_then(|b| Ok(serde_json::from_slice(&b)?));
+        match main {
+            Ok(k) => Ok(k),
+            Err(e) => match std::fs::read(bak_path(path)) {
+                Ok(b) => serde_json::from_slice(&b).map_err(|_| e),
+                Err(_) => Err(e),
+            },
+        }
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
