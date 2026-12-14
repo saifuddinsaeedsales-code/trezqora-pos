@@ -196,12 +196,13 @@ fn load_med(conn: &Connection, id: i64) -> Result<Option<(Med, bool)>> {
         .optional()?)
 }
 
-/// FEFO pick for `qty` EA, skipping what earlier lines of the same bill already took (`taken`).
+/// FEFO pick for `qty` EA, skipping what earlier lines of the same bill already took (`taken`). Only batches whose
+/// expiry is on or after `min_expiry` are picked (the local date, or later with the EA-24 near-expiry block).
 fn fefo(
     conn: &Connection,
     medicine_id: i64,
     qty: i64,
-    today: &str,
+    min_expiry: &str,
     taken: &mut HashMap<i64, i64>,
 ) -> Result<std::result::Result<Vec<Pick>, i64>> {
     let mut st = conn.prepare_cached(
@@ -209,7 +210,7 @@ fn fefo(
          WHERE medicine_id = ?1 AND batch_status = 'ACTIVE' AND remaining_ea > 0 AND expiry_date >= ?2
          ORDER BY expiry_date, is_foc, id",
     )?;
-    let rows = st.query_map(params![medicine_id, today], |r| {
+    let rows = st.query_map(params![medicine_id, min_expiry], |r| {
         Ok((
             Pick {
                 batch_id: r.get(0)?,
@@ -428,12 +429,22 @@ struct Priced {
     controlled_any: bool,
 }
 
-fn settings(conn: &Connection) -> Result<(bool, bool)> {
-    Ok(
-        conn.query_row("SELECT tax_inclusive, drap_2d_enabled FROM app_settings WHERE id = 1", [], |r| {
-            Ok((r.get::<_, i64>(0)? == 1, r.get::<_, i64>(1)? == 1))
-        })?,
-    )
+fn settings(conn: &Connection) -> Result<(bool, bool, bool)> {
+    Ok(conn.query_row(
+        "SELECT tax_inclusive, drap_2d_enabled, block_near_expiry_sale FROM app_settings WHERE id = 1",
+        [],
+        |r| Ok((r.get::<_, i64>(0)? == 1, r.get::<_, i64>(1)? == 1, r.get::<_, i64>(2)? == 1)),
+    )?)
+}
+
+/// EA-24: the first expiry date that may be sold. Always `today` (a pack can be sold on its expiry date); with the
+/// Owner's near-expiry block ON, the day after the warning level (more than `NEAR_EXPIRY_WARN_DAYS` days left).
+fn sell_from(today: &str, block_near_expiry: bool) -> Result<String> {
+    if !block_near_expiry {
+        return Ok(today.to_string());
+    }
+    let d = parse_date(today)? + Duration::days(crate::expiry::NEAR_EXPIRY_WARN_DAYS + 1);
+    Ok(d.format("%Y-%m-%d").to_string())
 }
 
 /// Prices one batch row (Blueprint 1.1): discount = mrp*qty*bp/10000 half up; tax-inclusive keeps tax inside MRP
@@ -461,7 +472,16 @@ fn price(conn: &Connection, input: &SaleInput, today: &str) -> Result<Priced> {
     if input.lines.len() > MAX_LINES {
         return Err(CoreError::Invalid(format!("a bill can have at most {MAX_LINES} lines")));
     }
-    let (tax_inclusive, verify_required) = settings(conn)?;
+    let (tax_inclusive, verify_required, block_near_expiry) = settings(conn)?;
+    let min_expiry = sell_from(today, block_near_expiry)?;
+    let excluded = if block_near_expiry {
+        format!(
+            "expired, near-expiry ({} days or less) and recalled stock excluded",
+            crate::expiry::NEAR_EXPIRY_WARN_DAYS
+        )
+    } else {
+        "expired and recalled stock excluded".to_string()
+    };
     let mut taken: HashMap<i64, i64> = HashMap::new();
     let mut rows = Vec::new();
     let mut qlines = Vec::new();
@@ -486,14 +506,9 @@ fn price(conn: &Connection, input: &SaleInput, today: &str) -> Result<Priced> {
             }
             _ => return Err(line_err(i, "enter both the dose pattern and the duration, or neither")),
         };
-        let picks = match fefo(conn, l.medicine_id, l.qty_ea, today, &mut taken)? {
+        let picks = match fefo(conn, l.medicine_id, l.qty_ea, &min_expiry, &mut taken)? {
             Ok(p) => p,
-            Err(avail) => {
-                return Err(line_err(
-                    i,
-                    format!("only {avail} EA of {} can be sold (expired and recalled stock excluded)", m.brand),
-                ))
-            }
+            Err(avail) => return Err(line_err(i, format!("only {avail} EA of {} can be sold ({excluded})", m.brand))),
         };
         let disc = discount::resolve(conn, l.medicine_id)?;
         let (mut gross_l, mut disc_l, mut tax_l, mut total_l) = (0i64, 0i64, 0i64, 0i64);

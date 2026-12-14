@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 -- (v5.2.8, migration src-tauri/core/migrations/0009_supplier_return_pin_limit.sql, adds app_settings.supplier_return_pin_above_paisa:
 --  F4 Owner PIN limit for a non-Owner's supplier return, integer paisa, default 500000 = Rs 5,000, this counter only.)
+-- (v5.2.10, migration src-tauri/core/migrations/0011_near_expiry_block.sql, adds app_settings.block_near_expiry_sale:
+--  EA-24 optional block of sales with 30 days or less to expiry, default 0 = OFF, Owner + Owner PIN, this counter only.)
 
 -- 2. Offline hardware-locked license & anti-clock-tamper state
 CREATE TABLE IF NOT EXISTS license_state (

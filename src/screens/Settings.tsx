@@ -162,6 +162,13 @@ export default function SettingsTab({ onError, onOk }: P) {
       </div>
 
       <div className="space-y-2 tz-section">
+        <b>Near-expiry sales</b>
+        <p>Block the sale of stock with 30 days or less to expiry: <b>{view.blockNearExpirySale ? "ON" : "OFF"}</b></p>
+        <p className="text-xs text-muted">Off by default. When on, this counter does not sell stock at the near-expiry warning level (30 days or less left) and sells the next batch instead. Expired, recalled and blocked stock is never sold, on or off. Applies to this counter.</p>
+        <button className={btn} disabled={busy !== "" || needPin} onClick={() => void act("nexp", async () => saved(await settingsApi.setNearExpiryBlock(pin, !view.blockNearExpirySale), "Near-expiry sale setting"))}>{view.blockNearExpirySale ? "Turn off" : "Turn on"}</button>
+      </div>
+
+      <div className="space-y-2 tz-section">
         <b>FBR</b>
         <AlertBar tone="notice" label="FBR not connected">
           This version stores the invoices FBR needs but does not send them. Receipts for a shop with FBR switched on say "FBR PENDING" until a connection is built.

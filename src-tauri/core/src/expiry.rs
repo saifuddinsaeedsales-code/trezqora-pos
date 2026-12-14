@@ -8,6 +8,10 @@ fn bad(raw: &str) -> CoreError {
     CoreError::Invalid(format!("expiry \"{raw}\" must be MM/YY, MM/YYYY or YYYY-MM-DD"))
 }
 
+/// EA-24: the screen's near-expiry warning level in days (TX01 "Near expiry (30 days)", TI02 red band). Fixed, not a
+/// setting. With `app_settings.block_near_expiry_sale` ON the POS does not sell stock with this many days or fewer left.
+pub const NEAR_EXPIRY_WARN_DAYS: i64 = 30;
+
 /// Last calendar day of a month (handles leap years).
 pub fn last_day_of_month(year: i32, month: u32) -> Result<NaiveDate> {
     let (ny, nm) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };

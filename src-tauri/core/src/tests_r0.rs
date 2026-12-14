@@ -159,7 +159,7 @@ fn r0_migration_525_upgrades_with_a_verified_backup_keeps_data_and_rolls_back() 
     })
     .unwrap();
     assert!(called.get(), "a verified safety copy is taken before the upgrade");
-    assert_eq!(applied, vec!["5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]); // 5.2.6 = R2-A entitlement state, 5.2.7 = F8 guards, 5.2.8 = F4 limit, 5.2.9 = EA-07 request ids, applied in the same run
+    assert_eq!(applied, vec!["5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]); // 5.2.6 = R2-A entitlement state, 5.2.7 = F8 guards, 5.2.8 = F4 limit, 5.2.9 = EA-07 request ids, 5.2.10 = EA-24 setting, applied in the same run
     assert!(NEW_INDEXES.iter().all(|i| index_names(&old).iter().any(|n| n == i)));
     // Data untouched.
     let n: i64 = old.query_row("SELECT count(*) FROM medicines", [], |r| r.get(0)).unwrap();

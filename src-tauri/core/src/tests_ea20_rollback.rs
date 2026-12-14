@@ -1,5 +1,5 @@
 //! EA-20 (enterprise audit): every migration has a scripted rollback, tested here on a database with data. The
-//! additive migrations 5.2.4 to 5.2.9 roll back one at a time, newest first, after a verified safety copy; the
+//! additive migrations 5.2.4 to 5.2.10 roll back one at a time, newest first, after a verified safety copy; the
 //! schema then equals a database built only up to the previous version, every posted row is kept, and the forward
 //! migration applies again. Rollbacks that would destroy data (5.2.0 to 5.2.3: the chain secret, LAN sync, quarantine
 //! and chain heads; 5.2.4 while an open bill draft exists) are refused. All data is synthetic.
@@ -73,6 +73,7 @@ fn each_additive_migration_rolls_back_and_reapplies_on_a_database_with_data() {
     };
     let before = data(&c);
     let steps = [
+        ("5.2.10", "5.2.9"),
         ("5.2.9", "5.2.8"),
         ("5.2.8", "5.2.7"),
         ("5.2.7", "5.2.6"),
@@ -102,7 +103,7 @@ fn each_additive_migration_rolls_back_and_reapplies_on_a_database_with_data() {
     assert_eq!(shape(&c), at_523);
     // Forward again: every rolled-back migration re-applies and the schema is complete.
     let again = migrations::run(&mut c, &|| Ok(())).unwrap();
-    assert_eq!(again, vec!["5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]);
+    assert_eq!(again, vec!["5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]);
     assert_eq!(shape(&c), full);
     assert_eq!(data(&c), before);
 }
@@ -113,7 +114,7 @@ fn rollback_of_the_draft_table_is_refused_while_a_bill_draft_exists() {
     let path = f.ctx.paths.db_path();
     let key = *f.ctx.db_key;
     let mut c = crate::db::open(&path, &key).unwrap();
-    for v in ["5.2.9", "5.2.8", "5.2.7", "5.2.6", "5.2.5"] {
+    for v in ["5.2.10", "5.2.9", "5.2.8", "5.2.7", "5.2.6", "5.2.5"] {
         migrations::rollback_last(&mut c, v, &|| Ok(())).unwrap();
     }
     c.execute(

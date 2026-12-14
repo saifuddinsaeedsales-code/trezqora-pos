@@ -9,6 +9,8 @@ export interface SettingsView {
   fbrConnected: boolean; counterCode: string; timezone: string; supportedTimezones: string[]; defaultBackupDir: string; dataDir: string;
   /** F4: a non-Owner's supplier return above this paid value (paisa) needs the Owner PIN. This counter only. */
   supplierReturnPinAbovePaisa: number;
+  /** EA-24: true = the POS also refuses stock with 30 days or less to expiry. Default false. This counter only. */
+  blockNearExpirySale: boolean;
 }
 export interface Probe { layer: string; dir: string; ok: boolean; error: string }
 export interface BackupStatus {
@@ -24,6 +26,7 @@ export const settingsApi = {
   setBackup: (ownerPin: string, input: BackupSettings) => invoke<SettingsView>("settings_set_backup", { ownerPin, input }),
   setFbrPosId: (ownerPin: string, id: string) => invoke<SettingsView>("settings_set_fbr_pos_id", { ownerPin, id }),
   setSupplierReturnLimit: (ownerPin: string, paisa: number) => invoke<SettingsView>("settings_set_supplier_return_limit", { ownerPin, paisa }),
+  setNearExpiryBlock: (ownerPin: string, on: boolean) => invoke<SettingsView>("settings_set_near_expiry_block", { ownerPin, on }),
   setTimezone: (ownerPin: string, timezone: string) => invoke<SettingsView>("settings_set_timezone", { ownerPin, timezone }),
   testBackup: () => invoke<Probe[]>("settings_test_backup"),
   testPrint: () => invoke<string>("settings_test_print"),

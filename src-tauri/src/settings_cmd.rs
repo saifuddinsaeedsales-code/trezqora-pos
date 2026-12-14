@@ -43,6 +43,14 @@ pub async fn settings_set_supplier_return_limit(state: State<'_, AppState>, owne
     settings::set_supplier_return_pin_limit(ctx, &u, &owner_pin, paisa, &now_of(&g)).map_err(err)
 }
 
+/// EA-24: optional block of near-expiry sales (Owner + Owner PIN, audit-logged in the core; this counter only).
+#[tauri::command]
+pub async fn settings_set_near_expiry_block(state: State<'_, AppState>, owner_pin: String, on: bool) -> Cmd<SettingsView> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    settings::set_near_expiry_block(ctx, &u, &owner_pin, on, &now_of(&g)).map_err(err)
+}
+
 /// Shop timezone (Owner + Owner PIN + primary counter; every attempt is audit-logged in the core).
 #[tauri::command]
 pub async fn settings_set_timezone(state: State<'_, AppState>, owner_pin: String, timezone: String) -> Cmd<SettingsView> {

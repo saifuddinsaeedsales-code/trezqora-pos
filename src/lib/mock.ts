@@ -105,8 +105,10 @@ addBatch({ medicineId: 2, batchNumber: "DEMO-S1", expiryDate: addDays(300), isFo
 addBatch({ medicineId: 3, batchNumber: "DEMO-B3", expiryDate: addDays(200), isFoc: false, status: "ACTIVE", initialEa: 100, remainingEa: 100, costPerEaPaisa: 900, mrpPerEaPaisa: 1200, grnNumber: "GRN-OPENING", grnId: 0 });
 addBatch({ medicineId: 4, batchNumber: "DEMO-V1", expiryDate: addDays(120), isFoc: false, status: "ACTIVE", initialEa: 5, remainingEa: 5, costPerEaPaisa: 150000, mrpPerEaPaisa: 185000, grnNumber: "GRN-OPENING", grnId: 0 });
 
+/** EA-24: like Rust `pos::sell_from`: today, or with the Owner's near-expiry block ON more than 30 days ahead. */
+const sellFrom = () => (demoSettings.blockNearExpirySale ? addDays(31) : today());
 const sellable = (medicineId: number) => BATCHES
-  .filter((b) => b.medicineId === medicineId && b.status === "ACTIVE" && b.remainingEa > 0 && b.expiryDate >= today())
+  .filter((b) => b.medicineId === medicineId && b.status === "ACTIVE" && b.remainingEa > 0 && b.expiryDate >= sellFrom())
   .sort((x, y) => (x.expiryDate < y.expiryDate ? -1 : x.expiryDate > y.expiryDate ? 1 : Number(x.isFoc) - Number(y.isFoc) || x.id - y.id));
 const onHand = (medicineId: number) => BATCHES.filter((b) => b.medicineId === medicineId && b.status === "ACTIVE").reduce((a, b) => a + b.remainingEa, 0);
 
@@ -473,6 +475,7 @@ const demoSettings = {
   fbrPosId: "",
   timezone: "Asia/Karachi",
   supplierReturnPinAbovePaisa: 500_000,
+  blockNearExpirySale: false,
 };
 const demoZones = DEMO_ZONES;
 /** The browser preview reaches no folder: a configured USB / synced folder is always "not found" here (like an unplugged drive). */
@@ -484,6 +487,7 @@ const settingsView = () => ({
   hardware: { ...demoSettings.hardware }, backup: { ...demoSettings.backup }, fbrPosId: demoSettings.fbrPosId, fbrPosEnabled: false, fbrConnected: false,
   counterCode: "C1", timezone: demoSettings.timezone, supportedTimezones: demoZones, defaultBackupDir: "C:\\DEMO\\Backups", dataDir: "C:\\DEMO\\Data",
   supplierReturnPinAbovePaisa: demoSettings.supplierReturnPinAbovePaisa,
+  blockNearExpirySale: demoSettings.blockNearExpirySale,
 });
 
 const LEGACY_MODULES = ["POS", "INVENTORY", "PURCHASING", "FINANCE", "MULTI_COUNTER", "CONTROLLED_DRUGS", "FBR"];
@@ -812,6 +816,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (!Number.isSafeInteger(p) || p < 0) fail("the supplier return limit cannot be below 0");
     demoSettings.supplierReturnPinAbovePaisa = p; return settingsView();
   },
+  settings_set_near_expiry_block: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.blockNearExpirySale = a.on === true; return settingsView(); },
   settings_set_fbr_pos_id: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.fbrPosId = String(a.id ?? ""); return settingsView(); },
   settings_test_backup: () => { ownerOnly(); return [{ layer: "L2_LOCAL", dir: "C:\\DEMO\\Backups", ok: true, error: "" }, ...demoMissingFolders().map((m) => ({ layer: m.layer, dir: m.dir, ok: false, error: "folder not found" }))]; },
   settings_test_print: () => { ownerOnly(); return "DEMO DATA preview: no printer is contacted"; },
