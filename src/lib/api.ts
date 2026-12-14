@@ -1,6 +1,7 @@
 import { localizeUtcText } from "./shopday";
 import { invoke } from "./invoke";
 import { displayText } from "./terms";
+import type { PinLockAlert } from "./pinAlerts";
 
 export interface Permissions { [k: string]: boolean }
 export interface UserDto { id: number; username: string; fullName: string; role: string; permissions: Permissions }
@@ -32,6 +33,8 @@ export interface Tx01Dto {
   owner: {
     backups: { layer: string; status: string; at: string; path: string }[];
     recentEvents: { eventType: string; at: string; referenceCode: string }[];
+    /** EA-33: cashier PIN lockouts not yet marked seen. */
+    pinLockAlerts: PinLockAlert[];
   } | null;
 }
 export interface ChainHealthDto { ok: boolean; chainsChecked: number; rowsChecked: number; issues: string[] }
@@ -49,6 +52,7 @@ export const api = {
   lock: () => invoke<void>("lock_session"),
   unlock: (pin: string) => invoke<void>("unlock_session", { pin }),
   tx01: () => invoke<Tx01Dto>("tx01_summary"),
+  pinLockAlertsAck: () => invoke<number>("pin_lock_alerts_ack"),
   chainHealth: () => invoke<ChainHealthDto>("chain_health"),
   backupNow: () => invoke<{ layer: string; ok: boolean; path: string; error: string }[]>("run_backup_now"),
 };

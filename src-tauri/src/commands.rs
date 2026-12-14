@@ -197,6 +197,8 @@ pub struct AuditRowDto {
 pub struct OwnerRadarDto {
     backups: Vec<BackupHealthDto>,
     recent_events: Vec<AuditRowDto>,
+    /// EA-33: cashier PIN lockouts the Owner has not marked as seen.
+    pin_lock_alerts: Vec<auth::PinLockAlert>,
 }
 
 #[derive(Serialize)]
@@ -255,7 +257,12 @@ pub async fn tx01_summary(state: State<'_, AppState>) -> Cmd<Tx01Dto> {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        Some(OwnerRadarDto { backups, recent_events })
+        let pin_lock_alerts = auth::pin_lock_alerts(c).map_err(err)?;
+        Some(OwnerRadarDto {
+            backups,
+            recent_events,
+            pin_lock_alerts,
+        })
     } else {
         None
     };
@@ -264,6 +271,15 @@ pub async fn tx01_summary(state: State<'_, AppState>) -> Cmd<Tx01Dto> {
         expiry_alerts: expiring,
         owner,
     })
+}
+
+/// EA-33: the Owner marks every open cashier PIN lockout alert as seen (one audit row). Owner only, re-checked in core.
+#[tauri::command]
+pub async fn pin_lock_alerts_ack(state: State<'_, AppState>) -> Cmd<i64> {
+    let g = lock(&state)?;
+    let u = g.session.require_owner().map_err(err)?.clone();
+    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
+    auth::ack_pin_lock_alerts(&ctx.conn, &ctx.env, &u, &now_of(&g)).map_err(err)
 }
 
 #[derive(Serialize)]

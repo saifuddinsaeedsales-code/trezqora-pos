@@ -93,6 +93,8 @@ mod tests_ea20_rollback;
 #[cfg(test)]
 mod tests_ea30_prelogin_restore;
 #[cfg(test)]
+mod tests_ea33_pin_alert;
+#[cfg(test)]
 mod tests_ea35_mrp_warning;
 #[cfg(test)]
 mod tests_ea36_interrupted_restore;

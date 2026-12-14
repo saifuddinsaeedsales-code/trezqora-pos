@@ -521,8 +521,9 @@ const handlers: Record<string, (a: Args) => unknown> = {
   unlock_session: (a) => { if (String(a.pin ?? "") !== me().pin) fail("Wrong PIN"); locked = false; },
   tx01_summary: () => ({
     heldBills: HELD.length, expiryAlerts: BATCHES.filter((b) => b.status === "ACTIVE" && b.remainingEa > 0 && daysLeft(b.expiryDate) <= 30).length,
-    owner: isOwner() ? { backups: [{ layer: "LOCAL", status: "OK (demo)", at: nowText(), path: "C:\\DEMO" }], recentEvents: [] } : null,
+    owner: isOwner() ? { backups: [{ layer: "LOCAL", status: "OK (demo)", at: nowText(), path: "C:\\DEMO" }], recentEvents: [], pinLockAlerts: [] } : null,
   }),
+  pin_lock_alerts_ack: () => { ownerOnly(); return 0; },
   shop_profile: () => ({ ...shopProfile }),
   shop_profile_set: (a) => { ownerOnly(); checkPin(a.ownerPin); Object.assign(shopProfile, a.profile as object); return { ...shopProfile }; },
   chain_health: () => ({ ok: true, chainsChecked: 0, rowsChecked: 0, issues: ["DEMO DATA preview: no database"] }),

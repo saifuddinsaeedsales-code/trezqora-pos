@@ -1,0 +1,541 @@
+From 1f4d4fa4acaea671917419251d4bc1a7034487e6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 09:04:21 +0000
+Subject: [PATCH] EA-33: Owner alert for cashier PIN lockouts; clock-unlock PIN
+ failures kept
+
+A cashier lockout (5 wrong PINs at login or PIN check) shows the Owner a red
+"PIN lockout" alert on TX01, read from the existing lock audit rows, until
+the Owner marks it seen (pin_lock_alerts_ack, Owner only, PIN_LOCK_ALERT_SEEN
+audit row). PIN lengths unchanged. No migration.
+unlock_clock checked the Owner PIN inside its transaction, so a wrong PIN's
+failed-attempt count and audit row were rolled back; the check now runs first.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqhRmXadRa6SqcMWpS
+---
+ DECISIONS.md                               |   1 +
+ src-tauri/core/src/app.rs                  |   4 +-
+ src-tauri/core/src/auth.rs                 |  72 ++++++++++++++
+ src-tauri/core/src/lib.rs                  |   2 +
+ src-tauri/core/src/tests_audit.rs          |   3 +
+ src-tauri/core/src/tests_ea33_pin_alert.rs | 107 +++++++++++++++++++++
+ src-tauri/src/commands.rs                  |  18 +++-
+ src-tauri/src/lib.rs                       |   1 +
+ src/lib/api.ts                             |   4 +
+ src/lib/mock.ts                            |   3 +-
+ src/lib/pinAlerts.build.test.ts            |  61 ++++++++++++
+ src/lib/pinAlerts.ts                       |  20 ++++
+ src/screens/Tx01.tsx                       |  35 ++++++-
+ 13 files changed, 327 insertions(+), 4 deletions(-)
+ create mode 100644 src-tauri/core/src/tests_ea33_pin_alert.rs
+ create mode 100644 src/lib/pinAlerts.build.test.ts
+ create mode 100644 src/lib/pinAlerts.ts
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index a91e984..7459760 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -196,3 +196,4 @@
+ - 2026-12 (CI smoke audit, Owner decision 14 Dec 2026, Option A): every `actions/checkout` sets `persist-credentials: false`, so the job token is no longer left in `.git/config` while `npm ci` and cargo build scripts run (the installer job's token can write). Permissions stay `contents: read` by default; only the installer job keeps `contents: write` (job permissions cannot depend on the ref, and tauri-action needs write to upload the draft release on `v*` tags; the token is passed to it only on a `v*` tag). The smoke script now writes a synthetic marker in `%LOCALAPPDATA%\TREZQORA\Data` and `...\Backups` before the silent uninstall and fails if either is gone afterwards (until now "data kept on uninstall" was claimed, not checked); it removes only its own marker. `src/lib/ciSmoke.build.test.ts` checks this on LF and CRLF text (the earlier draft PR #38 failed on the Windows runner because its text checks assumed LF). No new action, no dependency, no pinning, no other workflow change; the PowerShell change is proven only when the installer job runs on main.
+ - 2026-12 (EA-15, Batch B item 1): the CI `cargo audit` step has no `--ignore` any more. RUSTSEC-2026-0620 is fixed (curve25519-dalek 5.x only, see Stage 3 line), so its ignore was stale. RUSTSEC-2026-0543 (chrono unmaintained, no fixed version) is a warning that does not fail `cargo audit` (exit 0 with and without the ignore, cargo-audit 0.23.0, 14 Dec 2026), so it stays visible in the CI log instead of being hidden. No dependency added or bumped. A new exception needs the Owner's approval and a line here (guard: `src/lib/cargoAudit.build.test.ts`).
+ - 2026-12 (EA-38, Batch B item 2): the shell banner (posting blocked, clock warning, licence expiring) no longer uses the amber `warn` token; like the backup banner it uses the Capsule palette: posting blocked is red (`bg-danger`), a clock warning or an expiring licence is Deep Navy with a Mint rule. Text and `role="alert"` unchanged; logic moved to `src/lib/shellBanner.ts` for a test. The amber token on base screens (TI01 bands, TP01/TV01 pills, `tz-pill-warn`, `tz-alert-warn`) is not changed in this item.
++- 2026-12 (EA-33, Batch B item 3): PIN lengths are unchanged (Owner 6-12, Cashier 4-6). A cashier lockout (5 wrong PINs at login or at a PIN check) now shows the Owner a red "PIN lockout" alert on TX01 (front page and dashboard), read from the existing `LOGIN_USER_LOCKED` / `PIN_CHECK_USER_LOCKED` audit rows, until the Owner presses "Mark as seen" (new command `pin_lock_alerts_ack`, Owner only, writes `PIN_LOCK_ALERT_SEEN` with the count). No migration. Owner lockouts are not in this alert. Clock unlock now checks the Owner PIN before its transaction, so a wrong PIN there is counted and audit-logged instead of being rolled back (all other Owner-PIN callers already kept it).
+diff --git a/src-tauri/core/src/app.rs b/src-tauri/core/src/app.rs
+index 82234ec..b184f7c 100644
+--- a/src-tauri/core/src/app.rs
++++ b/src-tauri/core/src/app.rs
+@@ -968,8 +968,10 @@ impl CoreContext {
+     /// Clock unlock: Owner PIN + vendor CLOCK_UNLOCK token bound to a challenge nonce.
+     pub fn unlock_clock(&mut self, owner_id: i64, owner_pin: &str, token: &str, pk: &VerifyingKey, clock: &dyn Clock) -> Result<()> {
+         let now = clock.now_utc();
++        // EA-33: the PIN check runs before the transaction, so a wrong PIN's failed-attempt count, lockout and audit
++        // row are kept (inside `tx` they were rolled back with it, allowing endless guessing).
++        auth::approve_with_owner_pin(&self.conn, &self.env, owner_id, owner_pin, "CLOCK_UNLOCK", "", &now)?;
+         let tx = self.conn.transaction()?;
+-        auth::approve_with_owner_pin(&tx, &self.env, owner_id, owner_pin, "CLOCK_UNLOCK", "", &now)?;
+         recovery::consume_token(&tx, pk, token, Purpose::ClockUnlock, &self.machine, &now)?;
+         clock::apply_unlock(&tx, &now)?;
+         audit::log(&tx, &self.env, "CLOCK_UNLOCKED", Some(owner_id), "", "vendor token accepted", &now)?;
+diff --git a/src-tauri/core/src/auth.rs b/src-tauri/core/src/auth.rs
+index 9705a78..e3de8ea 100644
+--- a/src-tauri/core/src/auth.rs
++++ b/src-tauri/core/src/auth.rs
+@@ -331,3 +331,75 @@ pub fn first_owner_id(conn: &Connection) -> Result<Option<i64>> {
+         )
+         .optional()?)
+ }
++
++/// EA-33: audit events written when a user is locked after `MAX_FAILURES` wrong PINs (login or PIN check).
++const LOCK_EVENTS: &str = "'LOGIN_USER_LOCKED', 'PIN_CHECK_USER_LOCKED'";
++/// EA-33: audit event written when the Owner marks the lockout alerts as seen.
++pub const PIN_LOCK_ALERT_SEEN: &str = "PIN_LOCK_ALERT_SEEN";
++/// At most this many alerts are listed (newest first); the Owner's "seen" clears all of them.
++const MAX_ALERTS: i64 = 20;
++
++/// One cashier PIN lockout the Owner has not marked as seen yet.
++#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct PinLockAlert {
++    pub username: String,
++    pub full_name: String,
++    /// UTC time of the lock (the audit row's `created_at`).
++    pub at: String,
++    /// "locked until ... UTC (level N)", as written in the audit row.
++    pub details: String,
++}
++
++fn lock_alert_sql(select: &str, tail: &str) -> String {
++    format!(
++        "SELECT {select} FROM audit_log a JOIN users u ON u.id = a.user_id
++         WHERE a.event_type IN ({LOCK_EVENTS}) AND u.role = 'CASHIER'
++           AND a.created_at > COALESCE((SELECT max(created_at) FROM audit_log WHERE event_type = '{PIN_LOCK_ALERT_SEEN}'), '')
++         {tail}"
++    )
++}
++
++/// EA-33: cashier lockouts since the Owner last marked them seen, newest first (read only; from the audit trail, so
++/// a lock written on another counter shows here once LAN sync has brought its audit row).
++pub fn pin_lock_alerts(conn: &Connection) -> Result<Vec<PinLockAlert>> {
++    let sql = lock_alert_sql(
++        "u.username, u.full_name, a.created_at, a.details",
++        "ORDER BY a.created_at DESC, a.id DESC LIMIT ?1",
++    );
++    let mut st = conn.prepare(&sql)?;
++    let rows = st
++        .query_map(params![MAX_ALERTS], |r| {
++            Ok(PinLockAlert {
++                username: r.get(0)?,
++                full_name: r.get(1)?,
++                at: r.get(2)?,
++                details: r.get(3)?,
++            })
++        })?
++        .collect::<rusqlite::Result<Vec<_>>>()?;
++    Ok(rows)
++}
++
++/// EA-33: the Owner marks every open lockout alert as seen. Owner only; writes one audit row with the count.
++/// Returns how many alerts were cleared.
++pub fn ack_pin_lock_alerts(conn: &Connection, env: &Env, u: &AuthUser, now: &str) -> Result<i64> {
++    crate::perms::owner(u, "marking PIN lockout alerts as seen")?;
++    crate::db::atomic(
++        conn,
++        |_| false,
++        || {
++            let n: i64 = conn.query_row(&lock_alert_sql("count(*)", ""), [], |r| r.get(0))?;
++            audit::log(
++                conn,
++                env,
++                PIN_LOCK_ALERT_SEEN,
++                Some(u.id),
++                "",
++                &format!("{n} cashier PIN lockout(s) seen"),
++                now,
++            )?;
++            Ok(n)
++        },
++    )
++}
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index 061764c..1cde228 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -93,6 +93,8 @@ mod tests_ea20_rollback;
+ #[cfg(test)]
+ mod tests_ea30_prelogin_restore;
+ #[cfg(test)]
++mod tests_ea33_pin_alert;
++#[cfg(test)]
+ mod tests_ea35_mrp_warning;
+ #[cfg(test)]
+ mod tests_ea36_interrupted_restore;
+diff --git a/src-tauri/core/src/tests_audit.rs b/src-tauri/core/src/tests_audit.rs
+index 30fb512..fc3ec3e 100644
+--- a/src-tauri/core/src/tests_audit.rs
++++ b/src-tauri/core/src/tests_audit.rs
+@@ -215,6 +215,9 @@ fn b1_no_posting_path_bypasses_the_guard() {
+         // F5 (C2): one audit-only row when the stored tax mode disagrees with the licence (at start-up or after a sync
+         // round); it refuses pricing, never posts, and must be recorded even under a clock rollback.
+         ("app.rs", "check_tax_mode"),
++        // EA-33: the Owner marking cashier PIN lockout alerts as seen writes one audit-only row (no posting, no stock or
++        // money); it must work even while posting is blocked, so the alert can always be cleared.
++        ("auth.rs", "ack_pin_lock_alerts"),
+     ];
+     const ALLOWED_TX: &[&str] = &["app.rs", "migrations.rs", "restore.rs"];
+     // R0 follow-up: financial posting and protected workflows may NEVER be on the allowlist, whatever a future change
+diff --git a/src-tauri/core/src/tests_ea33_pin_alert.rs b/src-tauri/core/src/tests_ea33_pin_alert.rs
+new file mode 100644
+index 0000000..56f2443
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea33_pin_alert.rs
+@@ -0,0 +1,107 @@
++//! EA-33 (enterprise audit): a 4-digit cashier PIN with a 60-minute lockout cap allows slow guessing, and nothing
++//! told the Owner. A cashier lockout now raises an Owner alert (read from the audit trail) until the Owner marks it
++//! seen (its own audit row). PIN length rules are unchanged. Failed PIN attempts and their audit rows must survive
++//! when the surrounding action is refused and rolled back. All users and PINs are synthetic.
++use crate::auth::{self, AuthError, Role};
++use crate::tests::{fx, setup};
++use crate::util::Clock;
++use crate::CoreError;
++
++const T0: &str = "2026-12-07 10:00:00";
++
++fn count(c: &rusqlite::Connection, sql: &str) -> i64 {
++    c.query_row(sql, [], |r| r.get(0)).unwrap()
++}
++
++fn fail_five(ctx: &crate::app::CoreContext, user: &str, now: &str) -> CoreError {
++    let mut last = None;
++    for _ in 0..5 {
++        last = auth::login(&ctx.conn, &ctx.env, user, "0000", now).err();
++    }
++    last.unwrap()
++}
++
++#[test]
++fn cashier_lockout_alerts_the_owner_until_marked_seen() {
++    let f = fx();
++    let (ctx, _) = setup(&f);
++    auth::create_user(&ctx.conn, 1, "cash1", "Cashier One", Role::Cashier, "1234", T0).unwrap();
++    let owner = auth::login(&ctx.conn, &ctx.env, "owner", "123456", T0).unwrap();
++    let cashier = auth::login(&ctx.conn, &ctx.env, "cash1", "1234", T0).unwrap();
++    assert!(auth::pin_lock_alerts(&ctx.conn).unwrap().is_empty());
++
++    // The Owner locking themself out is not a cashier alert.
++    f.clock.advance(10);
++    assert!(matches!(
++        fail_five(&ctx, "owner", &f.clock.now_utc()),
++        CoreError::Auth(AuthError::Locked { .. })
++    ));
++    assert!(auth::pin_lock_alerts(&ctx.conn).unwrap().is_empty());
++
++    // Five wrong cashier PINs: the lock (and its audit row) is kept although login returned an error.
++    f.clock.advance(10);
++    assert!(matches!(
++        fail_five(&ctx, "cash1", &f.clock.now_utc()),
++        CoreError::Auth(AuthError::Locked { .. })
++    ));
++    let alerts = auth::pin_lock_alerts(&ctx.conn).unwrap();
++    assert_eq!(alerts.len(), 1, "{alerts:?}");
++    assert_eq!(alerts[0].username, "cash1");
++    assert_eq!(alerts[0].at, f.clock.now_utc());
++    assert!(alerts[0].details.contains("level 1"), "{}", alerts[0].details);
++
++    // Only the Owner can mark it seen; the refusal changes nothing.
++    assert!(matches!(
++        auth::ack_pin_lock_alerts(&ctx.conn, &ctx.env, &cashier, &f.clock.now_utc()),
++        Err(CoreError::Forbidden(_))
++    ));
++    assert_eq!(auth::pin_lock_alerts(&ctx.conn).unwrap().len(), 1);
++
++    f.clock.advance(10);
++    assert_eq!(
++        auth::ack_pin_lock_alerts(&ctx.conn, &ctx.env, &owner, &f.clock.now_utc()).unwrap(),
++        1
++    );
++    assert!(auth::pin_lock_alerts(&ctx.conn).unwrap().is_empty());
++    assert_eq!(
++        count(
++            &ctx.conn,
++            "SELECT count(*) FROM audit_log WHERE event_type = 'PIN_LOCK_ALERT_SEEN' AND user_id = 1"
++        ),
++        1
++    );
++
++    // A later lockout (here through the Lock Shield PIN check) raises a new alert.
++    f.clock.advance(3601);
++    for _ in 0..5 {
++        let _ = auth::verify_user_pin(&ctx.conn, &ctx.env, cashier.id, "9999", &f.clock.now_utc());
++    }
++    let alerts = auth::pin_lock_alerts(&ctx.conn).unwrap();
++    assert_eq!(alerts.len(), 1, "{alerts:?}");
++    assert!(alerts[0].details.contains("level 2"), "{}", alerts[0].details);
++}
++
++#[test]
++fn pin_length_rules_are_unchanged() {
++    assert!(auth::validate_pin(Role::Cashier, "1234").is_ok());
++    assert!(auth::validate_pin(Role::Cashier, "123456").is_ok());
++    assert!(auth::validate_pin(Role::Cashier, "123").is_err());
++    assert!(auth::validate_pin(Role::Owner, "12345").is_err());
++    assert!(auth::validate_pin(Role::Owner, "123456").is_ok());
++}
++
++#[test]
++fn a_wrong_owner_pin_on_clock_unlock_is_counted_and_logged() {
++    let f = fx();
++    let (mut ctx, _) = setup(&f);
++    // The vendor token is never reached: the Owner PIN is checked first and is wrong.
++    assert!(ctx.unlock_clock(1, "000000", "not-a-token", &f.pk, &f.clock).is_err());
++    assert_eq!(count(&ctx.conn, "SELECT failed_attempts FROM users WHERE id = 1"), 1);
++    assert_eq!(
++        count(
++            &ctx.conn,
++            "SELECT count(*) FROM audit_log WHERE event_type = 'PIN_CHECK_FAILED' AND user_id = 1"
++        ),
++        1
++    );
++}
+diff --git a/src-tauri/src/commands.rs b/src-tauri/src/commands.rs
+index 189200e..3a878d4 100644
+--- a/src-tauri/src/commands.rs
++++ b/src-tauri/src/commands.rs
+@@ -197,6 +197,8 @@ pub struct AuditRowDto {
+ pub struct OwnerRadarDto {
+     backups: Vec<BackupHealthDto>,
+     recent_events: Vec<AuditRowDto>,
++    /// EA-33: cashier PIN lockouts the Owner has not marked as seen.
++    pin_lock_alerts: Vec<auth::PinLockAlert>,
+ }
+ 
+ #[derive(Serialize)]
+@@ -255,7 +257,12 @@ pub async fn tx01_summary(state: State<'_, AppState>) -> Cmd<Tx01Dto> {
+             .map_err(|e| e.to_string())?
+             .collect::<Result<Vec<_>, _>>()
+             .map_err(|e| e.to_string())?;
+-        Some(OwnerRadarDto { backups, recent_events })
++        let pin_lock_alerts = auth::pin_lock_alerts(c).map_err(err)?;
++        Some(OwnerRadarDto {
++            backups,
++            recent_events,
++            pin_lock_alerts,
++        })
+     } else {
+         None
+     };
+@@ -266,6 +273,15 @@ pub async fn tx01_summary(state: State<'_, AppState>) -> Cmd<Tx01Dto> {
+     })
+ }
+ 
++/// EA-33: the Owner marks every open cashier PIN lockout alert as seen (one audit row). Owner only, re-checked in core.
++#[tauri::command]
++pub async fn pin_lock_alerts_ack(state: State<'_, AppState>) -> Cmd<i64> {
++    let g = lock(&state)?;
++    let u = g.session.require_owner().map_err(err)?.clone();
++    let ctx = g.ctx.as_ref().ok_or("the system is not ready")?;
++    auth::ack_pin_lock_alerts(&ctx.conn, &ctx.env, &u, &now_of(&g)).map_err(err)
++}
++
+ #[derive(Serialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct ChainHealthDto {
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 209b8db..8007e0f 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -59,6 +59,7 @@ pub fn run() {
+             commands::recovery_challenge,
+             commands::reset_owner_pin,
+             commands::unlock_clock,
++            commands::pin_lock_alerts_ack,
+             commands::apply_renewal,
+             commands::rehost_installation,
+             commands::td_search,
+diff --git a/src/lib/api.ts b/src/lib/api.ts
+index cd8bd66..68b0887 100644
+--- a/src/lib/api.ts
++++ b/src/lib/api.ts
+@@ -1,6 +1,7 @@
+ import { localizeUtcText } from "./shopday";
+ import { invoke } from "./invoke";
+ import { displayText } from "./terms";
++import type { PinLockAlert } from "./pinAlerts";
+ 
+ export interface Permissions { [k: string]: boolean }
+ export interface UserDto { id: number; username: string; fullName: string; role: string; permissions: Permissions }
+@@ -32,6 +33,8 @@ export interface Tx01Dto {
+   owner: {
+     backups: { layer: string; status: string; at: string; path: string }[];
+     recentEvents: { eventType: string; at: string; referenceCode: string }[];
++    /** EA-33: cashier PIN lockouts not yet marked seen. */
++    pinLockAlerts: PinLockAlert[];
+   } | null;
+ }
+ export interface ChainHealthDto { ok: boolean; chainsChecked: number; rowsChecked: number; issues: string[] }
+@@ -49,6 +52,7 @@ export const api = {
+   lock: () => invoke<void>("lock_session"),
+   unlock: (pin: string) => invoke<void>("unlock_session", { pin }),
+   tx01: () => invoke<Tx01Dto>("tx01_summary"),
++  pinLockAlertsAck: () => invoke<number>("pin_lock_alerts_ack"),
+   chainHealth: () => invoke<ChainHealthDto>("chain_health"),
+   backupNow: () => invoke<{ layer: string; ok: boolean; path: string; error: string }[]>("run_backup_now"),
+ };
+diff --git a/src/lib/mock.ts b/src/lib/mock.ts
+index 8d93b70..290dea7 100644
+--- a/src/lib/mock.ts
++++ b/src/lib/mock.ts
+@@ -521,8 +521,9 @@ const handlers: Record<string, (a: Args) => unknown> = {
+   unlock_session: (a) => { if (String(a.pin ?? "") !== me().pin) fail("Wrong PIN"); locked = false; },
+   tx01_summary: () => ({
+     heldBills: HELD.length, expiryAlerts: BATCHES.filter((b) => b.status === "ACTIVE" && b.remainingEa > 0 && daysLeft(b.expiryDate) <= 30).length,
+-    owner: isOwner() ? { backups: [{ layer: "LOCAL", status: "OK (demo)", at: nowText(), path: "C:\\DEMO" }], recentEvents: [] } : null,
++    owner: isOwner() ? { backups: [{ layer: "LOCAL", status: "OK (demo)", at: nowText(), path: "C:\\DEMO" }], recentEvents: [], pinLockAlerts: [] } : null,
+   }),
++  pin_lock_alerts_ack: () => { ownerOnly(); return 0; },
+   shop_profile: () => ({ ...shopProfile }),
+   shop_profile_set: (a) => { ownerOnly(); checkPin(a.ownerPin); Object.assign(shopProfile, a.profile as object); return { ...shopProfile }; },
+   chain_health: () => ({ ok: true, chainsChecked: 0, rowsChecked: 0, issues: ["DEMO DATA preview: no database"] }),
+diff --git a/src/lib/pinAlerts.build.test.ts b/src/lib/pinAlerts.build.test.ts
+new file mode 100644
+index 0000000..5cf1f17
+--- /dev/null
++++ b/src/lib/pinAlerts.build.test.ts
+@@ -0,0 +1,61 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++import { mockInvoke } from "./mock";
++import { pinAlertText, type PinLockAlert } from "./pinAlerts";
++
++// EA-33: the Owner sees cashier PIN lockouts on TX01 (red Capsule alert, no amber) until marked seen.
++// Synthetic users only.
++const a = (username: string, at: string): PinLockAlert => ({
++  username, fullName: `Name ${username}`, at, details: "locked until 2026-12-07 10:01:00 UTC (level 1)",
++});
++const fmt = (utc: string) => `shop ${utc}`;
++
++describe("pinAlertText (EA-33)", () => {
++  it("is silent without alerts", () => {
++    expect(pinAlertText(undefined, fmt)).toBeNull();
++    expect(pinAlertText([], fmt)).toBeNull();
++  });
++  it("names the cashier and the shop-local time", () => {
++    expect(pinAlertText([a("cash1", "2026-12-07 10:00:00")], fmt)).toBe(
++      "1 cashier lockout after 5 wrong PINs: cash1 (Name cash1) at shop 2026-12-07 10:00:00.",
++    );
++  });
++  it("lists at most three and counts the rest", () => {
++    const list = ["c1", "c2", "c3", "c4", "c5"].map((u, i) => a(u, `2026-12-07 10:0${i}:00`));
++    const t = pinAlertText(list, fmt) ?? "";
++    expect(t.startsWith("5 cashier lockouts after 5 wrong PINs: c1 ")).toBe(true);
++    expect(t).toContain("c3 (Name c3)");
++    expect(t).not.toContain("c4 (Name c4)");
++    expect(t.endsWith("and 2 more.")).toBe(true);
++  });
++});
++
++describe("DEMO mock (EA-33)", () => {
++  it("returns no alerts and lets only the Owner mark them seen", async () => {
++    await mockInvoke("login", { username: "demo.cashier", pin: "222222" });
++    await expect(mockInvoke("pin_lock_alerts_ack", {})).rejects.toBeTruthy();
++    await mockInvoke("logout", {});
++    await mockInvoke("login", { username: "demo.owner", pin: "111111" });
++    const s = (await mockInvoke("tx01_summary", {})) as { owner: { pinLockAlerts: unknown[] } };
++    expect(s.owner.pinLockAlerts).toEqual([]);
++    await expect(mockInvoke("pin_lock_alerts_ack", {})).resolves.toBe(0);
++    await mockInvoke("logout", {});
++  });
++});
++
++// TX01 renders the alert for the Owner; checked on an LF and a CRLF copy (Windows CI is CRLF).
++const tx = readFileSync(new URL("../screens/Tx01.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
++describe.each([["LF", tx], ["CRLF", tx.replace(/\n/g, "\r\n")]])("TX01 PIN lockout alert source (%s)", (_eol, text) => {
++  const src = text.replace(/\r\n/g, "\n");
++  const block = src.slice(src.indexOf("function PinLockAlerts"), src.indexOf("function PinLockAlerts") + 1200);
++  it("shows a red alert with a Mark as seen action, only for the Owner", () => {
++    // Front page and dashboard both: the alert sits above either tab.
++    expect(src).toContain('{user.role === "OWNER" && <PinLockAlerts />}');
++    expect(block).toContain("pinAlertText(");
++    expect(block).toContain('tone="danger"');
++    expect(block).toContain("api.pinLockAlertsAck()");
++    expect(block).toContain("Mark as seen");
++    expect(block).not.toMatch(/warn|amber/);
++  });
++});
+diff --git a/src/lib/pinAlerts.ts b/src/lib/pinAlerts.ts
+new file mode 100644
+index 0000000..5782a85
+--- /dev/null
++++ b/src/lib/pinAlerts.ts
+@@ -0,0 +1,20 @@
++/** EA-33: one cashier PIN lockout the Owner has not marked as seen (from `tx01_summary`, Owner only). */
++export interface PinLockAlert {
++  username: string;
++  fullName: string;
++  /** UTC time of the lock. */
++  at: string;
++  /** "locked until ... UTC (level N)", as in the audit row. */
++  details: string;
++}
++
++const SHOWN = 3;
++
++/** The TX01 alert text, or null when there is nothing to show. `fmt` turns a UTC time into shop-local text. */
++export function pinAlertText(alerts: PinLockAlert[] | undefined, fmt: (utc: string) => string): string | null {
++  if (!alerts || alerts.length === 0) return null;
++  const n = alerts.length;
++  const names = alerts.slice(0, SHOWN).map((a) => `${a.username} (${a.fullName}) at ${fmt(a.at)}`).join("; ");
++  const more = n > SHOWN ? ` and ${n - SHOWN} more` : "";
++  return `${n} cashier ${n === 1 ? "lockout" : "lockouts"} after 5 wrong PINs: ${names}${more}.`;
++}
+diff --git a/src/screens/Tx01.tsx b/src/screens/Tx01.tsx
+index 03b9d15..e7b4413 100644
+--- a/src/screens/Tx01.tsx
++++ b/src/screens/Tx01.tsx
+@@ -5,6 +5,7 @@ import { api, message, type UserDto } from "../lib/api";
+ import { loadCopy, type HomeCopy } from "../lib/copy";
+ import { clampNav, loadNavWidth, NAV_DEFAULT, saveNavWidth } from "../lib/navWidth";
+ import { clockText, ledgerFromChain } from "../lib/deck";
++import { pinAlertText } from "../lib/pinAlerts";
+ import { findTcode, hasRight } from "../lib/tcodes";
+ import { displayText } from "../lib/terms";
+ import { formatPaisa } from "../lib/td";
+@@ -14,7 +15,7 @@ import { paidPercent, reports, type DashboardKpis, type WeekDay } from "../lib/r
+ import { useApp } from "../store/app";
+ import { openTcode } from "../store/nav";
+ import CommandTree from "./CommandTree";
+-import { KpiCard, btnLight, mono } from "./ui";
++import { AlertBar, KpiCard, btnLight, mono } from "./ui";
+ 
+ /** Rust returns at most this many stock rows; a full page means a total could be incomplete. */
+ const STOCK_ROW_LIMIT = 5000;
+@@ -38,6 +39,7 @@ export default function Tx01() {
+       {front && <CommandTree user={user} />}
+       {front && <Resizer width={navWidth} onChange={(w) => { setNavWidth(w); saveNavWidth(w); }} />}
+       <div className="home-main">
++        {user.role === "OWNER" && <PinLockAlerts />}
+         {cart.length > 0 && (
+           <button className="tz-alert tz-alert-ok text-left" onClick={() => openTcode("TS01")}>
+             <b>BILL IN PROGRESS</b><span aria-hidden="true">·</span><span><b className={mono}>{cart.length}</b> line(s) kept. Open the bill</span>
+@@ -313,6 +315,37 @@ function Safety({ user }: { user: UserDto }) {
+   );
+ }
+ 
++/** EA-33: cashier PIN lockouts the Owner has not marked as seen (red Capsule alert); "Mark as seen" writes an audit row. */
++function PinLockAlerts() {
++  const alerts = useApp((s) => s.tx01?.owner?.pinLockAlerts);
++  const loadTx01 = useApp((s) => s.loadTx01);
++  const [busy, setBusy] = useState(false);
++  const [note, setNote] = useState("");
++  const text = pinAlertText(alerts, fmtShop);
++  if (!text) return null;
++  async function seen() {
++    setBusy(true);
++    setNote("");
++    try {
++      await api.pinLockAlertsAck();
++      await loadTx01();
++    } catch (e) {
++      setNote(message(e));
++    } finally {
++      setBusy(false);
++    }
++  }
++  return (
++    <div className="flex flex-col gap-1">
++      <AlertBar tone="danger" label="PIN lockout">
++        {text}{" "}
++        <button className={`${btnLight} text-xs`} disabled={busy} onClick={() => void seen()}>Mark as seen</button>
++      </AlertBar>
++      {note && <p className="text-xs text-danger">{note}</p>}
++    </div>
++  );
++}
++
+ function AuditTrail() {
+   const events = useApp((s) => s.tx01?.owner?.recentEvents);
+   return (
+-- 
+2.43.0
+
