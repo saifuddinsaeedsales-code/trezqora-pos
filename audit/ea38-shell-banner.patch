@@ -1,0 +1,156 @@
+From 01b787a42f44fa1246233c9793fcf7771b149bdd Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 08:26:44 +0000
+Subject: [PATCH] EA-38: shell banner uses the Capsule palette, not amber
+
+Posting blocked is red (bg-danger); a clock warning or an expiring licence is
+Deep Navy with a Mint rule, as the backup banner. Text and role unchanged.
+Banner logic moved to src/lib/shellBanner.ts with a CRLF-safe test guard.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqhRmXadRa6SqcMWpS
+---
+ DECISIONS.md                      |  1 +
+ src/lib/shellBanner.build.test.ts | 56 +++++++++++++++++++++++++++++++
+ src/lib/shellBanner.ts            | 19 +++++++++++
+ src/screens/Shell.tsx             | 12 ++-----
+ 4 files changed, 79 insertions(+), 9 deletions(-)
+ create mode 100644 src/lib/shellBanner.build.test.ts
+ create mode 100644 src/lib/shellBanner.ts
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 42ce844..a91e984 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -195,3 +195,4 @@
+ - 2026-12 (EA-20, EA-17, EA-37): migrations 5.2.4 to 5.2.9 have tested down scripts (`migrations::rollback_last`, newest only, refused for older versions and while a bill draft exists; not wired to any screen); a test fails if a Tauri command has no session check and is not on the reviewed pre-login list; shared cases in `core/testdata/mock_parity.json` keep the DEMO mock's rounding, MRP warning and request-id rules equal to Rust.
+ - 2026-12 (CI smoke audit, Owner decision 14 Dec 2026, Option A): every `actions/checkout` sets `persist-credentials: false`, so the job token is no longer left in `.git/config` while `npm ci` and cargo build scripts run (the installer job's token can write). Permissions stay `contents: read` by default; only the installer job keeps `contents: write` (job permissions cannot depend on the ref, and tauri-action needs write to upload the draft release on `v*` tags; the token is passed to it only on a `v*` tag). The smoke script now writes a synthetic marker in `%LOCALAPPDATA%\TREZQORA\Data` and `...\Backups` before the silent uninstall and fails if either is gone afterwards (until now "data kept on uninstall" was claimed, not checked); it removes only its own marker. `src/lib/ciSmoke.build.test.ts` checks this on LF and CRLF text (the earlier draft PR #38 failed on the Windows runner because its text checks assumed LF). No new action, no dependency, no pinning, no other workflow change; the PowerShell change is proven only when the installer job runs on main.
+ - 2026-12 (EA-15, Batch B item 1): the CI `cargo audit` step has no `--ignore` any more. RUSTSEC-2026-0620 is fixed (curve25519-dalek 5.x only, see Stage 3 line), so its ignore was stale. RUSTSEC-2026-0543 (chrono unmaintained, no fixed version) is a warning that does not fail `cargo audit` (exit 0 with and without the ignore, cargo-audit 0.23.0, 14 Dec 2026), so it stays visible in the CI log instead of being hidden. No dependency added or bumped. A new exception needs the Owner's approval and a line here (guard: `src/lib/cargoAudit.build.test.ts`).
++- 2026-12 (EA-38, Batch B item 2): the shell banner (posting blocked, clock warning, licence expiring) no longer uses the amber `warn` token; like the backup banner it uses the Capsule palette: posting blocked is red (`bg-danger`), a clock warning or an expiring licence is Deep Navy with a Mint rule. Text and `role="alert"` unchanged; logic moved to `src/lib/shellBanner.ts` for a test. The amber token on base screens (TI01 bands, TP01/TV01 pills, `tz-pill-warn`, `tz-alert-warn`) is not changed in this item.
+diff --git a/src/lib/shellBanner.build.test.ts b/src/lib/shellBanner.build.test.ts
+new file mode 100644
+index 0000000..40cfcb4
+--- /dev/null
++++ b/src/lib/shellBanner.build.test.ts
+@@ -0,0 +1,56 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++import type { StatusDto } from "./api";
++import { SHELL_BANNER_CLASS, shellBanner } from "./shellBanner";
++
++// EA-38 (enterprise audit): the shell banner (posting blocked, clock warning, licence expiring) used the old amber
++// `bg-warn` token. It now uses the Capsule palette like the backup banner: a failure is red, a reminder is Deep Navy
++// with a Mint rule. The banner text is unchanged. Synthetic status values only.
++const st = (over: Partial<StatusDto>): StatusDto => ({
++  boot: "READY", error: null, machineId: null, vendorKeyConfigured: true, plan: null,
++  licenseState: "ACTIVE", licenseDaysLeft: 99, clockState: "OK", postingAllowed: true, user: null, locked: false,
++  ...over,
++});
++
++describe("shellBanner (EA-38)", () => {
++  it("is silent when all is well or there is no status", () => {
++    expect(shellBanner(null)).toBeNull();
++    expect(shellBanner(st({}))).toBeNull();
++  });
++
++  it("shows blocked posting as a red failure, text unchanged", () => {
++    expect(shellBanner(st({ postingAllowed: false, licenseState: "EXPIRED", clockState: "OK" }))).toEqual({
++      tone: "danger", text: "Posting is blocked (license: EXPIRED, clock: OK).",
++    });
++  });
++
++  it("shows a clock warning and an expiring licence as Navy reminders, text unchanged", () => {
++    expect(shellBanner(st({ clockState: "WARNING" }))).toEqual({
++      tone: "notice", text: "System clock looks wrong. Fix it before it locks posting.",
++    });
++    expect(shellBanner(st({ licenseState: "EXPIRING_SOON", licenseDaysLeft: 5 }))).toEqual({
++      tone: "notice", text: "License expires in 5 day(s).",
++    });
++  });
++
++  it("uses only Capsule tokens: red, Deep Navy and Mint, never the amber warn token", () => {
++    expect(SHELL_BANNER_CLASS.danger).toContain("bg-danger");
++    expect(SHELL_BANNER_CLASS.notice).toContain("bg-nav");
++    expect(SHELL_BANNER_CLASS.notice).toContain("border-primary");
++    for (const cls of Object.values(SHELL_BANNER_CLASS)) expect(cls).not.toMatch(/warn|amber|yellow|orange/);
++  });
++});
++
++// The Shell must render the banner through these classes; checked on an LF and a CRLF copy (Windows CI is CRLF).
++const shell = readFileSync(new URL("../screens/Shell.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
++describe.each([["LF", shell], ["CRLF", shell.replace(/\n/g, "\r\n")]])("Shell banner source (%s)", (_eol, text) => {
++  const src = text.replace(/\r\n/g, "\n");
++  it("has no amber warn token left", () => {
++    expect(src).not.toMatch(/\b(bg|text|border)-warn/);
++  });
++  it("draws the banner from shellBanner and SHELL_BANNER_CLASS", () => {
++    expect(src).toContain("shellBanner(status)");
++    expect(src).toContain("SHELL_BANNER_CLASS[banner.tone]");
++  });
++});
+diff --git a/src/lib/shellBanner.ts b/src/lib/shellBanner.ts
+new file mode 100644
+index 0000000..af8a250
+--- /dev/null
++++ b/src/lib/shellBanner.ts
+@@ -0,0 +1,19 @@
++import type { StatusDto } from "./api";
++
++export type ShellBannerTone = "danger" | "notice";
++
++/** EA-38: Capsule palette only (no amber): a failure is red, a reminder is Deep Navy with a Mint rule, as BackupBanner. */
++export const SHELL_BANNER_CLASS: Record<ShellBannerTone, string> = {
++  danger: "bg-danger text-white",
++  notice: "border-b-2 border-primary bg-nav text-on-nav",
++};
++
++/** The shell's top banner: blocked posting (failure), a clock warning or an expiring licence (reminders). */
++export function shellBanner(status: StatusDto | null): { tone: ShellBannerTone; text: string } | null {
++  if (status && !status.postingAllowed) {
++    return { tone: "danger", text: `Posting is blocked (license: ${status.licenseState}, clock: ${status.clockState}).` };
++  }
++  if (status?.clockState === "WARNING") return { tone: "notice", text: "System clock looks wrong. Fix it before it locks posting." };
++  if (status?.licenseState === "EXPIRING_SOON") return { tone: "notice", text: `License expires in ${status.licenseDaysLeft} day(s).` };
++  return null;
++}
+diff --git a/src/screens/Shell.tsx b/src/screens/Shell.tsx
+index 6a1627a..b5da15d 100644
+--- a/src/screens/Shell.tsx
++++ b/src/screens/Shell.tsx
+@@ -1,6 +1,7 @@
+ import { useEffect, useState } from "react";
+ import TrezqoraLogo from "../brand/TrezqoraLogo";
+ import { STATUS_POLL_MS } from "../lib/clockPoll";
++import { SHELL_BANNER_CLASS, shellBanner } from "../lib/shellBanner";
+ import { closeTopLayer, useEscLayer } from "../lib/guard";
+ import { ALL_TCODES, BRANCHES } from "../lib/tcodes";
+ import { HOME, OWNER_PANEL, useApp } from "../store/app";
+@@ -68,14 +69,7 @@ export default function Shell() {
+     return () => clearInterval(t);
+   }, [pollStatus]);
+ 
+-  const banner =
+-    status && !status.postingAllowed
+-      ? `Posting is blocked (license: ${status.licenseState}, clock: ${status.clockState}).`
+-      : status?.clockState === "WARNING"
+-        ? "System clock looks wrong. Fix it before it locks posting."
+-        : status?.licenseState === "EXPIRING_SOON"
+-          ? `License expires in ${status.licenseDaysLeft} day(s).`
+-          : null;
++  const banner = shellBanner(status);
+ 
+   const entry = ALL_TCODES.find((t) => t.code === screen);
+   const Screen = entry ? SCREENS[entry.screen] : null;
+@@ -92,7 +86,7 @@ export default function Shell() {
+         <UserPill isOwner={isOwner} />
+         {screen === "TS01" && <CounterPills />}
+       </header>
+-      {banner && <div role="alert" className="bg-warn px-4 py-1.5 text-sm font-bold text-warn-ink">Warning: {banner}</div>}
++      {banner && <div role="alert" className={`${SHELL_BANNER_CLASS[banner.tone]} px-4 py-1.5 text-sm font-bold`}>Warning: {banner.text}</div>}
+       {isOwner && <BackupBanner />}
+       <main className={`min-h-0 flex-1 overflow-auto ${entry?.screen === "TS01" ? "flex flex-col px-3 py-2" : screen === HOME ? "p-3" : "p-4"}`}>
+         {screen === HOME ? <ModuleBoundary key="home" name="Front page"><Tx01 /></ModuleBoundary>
+-- 
+2.43.0
+

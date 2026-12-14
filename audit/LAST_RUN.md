@@ -1,3 +1,32 @@
+# LAST RUN: Batch B item 2, EA-38 (amber shell banner), 14 Dec 2026
+
+Branch `claude/ea38-shell-banner` from main `1c2d842` (PR #40 merged by the Owner). Code commit `01b787a42f44fa1246233c9793fcf7771b149bdd`. Draft PR, not merged.
+Patch `audit/ea38-shell-banner.patch` = origin/main..01b787a (1 commit, 4 files), SHA-256 `87c157b4633241603f442b99ca3da6b120aa354abf19f928320307cd51ec6f5a` (`git apply --check` on main: ok).
+Source: `claude/enterprise-audit` (PR #36, read only) `FINDINGS_REGISTER.md` EA-38 ("old amber `bg-warn` on the shell banner", `src/screens/Shell.tsx:95`).
+
+## Evidence
+
+| Finding | File:line before | File:line after | Test | RED | GREEN |
+|---|---|---|---|---|---|
+| EA-38 | `src/screens/Shell.tsx:71-78` (banner text), `:95` (`bg-warn ... text-warn-ink`) | `src/screens/Shell.tsx:72`, `:89`; `src/lib/shellBanner.ts` | `src/lib/shellBanner.build.test.ts` (4 behaviour checks + 2 source checks x LF and CRLF = 8) | First run: `Cannot find module './shellBanner'`. With the helper added and Shell.tsx still as on main: 4 failed, 4 passed: `expected 'import { useEffect, useState } from "…' not to match /\b(bg|text|border)-warn/` and `... to contain 'shellBanner(status)'` (LF and CRLF). | 8 passed |
+
+Colours after: posting blocked = `bg-danger text-white` (Capsule red #a3121f); clock warning or licence expiring = `border-b-2 border-primary bg-nav text-on-nav` (Deep Navy #0b1f3a, Mint #3ddc97 rule), the same classes `BackupBanner.tsx:29` already uses. No new token, no icon.
+Unchanged: banner text (tested word for word), the "Warning:" label, `role="alert"`, when the banner shows.
+Not changed (outside this item, noted for the Owner): the amber `warn` token still used on base screens: `Ti01.tsx:55,75` (low-stock and 60-day bands), `Tv01.tsx:173`, `Tp01.tsx:34`, `.tz-pill-warn`, `.tz-alert-warn` (`index.css:105,115`). Moving lists to `DataTable` (other half of EA-38) not done.
+pkr_golden.txt SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0`, unchanged vs main.
+
+## Self-review (hostile)
+- The source check is text-based; there is no rendered DOM test (a DOM test library would be a new dev dependency). The behaviour of the text and tone is tested through the pure `shellBanner` function the Shell now calls.
+- Contrast: white on #a3121f and white on #0b1f3a are both well above 4.5:1. Tailwind classes already exist in the build (used by BackupBanner).
+- When the shell reminder and the backup reminder show together, two Navy bars stack; each starts with its own label word.
+
+## Gates on 01b787a (Linux container)
+npm run lint 0; npm test 0 (50 files, 222 passed); npm run build 0; cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (363 passed, 0 failed, 11 ignored, pre-existing).
+NOT run: GitHub CI on this PR (pending at write time), a screenshot of the running app, Windows build.
+
+## Needs the Owner
+Look at the colours (red for blocked posting, Navy + Mint for reminders), decide later whether the remaining amber on base screens should also go, and merge only when CI is green.
+
 # LAST RUN: Batch B item 1, EA-15 (CI cargo audit exceptions), 14 Dec 2026
 
 Branch `claude/ea15-cargo-audit` from main `63a06bfdeb02fa36f30f7c4dfe4192072f3e8e30`. Code commit `eb9399fb3c6539807f34968716896bab5fafeed3`. Draft PR, not merged.
