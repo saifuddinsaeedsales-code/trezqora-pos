@@ -1,27 +1,3 @@
-From 9d3bdc46f353d60007b5e7817bd4ebc92affe21e Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Mon, 14 Dec 2026 06:05:00 +0000
-Subject: [PATCH] CI smoke audit: persist-credentials false; smoke check fails
- if uninstall removes shop Data/Backups; roadmap items 3 and 4 done
-
-- ci.yml: every actions/checkout sets persist-credentials: false; installer
-  job keeps contents: write (needed for the v* draft release), comment fixed.
-- installer-smoke.ps1: synthetic marker in %LOCALAPPDATA%\TREZQORA\Data and
-  \Backups before uninstall; fail if gone; remove only its own marker.
-- src/lib/ciSmoke.build.test.ts: text checks on LF and CRLF copies.
-- CLAUDE.md roadmap items 3 and 4 DONE; DECISIONS.md one line.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01UWbDVobndfaMoeGBFbV3ZK
----
- .github/scripts/installer-smoke.ps1 | 25 ++++++++++-
- .github/workflows/ci.yml            |  9 +++-
- CLAUDE.md                           |  4 +-
- DECISIONS.md                        |  1 +
- src/lib/ciSmoke.build.test.ts       | 67 +++++++++++++++++++++++++++++
- 5 files changed, 101 insertions(+), 5 deletions(-)
- create mode 100644 src/lib/ciSmoke.build.test.ts
-
 diff --git a/.github/scripts/installer-smoke.ps1 b/.github/scripts/installer-smoke.ps1
 index 49870a4..e557838 100644
 --- a/.github/scripts/installer-smoke.ps1
@@ -143,13 +119,13 @@ index 71ba791..205989d 100644
  6. FBR integration decision: FBR is an optional module; safety gates DONE (11 Dec 2026, switch-on refused until a connector exists). Building a connector is not approved.
  7. Cashier and Owner manuals, Windows test checklist
 diff --git a/DECISIONS.md b/DECISIONS.md
-index 3014152..e1e5ee2 100644
+index dc65c9a..10c2c96 100644
 --- a/DECISIONS.md
 +++ b/DECISIONS.md
-@@ -185,3 +185,4 @@
- - 2026-12 (SAP-grade item 5, Owner approval 11 Dec 2026): one shared list (`DataTable.tsx`, `lib/table.ts`): filter, click-to-sort, totals row and "Save CSV" of the rows on screen, used by TS04 invoices, TI01 stock and the TI01 expiry / blocked batch lists; it shows and exports only the rows Rust returned for the user (cost columns only for the Owner), and a CSV text cell starting with = + - @ tab or CR gets a leading apostrophe (formula-injection guard). Other lists keep their own tables for now.
- - 2026-12 (SAP-grade item 6, Owner approval 11 Dec 2026): a disabled post button now shows one short line saying what is missing (bill, customer return, shift closing, vouchers, PO save and approve, GRN, urgent GRN, supplier return, write-off, cycle-count approve), and Ctrl+S on an empty bill, an incomplete return or an incomplete closing shows that message instead of doing nothing. Display only; Rust still checks everything. TD01 already lists its problems and was left as is.
- - 2026-12 (SAP-grade item 8, Owner approval 11 Dec 2026): the screen locks itself after 5 minutes with no key, mouse or touch, through the existing lock (same as Ctrl+L, Rust `lock`); the CP-30 draft is flushed first and the open bill stays under the Lock Shield. The unused `src/screens/moduleIcon.tsx` (imported nowhere) is deleted.
+@@ -193,3 +193,4 @@
+ - 2026-12 (EA-29, EA-39): the read-only runtime verifier adds control totals: invoice and return totals (A2), document vs stock movement quantities (A4), shift expected cash (A6), GRN totals vs paid lines vs supplier ledger (A7) and ledger party links; findings are reported, nothing is changed.
+ - 2026-12 (EA-18, EA-06): MAC and row-hash compares are constant-time (`crypto::ct_eq`); the backup container is streamed in 64 KiB chunks (restore still reads the backup into memory).
+ - 2026-12 (EA-20, EA-17, EA-37): migrations 5.2.4 to 5.2.9 have tested down scripts (`migrations::rollback_last`, newest only, refused for older versions and while a bill draft exists; not wired to any screen); a test fails if a Tauri command has no session check and is not on the reviewed pre-login list; shared cases in `core/testdata/mock_parity.json` keep the DEMO mock's rounding, MRP warning and request-id rules equal to Rust.
 +- 2026-12 (CI smoke audit, Owner decision 14 Dec 2026, Option A): every `actions/checkout` sets `persist-credentials: false`, so the job token is no longer left in `.git/config` while `npm ci` and cargo build scripts run (the installer job's token can write). Permissions stay `contents: read` by default; only the installer job keeps `contents: write` (job permissions cannot depend on the ref, and tauri-action needs write to upload the draft release on `v*` tags; the token is passed to it only on a `v*` tag). The smoke script now writes a synthetic marker in `%LOCALAPPDATA%\TREZQORA\Data` and `...\Backups` before the silent uninstall and fails if either is gone afterwards (until now "data kept on uninstall" was claimed, not checked); it removes only its own marker. `src/lib/ciSmoke.build.test.ts` checks this on LF and CRLF text (the earlier draft PR #38 failed on the Windows runner because its text checks assumed LF). No new action, no dependency, no pinning, no other workflow change; the PowerShell change is proven only when the installer job runs on main.
 diff --git a/src/lib/ciSmoke.build.test.ts b/src/lib/ciSmoke.build.test.ts
 new file mode 100644
@@ -224,6 +200,3 @@ index 0000000..14a8616
 +    expect(fin).not.toMatch(/Remove-Item[^\n]*-Recurse/);
 +  });
 +});
--- 
-2.43.0
-

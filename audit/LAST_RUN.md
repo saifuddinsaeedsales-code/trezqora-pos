@@ -22,6 +22,12 @@ NOT run: Windows installer build and smoke run (runs on merge to main), workflow
 ## Needs the Owner
 Review the draft PR, close draft PR #38 as superseded, and approve the merge only when CI is green.
 
+## Update: main merged in (14 Dec 2026)
+PR #37 was merged into main (`d706af1`); main was merged into this branch (merge commit `fee988e3a43aefb6b6ff60922e07c8d625cf43ea`, no rebase, no force-push). Conflicts in `DECISIONS.md` and this file were resolved by keeping both sides (no line of either deleted; checked line by line); no code changed in the merge. The SHA-256 above is superseded.
+Patch now = `git diff origin/main..fee988e` without the two audit files (5 files, +101 -5; `git apply --check` on main `d706af1` ok): `audit/ci-smoke-audit.patch`, SHA-256 `2ee1445f1d37168150ec89f6fcecabd70515a26b836e6c90af1293cc2a12b063`.
+Gates on fee988e (Linux container): cargo fmt 0; cargo clippy --workspace --all-targets -D warnings 0; cargo test --workspace 0 (363 passed, 0 failed, 11 ignored); npm ci 0; npm run lint 0; npm test 0 (48 files, 206 passed); npm run build 0. testdata (pkr_golden.txt) identical to main.
+NOT run: Windows installer smoke run (runs on merge to main), workflow_dispatch (Owner said no), GitHub CI on this push (pending at write time).
+
 # LAST RUN: enterprise-audit fixes (no-decision findings), 12 Dec 2026
 
 Branch `claude/modest-tesla-m8o6n8`, created from `origin/main` cfb0e2f599c40ceb3cc3a281098ca1e79f6c292f (clean tree). Draft PR, not merged. `claude/enterprise-audit` was only read (`audit/enterprise/FINDINGS_REGISTER.md`). Patch and SHA-256: see the end of this file.
