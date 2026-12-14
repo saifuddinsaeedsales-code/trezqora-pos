@@ -1,3 +1,36 @@
+# LAST RUN: Batch B item 1, EA-15 (CI cargo audit exceptions), 14 Dec 2026
+
+Branch `claude/ea15-cargo-audit` from main `63a06bfdeb02fa36f30f7c4dfe4192072f3e8e30`. Code commit `eb9399fb3c6539807f34968716896bab5fafeed3`. Draft PR, not merged.
+Patch `audit/ea15-cargo-audit.patch` = origin/main..eb9399f (1 commit, 3 files), SHA-256 `82f04e1876f87b14355b3af1c68a0939df0e9b0311cc760c6a451688afd2e852` (`git apply --check` on main: ok).
+Source: `claude/enterprise-audit` (PR #36, read only) `FINDINGS_REGISTER.md` EA-15, roadmap row 3.
+
+## Evidence
+
+| Finding | File:line | Test | RED (main) | GREEN (branch) |
+|---|---|---|---|---|
+| EA-15 | `.github/workflows/ci.yml:86` | `src/lib/cargoAudit.build.test.ts` (4 checks x LF and CRLF = 8) | 6 failed, 2 passed: `expected [ 'RUSTSEC-2026-0620', …(1) ] to not include 'RUSTSEC-2026-0620'`; `expected [ 'RUSTSEC-2026-0620', …(1) ] to deeply equal []`; DECISIONS check `expected false to be true` (no EA-15 line). The 2 passes were "still runs cargo audit on Cargo.lock" (already true). | 8 passed |
+
+Exception list, before (`ci.yml:86`): `--ignore RUSTSEC-2026-0620 --ignore RUSTSEC-2026-0543`. After: none (`cargo audit --file src-tauri/Cargo.lock`).
+Why safe: cargo-audit 0.23.0 (installed in a scratch folder, the same `cargo install cargo-audit --locked` CI uses), advisory DB 1641 advisories, 14 Dec 2026, 495 crates:
+- with both ignores: exit 0, 0 vulnerabilities, 3 allowed warnings;
+- with no ignore: exit 0, 0 vulnerabilities, 4 allowed warnings. RUSTSEC-2026-0620 does not appear (only `curve25519-dalek 5.1.0` in `Cargo.lock`). RUSTSEC-2026-0543 = `chrono 0.4.45` unmaintained, "No fixed upgrade is available", warning only.
+- Other warnings seen (not changed, no bump allowed): `serde`, `serde_core`, `serde_derive` 1.0.229 marked yanked.
+Files: `.github/workflows/ci.yml` (1 line), `DECISIONS.md` (1 line appended), `src/lib/cargoAudit.build.test.ts` (new). No dependency added or bumped; `Cargo.lock`, `package-lock.json` unchanged.
+pkr_golden.txt SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0`, unchanged vs main.
+
+## Self-review (hostile)
+- The audit step still fails on any real vulnerability (default cargo audit behaviour); only the hiding of advisories was removed.
+- The test reads the files as text; it cannot prove the GitHub job result. The "no exception" check fails if anyone adds an `--ignore`, so a new exception needs a deliberate test + DECISIONS change.
+- Not done (outside this item): pinning actions to SHAs (open item, needs the Owner); `--deny warnings` not added (would fail CI on the unfixable chrono warning).
+
+## Gates on eb9399f (Linux container)
+cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (363 passed, 0 failed, 11 ignored, pre-existing); npm run lint 0; npm test 0 (49 files, 214 passed); npm run build 0.
+Note: the first clippy/test run failed (exit 101) only because this container lacked the GTK/WebKit system libraries; they were installed with apt (system packages, not project dependencies) and every gate was rerun.
+NOT run: GitHub CI on this PR (pending at write time), the CI "Dependency audit" job itself, Windows build, installer smoke.
+
+## Needs the Owner
+Approve EA-15 (no security exception; chrono warning stays visible), review the draft PR, and merge only when CI is green.
+
 # LAST RUN: CI installer smoke check audit (Option A), 14 Dec 2026
 
 Branch `claude/hopeful-volta-uuw20c` from main `cfb0e2f`. Code commit `9d3bdc46f353d60007b5e7817bd4ebc92affe21e`.
