@@ -83,7 +83,7 @@ jobs:
       - name: Cargo audit
         run: |
           cargo install cargo-audit --locked
-          cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2026-0620 --ignore RUSTSEC-2026-0543
+          cargo audit --file src-tauri/Cargo.lock
   installer:
     name: Build Windows installer (NSIS)
     needs: [verify, security]

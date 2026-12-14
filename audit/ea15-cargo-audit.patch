@@ -1,0 +1,95 @@
+From eb9399fb3c6539807f34968716896bab5fafeed3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 08:07:18 +0000
+Subject: [PATCH] EA-15: CI cargo audit runs with no security exception
+
+Remove the stale RUSTSEC-2026-0620 ignore (fixed; only curve25519-dalek 5.x
+in Cargo.lock) and the RUSTSEC-2026-0543 ignore (chrono unmaintained is a
+warning; cargo audit exits 0 without it, so it stays visible in the log).
+No dependency added or bumped. DECISIONS line and a CRLF-safe vitest guard.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqhRmXadRa6SqcMWpS
+---
+ .github/workflows/ci.yml         |  2 +-
+ DECISIONS.md                     |  1 +
+ src/lib/cargoAudit.build.test.ts | 45 ++++++++++++++++++++++++++++++++
+ 3 files changed, 47 insertions(+), 1 deletion(-)
+ create mode 100644 src/lib/cargoAudit.build.test.ts
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index e4ecfca..8b43fc5 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -83,7 +83,7 @@ jobs:
+       - name: Cargo audit
+         run: |
+           cargo install cargo-audit --locked
+-          cargo audit --file src-tauri/Cargo.lock --ignore RUSTSEC-2026-0620 --ignore RUSTSEC-2026-0543
++          cargo audit --file src-tauri/Cargo.lock
+   installer:
+     name: Build Windows installer (NSIS)
+     needs: [verify, security]
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 10c2c96..42ce844 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -194,3 +194,4 @@
+ - 2026-12 (EA-18, EA-06): MAC and row-hash compares are constant-time (`crypto::ct_eq`); the backup container is streamed in 64 KiB chunks (restore still reads the backup into memory).
+ - 2026-12 (EA-20, EA-17, EA-37): migrations 5.2.4 to 5.2.9 have tested down scripts (`migrations::rollback_last`, newest only, refused for older versions and while a bill draft exists; not wired to any screen); a test fails if a Tauri command has no session check and is not on the reviewed pre-login list; shared cases in `core/testdata/mock_parity.json` keep the DEMO mock's rounding, MRP warning and request-id rules equal to Rust.
+ - 2026-12 (CI smoke audit, Owner decision 14 Dec 2026, Option A): every `actions/checkout` sets `persist-credentials: false`, so the job token is no longer left in `.git/config` while `npm ci` and cargo build scripts run (the installer job's token can write). Permissions stay `contents: read` by default; only the installer job keeps `contents: write` (job permissions cannot depend on the ref, and tauri-action needs write to upload the draft release on `v*` tags; the token is passed to it only on a `v*` tag). The smoke script now writes a synthetic marker in `%LOCALAPPDATA%\TREZQORA\Data` and `...\Backups` before the silent uninstall and fails if either is gone afterwards (until now "data kept on uninstall" was claimed, not checked); it removes only its own marker. `src/lib/ciSmoke.build.test.ts` checks this on LF and CRLF text (the earlier draft PR #38 failed on the Windows runner because its text checks assumed LF). No new action, no dependency, no pinning, no other workflow change; the PowerShell change is proven only when the installer job runs on main.
++- 2026-12 (EA-15, Batch B item 1): the CI `cargo audit` step has no `--ignore` any more. RUSTSEC-2026-0620 is fixed (curve25519-dalek 5.x only, see Stage 3 line), so its ignore was stale. RUSTSEC-2026-0543 (chrono unmaintained, no fixed version) is a warning that does not fail `cargo audit` (exit 0 with and without the ignore, cargo-audit 0.23.0, 14 Dec 2026), so it stays visible in the CI log instead of being hidden. No dependency added or bumped. A new exception needs the Owner's approval and a line here (guard: `src/lib/cargoAudit.build.test.ts`).
+diff --git a/src/lib/cargoAudit.build.test.ts b/src/lib/cargoAudit.build.test.ts
+new file mode 100644
+index 0000000..5b0fe39
+--- /dev/null
++++ b/src/lib/cargoAudit.build.test.ts
+@@ -0,0 +1,45 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++
++// EA-15 (enterprise audit): the CI `cargo audit` step must not carry a stale or unrecorded security exception.
++// RUSTSEC-2026-0620 is fixed (DECISIONS: ed25519-dalek 3.0.0 pulls curve25519-dalek 5.x), so ignoring it would only
++// hide a regression. RUSTSEC-2026-0543 is an "unmaintained" warning for chrono; cargo audit reports it but does not
++// fail on it, so no ignore is needed and the warning stays visible in the CI log.
++// These read the files as text; every check runs on an LF and a CRLF copy (Windows CI checks out CRLF).
++const raw = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8").replace(/\r\n/g, "\n");
++const variants = (p: string): [string, string][] => {
++  const lf = raw(p);
++  return [
++    ["LF", lf],
++    ["CRLF", lf.replace(/\n/g, "\r\n")],
++  ];
++};
++const lf = (t: string) => t.replace(/\r\n/g, "\n");
++const decisions = raw("../../DECISIONS.md");
++const lock = raw("../../src-tauri/Cargo.lock");
++
++describe.each(variants("../../.github/workflows/ci.yml"))("CI cargo audit exceptions, EA-15 (%s)", (_eol, text) => {
++  const ci = lf(text);
++  const auditLines = ci.split("\n").filter((l) => /^\s*cargo audit\b/.test(l));
++  const ignored = auditLines.flatMap((l) => [...l.matchAll(/--ignore\s+(\S+)/g)].map((m) => m[1]));
++
++  it("still runs cargo audit on the app lock file", () => {
++    expect(auditLines).toHaveLength(1);
++    expect(auditLines[0]).toContain("--file src-tauri/Cargo.lock");
++  });
++
++  it("does not ignore the fixed RUSTSEC-2026-0620 (the lock has no curve25519-dalek 4.x)", () => {
++    expect(lock).not.toMatch(/name = "curve25519-dalek"\nversion = "4\./);
++    expect(ignored).not.toContain("RUSTSEC-2026-0620");
++  });
++
++  // A new exception needs the Owner's approval and a DECISIONS.md line; then this list changes on purpose.
++  it("carries no security exception at all", () => {
++    expect(ignored).toEqual([]);
++  });
++
++  it("DECISIONS.md records that the CI audit has no exception (EA-15)", () => {
++    expect(decisions.split("\n").some((l) => l.includes("EA-15") && l.includes("RUSTSEC-2026-0543"))).toBe(true);
++  });
++});
+-- 
+2.43.0
+
