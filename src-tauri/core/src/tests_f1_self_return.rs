@@ -69,9 +69,12 @@ fn f1_other_returns_keep_the_stage4_rule() {
     assert_eq!(q(&f, "SELECT approved_by FROM customer_returns ORDER BY id DESC LIMIT 1"), c.id);
     // Someone else's invoice, CASH refund: self-approved as before (the Owner decision covers own invoices only).
     let m = q(&f, "SELECT id FROM medicines WHERE brand_name = 'Selfol'");
+    crate::tests_stage4::hand_over(&f, &c);
     open(&f, &f.owner);
     let other = sell(&f, &f.owner, sale(vec![line(m, 2)])).unwrap();
     let other_item = q(&f, &format!("SELECT id FROM sales_items WHERE invoice_id = {}", other.invoice_id));
+    crate::tests_stage4::hand_over(&f, &f.owner);
+    open(&f, &c);
     custret::post(&f.ctx, &c, &ret(&other.invoice_number, other_item, "CASH", ""), &f.now()).unwrap();
     assert_eq!(q(&f, "SELECT approved_by FROM customer_returns ORDER BY id DESC LIMIT 1"), c.id);
     assert_eq!(approvals(&f), 0);

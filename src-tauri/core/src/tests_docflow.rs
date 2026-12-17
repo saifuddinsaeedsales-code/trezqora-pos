@@ -207,6 +207,7 @@ fn docflow_checks_rights_in_rust_and_never_walks_through_a_hidden_document() {
         docflow::related(&f.ctx, &seller, "INVOICE", &d.inv),
         Err(CoreError::Forbidden(_))
     ));
+    crate::tests_stage4::hand_over(&f, &f.owner);
     open(&f, &seller);
     let own = sell(&f, &seller, sale(vec![line(q(&f, "SELECT min(id) FROM medicines"), 1)])).unwrap();
     let fl = docflow::related(&f.ctx, &seller, "INVOICE", &own.invoice_number).unwrap();

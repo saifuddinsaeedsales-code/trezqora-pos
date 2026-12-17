@@ -130,6 +130,7 @@ pub fn run() {
             commands::cret_lookup,
             commands::cret_post,
             commands::shift_close,
+            commands::shift_force_close,
             commands::shift_report,
             commands::shift_list,
             commands::fin_post_voucher,

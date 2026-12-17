@@ -171,6 +171,16 @@ interface Shift { id: number; cashierId: number; openedAt: string; openingFloatP
 const SHIFTS: Shift[] = [];
 const openShift = () => SHIFTS.find((s) => s.cashierId === me().id && !s.closedAt) ?? null;
 const requireShift = () => openShift() ?? fail("Open your shift in TS01 first");
+/** Locks a shift with the declarations (blind: no expected totals in the result). */
+function closeShift(s: Shift, input: unknown) {
+  const i = input as { denominations: Record<string, number>; declaredCreditPaisa: number; declaredExpensesPaisa: number; declaredCardPaisa: number; declaredBankOnlinePaisa: number };
+  for (const k of Object.keys(i.denominations)) if (!DENOMS.includes(Number(k))) fail(`Rs ${k} is not a Pakistani note or coin`);
+  const cash = Object.entries(i.denominations).reduce((t, [k, n]) => t + Number(k) * 100 * n, 0);
+  s.closedAt = nowText();
+  s.declared = { CASH: cash, CREDIT: i.declaredCreditPaisa, EXPENSES: i.declaredExpensesPaisa, CARD: i.declaredCardPaisa, BANK_ONLINE: i.declaredBankOnlinePaisa };
+  s.denominationsJson = JSON.stringify(i.denominations);
+  return { shiftId: s.id, closedAt: s.closedAt as string, declaredCashPaisa: cash, declaredCreditPaisa: i.declaredCreditPaisa, declaredExpensesPaisa: i.declaredExpensesPaisa, declaredCardPaisa: i.declaredCardPaisa, declaredBankOnlinePaisa: i.declaredBankOnlinePaisa, headHash: "DEMO0000000000000000000000000000", anchorsRecorded: 0 };
+}
 const shiftView = (s: Shift | null) => (s ? { id: s.id, cashierId: s.cashierId, openedAt: s.openedAt, openingFloatPaisa: s.openingFloatPaisa } : null);
 
 interface InvItem { salesItemId: number; medicineId: number; label: string; soldEa: number; returnedEa: number; lineTotalPaisa: number; refundedPaisa: number; picks: { batchId: number; qty: number }[] }
@@ -598,6 +608,12 @@ const handlers: Record<string, (a: Args) => unknown> = {
   shift_open: (a) => {
     need("pos_sale", "pos_return");
     if (openShift()) fail("you already have an open shift");
+    // EA-08: one drawer, one shift (like Rust `shift::open`).
+    const other = SHIFTS.find((x) => !x.closedAt);
+    if (other) {
+      const name = USERS.find((u) => u.id === other.cashierId)?.fullName ?? "?";
+      fail(`${name}'s shift SHIFT-${other.id} is still open on this counter (one drawer, one shift); ${name} closes it first (blind closing), or the Owner closes it for them in TF01 Shift reports`);
+    }
     const s: Shift = { id: next("shift"), cashierId: me().id, openedAt: nowText(), openingFloatPaisa: Number(a.openingFloatPaisa ?? 0), closedAt: null, declared: null, denominationsJson: "{}" };
     SHIFTS.push(s);
     return shiftView(s);
@@ -712,15 +728,16 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
 
   // TF01
-  shift_close: (a) => {
-    const s = requireShift();
-    const i = a.input as { denominations: Record<string, number>; declaredCreditPaisa: number; declaredExpensesPaisa: number; declaredCardPaisa: number; declaredBankOnlinePaisa: number };
-    for (const k of Object.keys(i.denominations)) if (!DENOMS.includes(Number(k))) fail(`Rs ${k} is not a Pakistani note or coin`);
-    const cash = Object.entries(i.denominations).reduce((t, [k, n]) => t + Number(k) * 100 * n, 0);
-    s.closedAt = nowText();
-    s.declared = { CASH: cash, CREDIT: i.declaredCreditPaisa, EXPENSES: i.declaredExpensesPaisa, CARD: i.declaredCardPaisa, BANK_ONLINE: i.declaredBankOnlinePaisa };
-    s.denominationsJson = JSON.stringify(i.denominations);
-    return { shiftId: s.id, closedAt: s.closedAt, declaredCashPaisa: cash, declaredCreditPaisa: i.declaredCreditPaisa, declaredExpensesPaisa: i.declaredExpensesPaisa, declaredCardPaisa: i.declaredCardPaisa, declaredBankOnlinePaisa: i.declaredBankOnlinePaisa, headHash: "DEMO0000000000000000000000000000", anchorsRecorded: 0 };
+  shift_close: (a) => closeShift(requireShift(), a.input),
+  // EA-09: the Owner closes a cashier's abandoned shift (Owner PIN + reason), like Rust `shift::force_close`.
+  shift_force_close: (a) => {
+    ownerOnly();
+    if (String(a.reason ?? "").trim() === "") fail("enter the reason for closing this shift for the cashier");
+    const s = SHIFTS.find((x) => x.id === Number(a.shiftId)) ?? fail("shift not found");
+    if (s.closedAt) fail("this shift is already closed");
+    if (s.cashierId === me().id) fail("this is your own shift; close it in TF01 Blind closing");
+    checkPin(a.ownerPin);
+    return closeShift(s, a.input);
   },
   shift_report: (a) => {
     ownerOnly();
