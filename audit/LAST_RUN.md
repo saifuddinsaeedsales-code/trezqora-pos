@@ -1,3 +1,40 @@
+# LAST RUN: Batch B item 5, EA-10 (supplier invoice number required; repeat needs the Owner PIN), 17 Dec 2026
+
+Branch `claude/ea10-supplier-invoice` from main `a2fe3f8` (PR #43 merged by the Owner). Code commit `cc86e68eea8d67c641c21de54fd288df34aa2f76`. Draft PR, not merged.
+Patch `audit/ea10-supplier-invoice.patch` = origin/main..cc86e68 (1 commit, 13 files, +456 -29), SHA-256 `63582bad9c30fbdc025bdb4c3ac42e545dfca5c09d6a2c3ad12306312158483c` (`git apply --check` on main: ok).
+Source: `claude/enterprise-audit` (PR #36, read only) EA-10: supplier invoice number optional and never checked for repeats (`core/src/grn.rs:347` before: `clean_text(&input.supplier_invoice_no, 60, ...)`, blank allowed; `schema.sql:295` `supplier_invoice_no TEXT NOT NULL DEFAULT ''`).
+
+## Reading of the request
+- Required on every GRN posted from TM01: PO receive and urgent receive (the register spoke of paid GRNs; the Batch B prompt says GRN). Opening-stock GRNs written by the importer are not touched.
+- Repeat = same supplier + same number, spaces around it and letter case ignored; blank numbers on older GRNs never match. The same number from another supplier is fine.
+- The Owner PIN is asked for a repeat even when the Owner is posting (one rule for everyone).
+- No migration and no unique index: older GRNs with blank or repeated numbers stay valid (test proves the chain still verifies).
+
+## Evidence
+
+| Finding | File:line before | After | Test | RED | GREEN |
+|---|---|---|---|---|---|
+| EA-10 core | `core/src/grn.rs:335-347` (`post_inner`, optional invoice), `grn.rs:~499` (`post_urgent`) | `grn.rs` `required_invoice`, `duplicate_invoice`, `approve_repeat` (Owner PIN in its own step, `OWNER_APPROVAL` `GRN_DUPLICATE_INVOICE`), `post_with_invoice_override`, `post_urgent_with_invoice_override`; `post_inner` refuses the repeat and logs `GRN_DUPLICATE_INVOICE_ACCEPTED`; urgent checks before its own Owner PIN step and leaves no URGENT PO behind | `tests_ea10_supplier_invoice` (4): blank refused; repeat refused for a cashier with the earlier GRN named; empty PIN = same refusal; wrong PIN = `Auth` and failed attempt kept; Owner PIN accepts, both audit rows; urgent receive refused and override works; older blank GRNs stay valid | 3 failed: blank invoice posted (`unwrap_err` on Ok), repeat posted, `post_urgent(..).is_err()` false; later step: 2 failed because an empty PIN gave "enter the Owner PIN..." instead of the refusal naming the earlier GRN | 4 passed |
+| EA-10 command | `src-tauri/src/commands.rs:716` `grn_post`, `:731` `grn_post_urgent` | optional `invoice_override_pin`; always goes through the override functions (perms re-checked in Rust first) | covered by the core tests above | - | - |
+| EA-10 UI + mock | `src/screens/Tm01.tsx` Receive/Urgent (invoice optional), `src/lib/tp.ts:76-77`, `src/lib/mock.ts:364` | Post blocked until the number is typed; after a repeat refusal an "Owner PIN to accept this repeated invoice" box appears; changing the number or supplier clears it; `isRepeatInvoiceError`; mock follows the rule | `src/lib/supplierInvoice.build.test.ts` (1 mock + 2 source x LF/CRLF = 5) | 5 failed: mock posted a blank invoice; source matches 0 | 5 passed |
+
+Fixtures changed (test data only, no assertion changed): GRNs in `tests_stage4.rs` (`TEST-SI-<id>`), `tests_perf_scale.rs` (`PERF-SI-<id>`), `tests_stage3.rs` receive helper (`INV-9-<n>`), `core/tests/r2b0_pkr_baseline.rs` (`PKR-SI-<id>`) now give a unique supplier invoice number.
+pkr_golden.txt SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0`, unchanged vs main.
+
+## Self-review (hostile)
+- Every path still checks `tm_grn` in Rust before anything else; the Owner PIN goes through `approve_with_owner_pin` (lockout counting, audit) before the posting transaction, so a wrong PIN survives the rollback.
+- If the Owner PIN is right but the GRN is then refused for another reason (bad line), the `OWNER_APPROVAL` row stays and no GRN is written; same pattern as urgent PO approval.
+- Letter-case match uses SQLite `upper()`, ASCII only; Urdu text in invoice numbers is compared exactly.
+- Existing duplicates on old GRNs: a new GRN that repeats one of them also needs the Owner PIN (intended).
+- The DEMO mock has no urgent-receive command (unchanged).
+
+## Gates on cc86e68 (Linux container)
+npm run lint 0; npm test 0 (53 files, 236 passed); npm run build 0; cargo fmt --all -- --check 0 (after one `cargo fmt` run on the new code); cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (374 passed, 0 failed, 11 ignored, pre-existing).
+NOT run: GitHub CI on this PR (pending at write time), a screenshot of TM01, Windows build, an upgrade of a real installed database.
+
+## Needs the Owner
+Confirm: required on urgent receives too, and the Owner PIN even when the Owner posts. Merge only when CI is green.
+
 # LAST RUN: Batch B item 4, EA-24 (optional near-expiry sale block), 14 Dec 2026
 
 Branch `claude/ea24-near-expiry-block` from main `7f6812b` (PR #42 merged by the Owner). Code commit `a3537a486bbe49ec3793c2e6336e65f9ee3d7b3e`. Draft PR, not merged.

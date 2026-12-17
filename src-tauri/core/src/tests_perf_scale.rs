@@ -375,7 +375,8 @@ fn perf_scale_counter_and_back_office() {
             owner,
             &GrnInput {
                 po_id: p.id,
-                supplier_invoice_no: String::new(),
+                // EA-10: required and unique per supplier.
+                supplier_invoice_no: format!("PERF-SI-{}", p.id),
                 lines,
             },
             &now,

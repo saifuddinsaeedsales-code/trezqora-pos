@@ -72,9 +72,15 @@ export const tp = {
   pendingShares: () => invoke<PendingShare[]>("po_pending_shares"),
 };
 
+/** EA-10: the refusal Rust (and the mock) give for a supplier invoice number already on a GRN of the same supplier. */
+export function isRepeatInvoiceError(msg: string): boolean {
+  return msg.includes("the Owner PIN can accept the repeat");
+}
+
 export const tm = {
-  post: (input: GrnInput) => invoke<GrnResult>("grn_post", { input }),
-  postUrgent: (input: UrgentInput) => invoke<GrnResult>("grn_post_urgent", { input }),
+  /** EA-10: `invoiceOverridePin` = the Owner PIN that accepts a repeated supplier invoice number (only after a refusal). */
+  post: (input: GrnInput, invoiceOverridePin = "") => invoke<GrnResult>("grn_post", { input, invoiceOverridePin }),
+  postUrgent: (input: UrgentInput, invoiceOverridePin = "") => invoke<GrnResult>("grn_post_urgent", { input, invoiceOverridePin }),
   /** EA-35: warnings for an MRP far from the medicine's last batch (never blocks the GRN). */
   mrpCheck: (lines: { medicineId: number; mrpPerEaPaisa: number }[]) => invoke<string[]>("grn_mrp_check", { lines }),
   get: (number: string) => invoke<GrnView>("grn_get", { number }),
