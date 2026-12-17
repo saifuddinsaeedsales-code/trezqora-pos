@@ -53,6 +53,7 @@ pub fn run() {
             settings_cmd::settings_set_backup,
             settings_cmd::settings_set_fbr_pos_id,
             settings_cmd::settings_set_supplier_return_limit,
+            settings_cmd::settings_set_near_expiry_block,
             settings_cmd::settings_set_timezone,
             settings_cmd::settings_test_backup,
             settings_cmd::settings_test_print,

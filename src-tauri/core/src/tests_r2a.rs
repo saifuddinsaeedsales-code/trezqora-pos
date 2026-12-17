@@ -968,7 +968,7 @@ fn r2a_migration_526_is_additive_verified_backed_up_rolls_back_and_reapplies_on_
     })
     .unwrap();
     assert!(called.get(), "a verified safety copy is taken before the upgrade");
-    assert_eq!(applied, vec!["5.2.6", "5.2.7", "5.2.8", "5.2.9"]);
+    assert_eq!(applied, vec!["5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]);
     assert!(has_table(&old, NEW_TABLE));
     // Data untouched; the new table starts empty.
     let counts = |c: &rusqlite::Connection| -> (i64, i64, i64) {

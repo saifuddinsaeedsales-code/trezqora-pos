@@ -20,6 +20,7 @@ const M0007: &str = include_str!("../migrations/0007_entitlements.sql");
 const M0008: &str = include_str!("../migrations/0008_immutability_guards.sql");
 const M0009: &str = include_str!("../migrations/0009_supplier_return_pin_limit.sql");
 const M0010: &str = include_str!("../migrations/0010_sale_post_requests.sql");
+const M0011: &str = include_str!("../migrations/0011_near_expiry_block.sql");
 
 /// EA-20: scripted rollbacks, one per additive migration (`migrations/down/`). Migrations 5.2.0 to 5.2.3 have none on
 /// purpose: rolling them back would destroy the chain secret, LAN sync capture, held sync rows or chain heads.
@@ -31,6 +32,7 @@ fn down_sql(version: &str) -> Option<&'static str> {
         "5.2.7" => include_str!("../migrations/down/0008_immutability_guards.down.sql"),
         "5.2.8" => include_str!("../migrations/down/0009_supplier_return_pin_limit.down.sql"),
         "5.2.9" => include_str!("../migrations/down/0010_sale_post_requests.down.sql"),
+        "5.2.10" => include_str!("../migrations/down/0011_near_expiry_block.down.sql"),
         _ => return None,
     })
 }
@@ -91,6 +93,11 @@ pub fn all() -> Vec<Migration> {
             version: "5.2.9",
             description: "EA-07: one post per bill request id (sale idempotency)",
             sql: M0010.to_string(),
+        },
+        Migration {
+            version: "5.2.10",
+            description: "EA-24: optional block of near-expiry sales (app_settings column)",
+            sql: M0011.to_string(),
         },
     ]
 }

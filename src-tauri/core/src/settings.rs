@@ -53,6 +53,8 @@ pub struct SettingsView {
     pub data_dir: String,
     /// F4: a non-Owner's supplier return above this paid value (paisa) needs the Owner PIN. This counter only.
     pub supplier_return_pin_above_paisa: i64,
+    /// EA-24: when true the POS also refuses stock with 30 days or less to expiry. Default false. This counter only.
+    pub block_near_expiry_sale: bool,
 }
 
 fn keep_auth(e: &CoreError) -> bool {
@@ -197,7 +199,8 @@ pub fn get(ctx: &CoreContext, u: &AuthUser) -> Result<SettingsView> {
     perms::owner(u, "settings")?;
     let v = ctx.conn.query_row(
         "SELECT printer_name, printer_connection, printer_address, paper_width_mm, backup_local_dir, backup_usb_drive,
-                backup_sync_folder, fbr_pos_id, fbr_pos_enabled, timezone, supplier_return_pin_above_paisa
+                backup_sync_folder, fbr_pos_id, fbr_pos_enabled, timezone, supplier_return_pin_above_paisa,
+                block_near_expiry_sale
          FROM app_settings WHERE id = 1",
         [],
         |r| {
@@ -222,6 +225,7 @@ pub fn get(ctx: &CoreContext, u: &AuthUser) -> Result<SettingsView> {
                 default_backup_dir: String::new(),
                 data_dir: String::new(),
                 supplier_return_pin_above_paisa: r.get(10)?,
+                block_near_expiry_sale: r.get::<_, i64>(11)? == 1,
             })
         },
     )?;
@@ -314,6 +318,32 @@ pub fn set_supplier_return_pin_limit(ctx: &CoreContext, u: &AuthUser, owner_pin:
             Some(u.id),
             &ctx.env.counter_code,
             &format!("{old} -> {paisa} paisa"),
+            now,
+        )?;
+        Ok(())
+    })?;
+    get(ctx, u)
+}
+
+/// EA-24: switches the optional block of near-expiry sales (30 days or less left) on or off for this counter. Owner +
+/// Owner PIN, audit-logged with the old and new state. FEFO and the hard block of expired batches do not change.
+pub fn set_near_expiry_block(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, on: bool, now: &str) -> Result<SettingsView> {
+    owner_pin_local(ctx, u, owner_pin, "SETTINGS_NEAR_EXPIRY_BLOCK_SET", now, || {
+        let old: i64 = ctx
+            .conn
+            .query_row("SELECT block_near_expiry_sale FROM app_settings WHERE id = 1", [], |r| r.get(0))?;
+        ctx.conn.execute(
+            "UPDATE app_settings SET block_near_expiry_sale = ?1 WHERE id = 1",
+            params![i64::from(on)],
+        )?;
+        let word = |b: bool| if b { "ON" } else { "OFF" };
+        audit::log(
+            &ctx.conn,
+            &ctx.env,
+            "SETTINGS_NEAR_EXPIRY_BLOCK_SET",
+            Some(u.id),
+            &ctx.env.counter_code,
+            &format!("{} -> {}", word(old == 1), word(on)),
             now,
         )?;
         Ok(())

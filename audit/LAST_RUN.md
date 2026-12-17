@@ -1,3 +1,37 @@
+# LAST RUN: Batch B item 4, EA-24 (optional near-expiry sale block), 14 Dec 2026
+
+Branch `claude/ea24-near-expiry-block` from main `7f6812b` (PR #42 merged by the Owner). Code commit `a3537a486bbe49ec3793c2e6336e65f9ee3d7b3e`. Draft PR, not merged.
+Patch `audit/ea24-near-expiry-block.patch` = origin/main..a3537a4 (1 commit, 22 files, +319 -34), SHA-256 `ccb19dfd131adee6cc763bfff8e221da83b720c5055c3c63143716ac628331c4` (`git apply --check` on main: ok).
+Source: `claude/enterprise-audit` (PR #36, read only) EA-24: "A pack can be sold on its expiry date; no minimum remaining shelf life" (`core/src/pos.rs:205`, DECISIONS line 51).
+
+## Reading of the request
+"Screen warning level" = the existing near-expiry warning on screen: 30 days or less left (TX01 "Near expiry (30 days)" `src/screens/Tx01.tsx`, `tx01_summary` `+30 days` `src-tauri/src/commands.rs:222`, TI02 red band `src/lib/ti.ts:53`). Fixed constant `expiry::NEAR_EXPIRY_WARN_DAYS = 30`, not a setting (configurable thresholds are deferred, decision 12).
+
+## Evidence
+
+| Finding | File:line before | After | Test | RED | GREEN |
+|---|---|---|---|---|---|
+| EA-24 core | `core/src/pos.rs:205-210` (FEFO `expiry_date >= today`), `pos.rs:431-437` (settings) | `pos.rs` `sell_from` + `settings` (3 flags), FEFO takes `min_expiry`; `core/src/settings.rs` `set_near_expiry_block` + view field; `core/src/expiry.rs` constant; migration `0011_near_expiry_block.sql` (5.2.10) + down | `tests_ea24_near_expiry` (4): default OFF and level 30; Owner + PIN only, audited "OFF -> ON" / "ON -> OFF"; ON: 10 and 30 days not sold, 31 days and later sold in FEFO order (paid before FOC), shortage message names near-expiry; expired blocked in both modes | compile errors E0425 `set_near_expiry_block`, `NEAR_EXPIRY_WARN_DAYS`; E0609 `block_near_expiry_sale` (feature missing) | 4 passed |
+| EA-24 UI + mock | `src/screens/Settings.tsx` (no switch), `src/lib/mock.ts:108-110` | Settings "Near-expiry sales" section (Owner PIN), `settingsApi.setNearExpiryBlock`, command `settings_set_near_expiry_block`, mock follows the rule | `src/lib/nearExpiry.build.test.ts` (1 mock + 1 source x LF/CRLF = 3) | 3 failed: `expected undefined to be false`; `expected -1 to be greater than 0` | 3 passed |
+
+Migration tests extended (nothing removed): every list of applied versions gets "5.2.10"; EA-20 rollback steps get ("5.2.10", "5.2.9"). Two test helpers (`tests_audit.rs` `versions`, `tests_stage6.rs` `versions`) now sort by `rowid` (application order) instead of text, because a text sort puts "5.2.10" between "5.2.1" and "5.2.2"; the expected lists are unchanged apart from the new entry. Production code does not depend on version text order (`migrations.rs` uses the `all()` list order).
+pkr_golden.txt SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0`, unchanged vs main (all of `core/testdata` unchanged).
+
+## Self-review (hostile)
+- Default OFF: with the column at 0, `sell_from` returns `today`, the exact value FEFO used before; all existing sale tests pass unchanged.
+- Only the minimum expiry changes; the FEFO `ORDER BY expiry_date, is_foc, id` and the `batch_status = 'ACTIVE'` filter are untouched.
+- This counter only (not synced by LAN): with two counters the Owner must switch it on each counter. Making it shop-wide needs a sync trigger change (not done).
+- Stock-on-hand and Auto-PO figures still count near-expiry stock as sellable when the block is ON (unchanged screens).
+- The Settings text test cannot prove the screen renders; no screenshot taken.
+
+## Gates on a3537a4 (Linux container)
+npm run lint 0; npm test 0 (52 files, 231 passed); npm run build 0; cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (370 passed, 0 failed, 11 ignored, pre-existing).
+Intermediate run (before extending the migration lists): cargo test 101 with 8 migration-list tests failing only because 5.2.10 was new; fixed as above and rerun.
+NOT run: GitHub CI on this PR (pending at write time), a screenshot of TV09, Windows build, two-counter LAN check, an upgrade of a real installed database.
+
+## Needs the Owner
+Confirm the reading (30-day screen warning level), whether it should be shop-wide instead of per counter, and merge only when CI is green.
+
 # LAST RUN: Batch B item 3, EA-33 (cashier PIN lockout alert), 14 Dec 2026
 
 Branch `claude/ea33-pin-lockout-alert` from main `21822e8` (PR #41 merged by the Owner). Code commit `1f4d4fa4acaea671917419251d4bc1a7034487e6`. Draft PR, not merged.

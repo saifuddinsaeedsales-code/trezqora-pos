@@ -969,7 +969,8 @@ fn old_db(path: &std::path::Path) -> rusqlite::Connection {
 }
 
 fn versions(conn: &rusqlite::Connection) -> Vec<String> {
-    let mut st = conn.prepare("SELECT version FROM schema_migrations ORDER BY version").unwrap();
+    // Application order (rowid): a text sort would put "5.2.10" before "5.2.2".
+    let mut st = conn.prepare("SELECT version FROM schema_migrations ORDER BY rowid").unwrap();
     let r = st.query_map([], |r| r.get(0)).unwrap();
     r.map(|x| x.unwrap()).collect()
 }
@@ -981,7 +982,7 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
     let applied = migrations::run(&mut fresh, &|| panic!("a fresh database needs no backup")).unwrap();
     assert_eq!(
         applied,
-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
+        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]
     );
     assert_eq!(
         fresh
@@ -1004,11 +1005,11 @@ fn sync_migration_on_fresh_and_upgraded_databases_with_backup_and_rollback() {
     assert!(called.get());
     assert_eq!(
         applied,
-        vec!["5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
+        vec!["5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]
     );
     assert_eq!(
         versions(&old),
-        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9"]
+        vec!["5.2.0", "5.2.1", "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6", "5.2.7", "5.2.8", "5.2.9", "5.2.10"]
     );
     assert_eq!(
         old.query_row("SELECT username FROM users WHERE id = 1", [], |r| r.get::<_, String>(0))

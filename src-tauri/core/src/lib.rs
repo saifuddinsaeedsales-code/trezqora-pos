@@ -91,6 +91,8 @@ mod tests_ea19_newer_db;
 #[cfg(test)]
 mod tests_ea20_rollback;
 #[cfg(test)]
+mod tests_ea24_near_expiry;
+#[cfg(test)]
 mod tests_ea30_prelogin_restore;
 #[cfg(test)]
 mod tests_ea33_pin_alert;
