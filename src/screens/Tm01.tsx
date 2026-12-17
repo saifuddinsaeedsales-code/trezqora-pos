@@ -3,7 +3,7 @@ import { fmtShop } from "../lib/shopday";
 import { message } from "../lib/api";
 import { formatPaisa, td } from "../lib/td";
 import {
-  eaLabel, expiryLooksValid, isColdChain, openQty, rupeesToPaisa, tm, toEa, tp,
+  eaLabel, expiryLooksValid, isColdChain, isRepeatInvoiceError, openQty, rupeesToPaisa, tm, toEa, tp,
   type Claim, type GrnResult, type GrnView, type Po, type RecalledBatch, type StockBatch, type Supplier,
 } from "../lib/tp";
 import { useApp } from "../store/app";
@@ -107,6 +107,9 @@ function Receive({ onError }: ErrProps) {
   const [pos, setPos] = useState<Po[]>([]);
   const [po, setPo] = useState<Po | null>(null);
   const [invoice, setInvoice] = useState("");
+  // EA-10: set when Rust refused a repeated supplier invoice number; only then is the Owner PIN asked for.
+  const [repeat, setRepeat] = useState(false);
+  const [repeatPin, setRepeatPin] = useState("");
   const [rows, setRows] = useState<RecvRow[]>([]);
   const [done, setDone] = useState<GrnResult | null>(null);
   const load = useCallback(async () => {
@@ -114,7 +117,7 @@ function Receive({ onError }: ErrProps) {
   }, [onError]);
   useEffect(() => { void load(); }, [load]);
 
-  function pick(p: Po) { setPo(p); setInvoice(""); setDone(null); setRows(p.items.filter((l) => openQty(l).paid + openQty(l).foc > 0).map((l) => blankRow(l.id))); }
+  function pick(p: Po) { setPo(p); setInvoice(""); setRepeat(false); setRepeatPin(""); setDone(null); setRows(p.items.filter((l) => openQty(l).paid + openQty(l).foc > 0).map((l) => blankRow(l.id))); }
   const item = (ref: number) => po?.items.find((l) => l.id === ref);
   const set = (key: number) => (k: keyof RecvRow, v: string) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, [k]: v } : r)));
   const filled = rows.filter((r) => r.batch || r.boxes || r.loose || r.foc);
@@ -125,12 +128,14 @@ function Receive({ onError }: ErrProps) {
     const o = openQty(l);
     return mine.reduce((a, x) => a + x.p.paid, 0) > o.paid || mine.reduce((a, x) => a + x.p.foc, 0) > o.foc;
   }) ?? [];
-  const ok = !!po && filled.length > 0 && parsed.every((p) => p.problems.length === 0) && over.length === 0;
+  const ok = !!po && invoice.trim() !== "" && filled.length > 0 && parsed.every((p) => p.problems.length === 0) && over.length === 0 && (!repeat || repeatPin !== "");
   const why = ok ? "" : whyBlocked([
     [!po, "Choose an approved PO."],
+    [invoice.trim() === "", "Enter the supplier invoice number."],
     [filled.length === 0, "Fill at least one row."],
     [parsed.some((p) => p.problems.length > 0), `Fix the row: ${parsed.flatMap((p) => p.problems)[0] ?? ""}`],
     [over.length > 0, "A row is more than the open quantity."],
+    [repeat && repeatPin === "", "This invoice number is already on a GRN: check the bill, or the Owner enters the PIN."],
   ]);
   useUnsaved("GRN", !!po && (invoice.trim() !== "" || rows.some((r) => [r.batch, r.expiry, r.serial, r.boxes, r.loose, r.foc, r.cost, r.mrp].some((v) => v !== ""))));
 
@@ -143,9 +148,9 @@ function Receive({ onError }: ErrProps) {
           poItemId: row.ref, batchNumber: row.batch.trim(), expiry: row.expiry.trim(), drapSerial: row.serial.trim(),
           receivedEa: parsed[i].paid, receivedFocEa: parsed[i].foc, costPerEaPaisa: parsed[i].cost, mrpPerEaPaisa: parsed[i].mrp,
         })),
-      });
-      setDone(r); setPo(null); setRows([]); onError(""); await load();
-    } catch (e) { onError(message(e)); }
+      }, repeat ? repeatPin : "");
+      setDone(r); setPo(null); setRows([]); setRepeat(false); setRepeatPin(""); onError(""); await load();
+    } catch (e) { const msg = message(e); if (isRepeatInvoiceError(msg)) setRepeat(true); setRepeatPin(""); onError(msg); }
   }
 
   return (
@@ -164,7 +169,7 @@ function Receive({ onError }: ErrProps) {
           <div className="tz-section">
             <div className="mb-2 flex items-center gap-2">
               <b>Receive {po.poNumber}</b> <span className="text-muted">{po.supplierName}</span>
-              <input className={`${input} ml-auto w-48`} value={invoice} onChange={(e) => setInvoice(e.target.value)} placeholder="Supplier invoice no." />
+              <input className={`${input} ml-auto w-48`} value={invoice} onChange={(e) => { setInvoice(e.target.value); setRepeat(false); setRepeatPin(""); }} placeholder="Supplier invoice no." aria-label="Supplier invoice no." />
             </div>
             <table className="tz-table">
               <thead><tr><th>Item / open qty</th>{<RowHead />}</tr></thead>
@@ -191,6 +196,7 @@ function Receive({ onError }: ErrProps) {
             {over.length > 0 && <p className="mt-2 text-xs text-danger">More than the open quantity for: {over.map((l) => l.brandName).join(", ")}</p>}
             <p className="mt-2 text-xs text-muted">Leave a row empty to skip it. FOC goes into its own zero-cost batch. A different cost or MRP makes a new batch.</p>
             <MrpWarnings lines={filled.map((r, i) => ({ medicineId: item(r.ref)?.medicineId ?? 0, mrpPerEaPaisa: parsed[i].mrp }))} />
+            {repeat && <div className="mt-2 flex items-center gap-2"><span className="text-xs">Owner PIN to accept this repeated invoice</span><PinBox pin={repeatPin} setPin={setRepeatPin} /></div>}
             <Why text={why} />
             <button className={`${btn} mt-2`} disabled={!ok} onClick={() => void post()}>Post GRN</button>
           </div>
@@ -206,6 +212,8 @@ function Urgent({ onError }: ErrProps) {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [supplierId, setSupplierId] = useState(0);
   const [invoice, setInvoice] = useState("");
+  const [repeat, setRepeat] = useState(false);
+  const [repeatPin, setRepeatPin] = useState("");
   const [rows, setRows] = useState<UrgentRow[]>([]);
   const [done, setDone] = useState<GrnResult | null>(null);
   const isOwner = useApp((s) => s.status?.user?.role === "OWNER");
@@ -216,12 +224,14 @@ function Urgent({ onError }: ErrProps) {
     catch (e) { onError(message(e)); }
   }
   const parsed = rows.map((r) => parseRow(r, r.eaPerBox));
-  const ok = supplierId > 0 && rows.length > 0 && parsed.every((p) => p.problems.length === 0) && (isOwner || pin !== "");
+  const ok = supplierId > 0 && invoice.trim() !== "" && rows.length > 0 && parsed.every((p) => p.problems.length === 0) && (isOwner || pin !== "") && (!repeat || repeatPin !== "");
   const why = ok ? "" : whyBlocked([
     [supplierId <= 0, "Choose a supplier."],
+    [invoice.trim() === "", "Enter the supplier invoice number."],
     [rows.length === 0, "Add at least one medicine."],
     [parsed.some((p) => p.problems.length > 0), `Fix the row: ${parsed.flatMap((p) => p.problems)[0] ?? ""}`],
     [!isOwner && pin === "", "Enter the Owner PIN."],
+    [repeat && repeatPin === "", "This invoice number is already on a GRN: check the bill, or the Owner enters the PIN."],
   ]);
   useUnsaved("urgent GRN", rows.length > 0 || invoice.trim() !== "");
   async function post() {
@@ -233,19 +243,19 @@ function Urgent({ onError }: ErrProps) {
           receivedEa: parsed[i].paid, receivedFocEa: parsed[i].foc, costPerEaPaisa: parsed[i].cost, mrpPerEaPaisa: parsed[i].mrp,
         })),
         ownerPin: isOwner ? "" : pin,
-      });
-      setDone(r); setRows([]); setInvoice(""); setPin(""); onError("");
-    } catch (e) { setPin(""); onError(message(e)); }
+      }, repeat ? repeatPin : "");
+      setDone(r); setRows([]); setInvoice(""); setPin(""); setRepeat(false); setRepeatPin(""); onError("");
+    } catch (e) { const msg = message(e); if (isRepeatInvoiceError(msg)) setRepeat(true); setPin(""); setRepeatPin(""); onError(msg); }
   }
   return (
     <div className="tz-section text-sm">
       <p className="mb-2 text-muted">{isOwner ? "For stock that arrives without a PO. An URGENT PO is created and approved in your name, then received. It is recorded in the audit log." : "For stock that arrives without a PO. An URGENT PO is created, approved with the Owner PIN, then received. It is recorded in the audit log."}</p>
       <div className="mb-2 flex gap-2">
-        <select className={input} value={supplierId} onChange={(e) => setSupplierId(Number(e.target.value))}>
+        <select className={input} value={supplierId} onChange={(e) => { setSupplierId(Number(e.target.value)); setRepeat(false); setRepeatPin(""); }}>
           <option value={0}>Choose supplier…</option>
           {suppliers.filter((s) => s.isActive).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
         </select>
-        <input className={`${input} w-48`} value={invoice} onChange={(e) => setInvoice(e.target.value)} placeholder="Supplier invoice no." />
+        <input className={`${input} w-48`} value={invoice} onChange={(e) => { setInvoice(e.target.value); setRepeat(false); setRepeatPin(""); }} placeholder="Supplier invoice no." aria-label="Supplier invoice no." />
         <div className="flex-1"><MedPicker onPick={(h) => void add(h.id)} onError={onError} /></div>
       </div>
       <table className="tz-table">
@@ -263,6 +273,7 @@ function Urgent({ onError }: ErrProps) {
       <MrpWarnings lines={rows.map((r, i) => ({ medicineId: r.medicineId, mrpPerEaPaisa: parsed[i].mrp }))} />
       <div className="mt-2 flex items-center gap-2">
         {!isOwner && <PinBox pin={pin} setPin={setPin} />}
+        {repeat && <><span className="text-xs">Owner PIN to accept this repeated invoice</span><PinBox pin={repeatPin} setPin={setRepeatPin} /></>}
         <button className={btn} disabled={!ok} onClick={() => void post()}>Post urgent GRN</button>
         <Why text={why} />
       </div>

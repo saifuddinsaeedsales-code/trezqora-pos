@@ -332,7 +332,7 @@ fn validate_lines(conn: &Connection, po_id: i64, lines: &[LineInput], today: &st
     Ok(out)
 }
 
-fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> Result<GrnResult> {
+fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, repeat_approved: bool, now: &str) -> Result<GrnResult> {
     let conn = &ctx.conn;
     let po = po::get(conn, input.po_id)?;
     if !["APPROVED_SENT", "PARTIAL"].contains(&po.status.as_str()) {
@@ -344,7 +344,14 @@ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> R
     let supplier = suppliers::get(conn, po.supplier_id)?;
     let today = local_today(conn, now)?;
     let lines = validate_lines(conn, input.po_id, &input.lines, &today)?;
-    let invoice = clean_text(&input.supplier_invoice_no, 60, "supplier invoice number")?;
+    let invoice = required_invoice(&input.supplier_invoice_no)?;
+    let earlier = duplicate_invoice(conn, supplier.id, &invoice)?;
+    if let (Some(g), false) = (&earlier, repeat_approved) {
+        return Err(CoreError::Invalid(format!(
+            "supplier invoice {invoice} from {} is already on {g}; check the bill, or the Owner PIN can accept the repeat",
+            supplier.name
+        )));
+    }
     let grn_number = next_doc_number(conn, ctx.env.counter_id, &ctx.env.counter_code, "GRN")?;
     let w = write_doc(
         conn,
@@ -393,6 +400,17 @@ fn post_inner(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> R
         if (temp == "FRIDGE_2_8C" || temp == "FREEZER_MINUS_20C") && !cold.contains(&brand) {
             cold.push(brand);
         }
+    }
+    if let Some(g) = &earlier {
+        audit::log(
+            conn,
+            &ctx.env,
+            "GRN_DUPLICATE_INVOICE_ACCEPTED",
+            Some(u.id),
+            &grn_number,
+            &format!("supplier invoice {invoice} is also on {g}; Owner PIN approval"),
+            now,
+        )?;
     }
     audit::log(
         conn,
@@ -462,7 +480,76 @@ pub fn mrp_check(ctx: &CoreContext, u: &AuthUser, lines: &[MrpLine]) -> Result<V
 /// Posts a GRN against an approved PO, atomically. Needs `tm_grn`.
 pub fn post(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, now: &str) -> Result<GrnResult> {
     perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tm_grn, "tm_grn")?;
-    crate::db::posting(&ctx.conn, &ctx.env, now, |_| false, || post_inner(ctx, u, input, now))
+    crate::db::posting(&ctx.conn, &ctx.env, now, |_| false, || post_inner(ctx, u, input, false, now))
+}
+
+/// EA-10: posts a GRN whose supplier invoice number repeats an earlier GRN of the same supplier, approved by the Owner
+/// PIN. The PIN is checked first, in its own step, so a failed attempt survives the rollback of a refused posting.
+/// Without a repeat, or with an empty PIN, the PIN is not used and this is the same as `post`.
+pub fn post_with_invoice_override(ctx: &CoreContext, u: &AuthUser, input: &GrnInput, owner_pin: &str, now: &str) -> Result<GrnResult> {
+    perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tm_grn, "tm_grn")?;
+    let supplier_id = po::get(&ctx.conn, input.po_id)?.supplier_id;
+    let approved = approve_repeat(ctx, supplier_id, &input.supplier_invoice_no, owner_pin, now)?;
+    crate::db::posting(&ctx.conn, &ctx.env, now, |_| false, || post_inner(ctx, u, input, approved, now))
+}
+
+/// EA-10: the urgent receive with an Owner-approved repeated supplier invoice number (see `post_with_invoice_override`).
+pub fn post_urgent_with_invoice_override(
+    ctx: &CoreContext,
+    u: &AuthUser,
+    input: &UrgentInput,
+    owner_pin: &str,
+    now: &str,
+) -> Result<GrnResult> {
+    perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tm_grn, "tm_grn")?;
+    let approved = approve_repeat(ctx, input.supplier_id, &input.supplier_invoice_no, owner_pin, now)?;
+    urgent_inner(ctx, u, input, approved, now)
+}
+
+/// EA-10: the Owner PIN approval for a repeated supplier invoice number, only when there is a repeat. Audit-logged as
+/// `OWNER_APPROVAL` with action `GRN_DUPLICATE_INVOICE`. Returns whether a repeat was approved.
+fn approve_repeat(ctx: &CoreContext, supplier_id: i64, invoice: &str, owner_pin: &str, now: &str) -> Result<bool> {
+    let invoice = required_invoice(invoice)?;
+    if duplicate_invoice(&ctx.conn, supplier_id, &invoice)?.is_none() {
+        return Ok(false);
+    }
+    if owner_pin.is_empty() {
+        // No override asked: the posting itself refuses the repeat and names the earlier GRN.
+        return Ok(false);
+    }
+    let owner = crate::auth::first_owner_id(&ctx.conn)?.ok_or_else(|| CoreError::Invalid("no active Owner".into()))?;
+    // Fail fast before the PIN step; db::posting re-checks inside the transaction.
+    crate::guard::check(&ctx.conn, now)?;
+    crate::auth::approve_with_owner_pin(&ctx.conn, &ctx.env, owner, owner_pin, "GRN_DUPLICATE_INVOICE", &invoice, now)?;
+    Ok(true)
+}
+
+/// EA-10: the trimmed supplier invoice number; refused when blank.
+fn required_invoice(raw: &str) -> Result<String> {
+    let invoice = clean_text(raw, 60, "supplier invoice number")?;
+    if invoice.is_empty() {
+        return Err(CoreError::Invalid(
+            "the supplier invoice number is required (type it from the supplier's bill)".into(),
+        ));
+    }
+    Ok(invoice)
+}
+
+/// EA-10: the first earlier GRN of this supplier with the same invoice number (spaces around it and letter case
+/// ignored). Blank numbers on older GRNs never match.
+pub fn duplicate_invoice(conn: &Connection, supplier_id: i64, invoice: &str) -> Result<Option<String>> {
+    let key = invoice.trim();
+    if key.is_empty() {
+        return Ok(None);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT grn_number FROM grns WHERE supplier_id = ?1 AND supplier_invoice_no <> ''
+               AND upper(trim(supplier_invoice_no)) = upper(?2) ORDER BY id LIMIT 1",
+            params![supplier_id, key],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
@@ -498,7 +585,20 @@ pub struct UrgentInput {
 /// rollback; the PO then carries the Owner as `approved_by` (audit `OWNER_APPROVAL`, action `URGENT_PO`).
 pub fn post_urgent(ctx: &CoreContext, u: &AuthUser, input: &UrgentInput, now: &str) -> Result<GrnResult> {
     perms::write_in(ctx, u, crate::entitlement::Module::Purchasing, perms::tm_grn, "tm_grn")?;
+    urgent_inner(ctx, u, input, false, now)
+}
+
+fn urgent_inner(ctx: &CoreContext, u: &AuthUser, input: &UrgentInput, repeat_approved: bool, now: &str) -> Result<GrnResult> {
     let conn = &ctx.conn;
+    // EA-10: a missing or repeated supplier invoice number is refused before any Owner PIN step.
+    let invoice = required_invoice(&input.supplier_invoice_no)?;
+    if !repeat_approved {
+        if let Some(g) = duplicate_invoice(conn, input.supplier_id, &invoice)? {
+            return Err(CoreError::Invalid(format!(
+                "supplier invoice {invoice} from this supplier is already on {g}; check the bill, or the Owner PIN can accept the repeat"
+            )));
+        }
+    }
     let approved_by = if u.is_owner() {
         u.id
     } else {
@@ -601,7 +701,7 @@ pub fn post_urgent(ctx: &CoreContext, u: &AuthUser, input: &UrgentInput, now: &s
                     })
                     .collect(),
             };
-            post_inner(ctx, u, &grn, now)
+            post_inner(ctx, u, &grn, repeat_approved, now)
         },
     )
 }

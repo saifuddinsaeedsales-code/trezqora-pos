@@ -190,7 +190,8 @@ fn stock(s: &Shop, mid: i64, batch: &str, qty: i64, cost: i64, mrp: i64) {
         &s.owner,
         &GrnInput {
             po_id: p.id,
-            supplier_invoice_no: String::new(),
+            // EA-10: a supplier invoice number is required and unique per supplier; one GRN per PO here.
+            supplier_invoice_no: format!("PKR-SI-{}", p.id),
             lines: vec![LineInput {
                 po_item_id: p.items[0].id,
                 batch_number: batch.into(),

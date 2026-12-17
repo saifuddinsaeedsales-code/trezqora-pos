@@ -86,12 +86,14 @@ fn rx(item: i64, batch: &str, paid: i64, foc: i64, cost: i64, mrp: i64) -> LineI
 }
 
 fn receive(f: &Fx, po_id: i64, lines: Vec<LineInput>) -> crate::Result<grn::GrnResult> {
+    // EA-10: a supplier invoice number is required and unique per supplier; each receive gets its own.
+    let n: i64 = f.ctx.conn.query_row("SELECT count(*) FROM grns", [], |r| r.get(0))?;
     grn::post(
         &f.ctx,
         &f.owner,
         &GrnInput {
             po_id,
-            supplier_invoice_no: "INV-9".into(),
+            supplier_invoice_no: format!("INV-9-{n}"),
             lines,
         },
         &f.now(),

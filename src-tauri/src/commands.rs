@@ -713,10 +713,12 @@ pub async fn po_pending_shares(state: State<'_, AppState>) -> Cmd<Vec<PendingSha
 }
 
 #[tauri::command]
-pub async fn grn_post(state: State<'_, AppState>, input: GrnInput) -> Cmd<GrnResult> {
+pub async fn grn_post(state: State<'_, AppState>, input: GrnInput, invoice_override_pin: Option<String>) -> Cmd<GrnResult> {
     let g = lock(&state)?;
     let (ctx, u) = td_ctx(&g)?;
-    grn::post(ctx, &u, &input, &now_of(&g)).map_err(err)
+    // EA-10: the Owner PIN is sent only to accept a repeated supplier invoice number (Rust checks and logs it).
+    let pin = invoice_override_pin.unwrap_or_default();
+    grn::post_with_invoice_override(ctx, &u, &input, &pin, &now_of(&g)).map_err(err)
 }
 
 /// EA-35: read-only MRP sanity check before posting a GRN (warning only; Rust re-checks the right).
@@ -728,10 +730,11 @@ pub async fn grn_mrp_check(state: State<'_, AppState>, lines: Vec<grn::MrpLine>)
 }
 
 #[tauri::command]
-pub async fn grn_post_urgent(state: State<'_, AppState>, input: UrgentInput) -> Cmd<GrnResult> {
+pub async fn grn_post_urgent(state: State<'_, AppState>, input: UrgentInput, invoice_override_pin: Option<String>) -> Cmd<GrnResult> {
     let g = lock(&state)?;
     let (ctx, u) = td_ctx(&g)?;
-    grn::post_urgent(ctx, &u, &input, &now_of(&g)).map_err(err)
+    let pin = invoice_override_pin.unwrap_or_default();
+    grn::post_urgent_with_invoice_override(ctx, &u, &input, &pin, &now_of(&g)).map_err(err)
 }
 
 #[tauri::command]

@@ -92,7 +92,8 @@ pub(crate) fn stock(f: &Fx, mid: i64, rows: &[(&str, &str, i64, i64, i64, i64)])
         &f.owner,
         &GrnInput {
             po_id: p.id,
-            supplier_invoice_no: String::new(),
+            // EA-10: a supplier invoice number is required and unique per supplier; one GRN per PO here.
+            supplier_invoice_no: format!("TEST-SI-{}", p.id),
             lines: rows
                 .iter()
                 .map(|r| LineInput {

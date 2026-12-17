@@ -334,7 +334,7 @@ function poLines(a: Args) {
 }
 const poOf = (id: unknown) => POS.find((p) => p.id === Number(id)) ?? fail("PO not found");
 
-interface Grn { grnId: number; grnNumber: string; supplierId: number; poNumber: string; createdAt: string; totalCostPaisa: number; batchIds: number[] }
+interface Grn { grnId: number; grnNumber: string; supplierId: number; poNumber: string; createdAt: string; totalCostPaisa: number; batchIds: number[]; supplierInvoiceNo?: string }
 const GRNS: Grn[] = [];
 function expiryIso(s: string) {
   const t = s.trim();
@@ -367,6 +367,14 @@ function grnPost(a: Args) {
   const po = poOf(i.poId);
   if (po.status !== "APPROVED_SENT" && po.status !== "PARTIAL") fail(`${po.poNumber} is ${po.status}; only an approved PO can be received`);
   if (!i.lines.length) fail("enter at least one received line");
+  // EA-10: like Rust `grn::required_invoice` / `duplicate_invoice` (the Owner PIN accepts a repeat).
+  const invoice = String(i.supplierInvoiceNo ?? "").trim();
+  if (!invoice) fail("the supplier invoice number is required (type it from the supplier's bill)");
+  const earlier = GRNS.find((g) => g.supplierId === po.supplierId && (g.supplierInvoiceNo ?? "").toUpperCase() === invoice.toUpperCase());
+  if (earlier) {
+    if (!a.invoiceOverridePin) fail(`supplier invoice ${invoice} is already on ${earlier.grnNumber}; check the bill, or the Owner PIN can accept the repeat`);
+    checkPin(a.invoiceOverridePin);
+  }
   for (const l of i.lines) {
     const pl = po.items.find((x) => x.id === l.poItemId) ?? fail("line is not on this PO");
     const mine = i.lines.filter((x) => x.poItemId === l.poItemId);
@@ -396,7 +404,7 @@ function grnPost(a: Args) {
   const sup = SUPPLIERS.find((s) => s.id === po.supplierId);
   if (sup) sup.currentBalancePaisa += cost;
   ledger("SUPPLIER", po.supplierId, "GRN", number, 0, cost);
-  GRNS.push({ grnId: n, grnNumber: number, supplierId: po.supplierId, poNumber: po.poNumber, createdAt: nowText(), totalCostPaisa: cost, batchIds: ids });
+  GRNS.push({ grnId: n, grnNumber: number, supplierId: po.supplierId, poNumber: po.poNumber, createdAt: nowText(), totalCostPaisa: cost, batchIds: ids, supplierInvoiceNo: invoice });
   return { grnId: n, grnNumber: number, poNumber: po.poNumber, poStatus: po.status, totalCostPaisa: cost, batchIds: ids, coldChainItems: cold };
 }
 const grnView = (g: Grn) => ({
