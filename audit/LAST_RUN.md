@@ -1,3 +1,39 @@
+# LAST RUN: Batch B item 7, EA-16 (synced-folder backup: stale warning, interrupted copy), 18 Dec 2026
+
+Branch `claude/ea16-sync-folder-backup` from main `be72804` (PR #45 merged by the Owner). Code commit `a3c7d84d1f60c6f7d7016303503d2626c48cd0ad`. Draft PR, not merged.
+Patch `audit/ea16-sync-folder-backup.patch` = origin/main..a3c7d84 (1 commit, 10 files, +263 -6), SHA-256 `4082527e0e4ffe68e9eadb92c8e87ccbb55b1b466d03230a49eb688dbfdbf23d` (`git apply --check` on main: ok).
+Source: `claude/enterprise-audit` (PR #36, read only) EA-16: no cloud backup (Blueprint 1.9 layer 4), only a synced-folder path (`schema.sql:50` `cloud_backup_enabled` unused; DECISIONS line 136). Owner decision: keep the synced folder, verify and harden it, no paid service, no new network code.
+
+## What was checked in the existing code
+- `core/src/backup.rs:221-235` (`backup_targets`): the synced folder is written only when it exists (never created); a missing one is listed (`missing_dirs`, `tests_backup_missing.rs`).
+- `core/src/backup.rs:169-199` (`write_verified`): write to `name.tmp`, flush, rename, re-read and hash. Gap: on an error after the `.tmp` was created (failed rename, write error) the partial `.tmp` stayed in the folder until retention (1 hour later), so a cloud app could upload it.
+- `core/src/backup_sched.rs:121-160` (`status`): one overall last success / last failure across all folders. Gap: if the local copy succeeds and the synced copy fails in the same run, `failing` is false, and a synced folder that stops getting copies is never mentioned (the off-site copy can silently go stale).
+- Retention (`prune_dir_safe`, `backup.rs:539`) runs per folder after a verified write and already removes `.tmp` leftovers older than 1 hour (`tests_r0::r0_prune_never_deletes_the_newest_even_with_tiny_limits_and_skips_stale_tmp_only`).
+
+## Evidence
+
+| Finding | File:line before | After | Test | RED | GREEN |
+|---|---|---|---|---|---|
+| EA-16 stale / failing synced folder | `core/src/backup_sched.rs:121-160` | `BackupStatus.stale_folders` from `sync_folder_problem`: "no good copy yet", "the last copy failed (...)", "last good copy N h ago" after `SYNC_STALE_SECS` = 26 h; rows matched by folder prefix plus separator | `tests_ea16_sync_folder::a_synced_folder_without_a_recent_good_copy_is_reported` | `assertion left == right failed: [] left: 0 right: 1` (nothing reported at 27 h) | passed |
+| EA-16 interrupted copy | `core/src/backup.rs:169-199` | `write_verified` removes its `.tmp` on any error (body moved to `write_tmp_then_rename`) | `an_interrupted_copy_leaves_no_partial_file` (final name taken by a folder, so the rename fails) | `partial copy left for the cloud app to upload: ["trezqora_20261207_100000_abcd.trezbackup.tmp"]` | passed |
+| UI, mock, Owner note | `src/lib/settings.ts:79-89` (`backupSummary`), `src/lib/mock.ts:833`; no Owner note | warning line in Settings and the top banner (existing Deep Navy reminder style, no amber); mock field; `docs/BACKUP_SYNC_FOLDER.md`; one line in `docs/R0-R1-RUNBOOK.md` section 4 | `src/lib/syncFolderBackup.build.test.ts` (2 + note x LF/CRLF = 4) | first run: ENOENT for the note (no tests ran); with an empty note: 4 failed (`expected 'ok' to be 'warn'`, mock field missing, note text missing) | 4 passed |
+
+pkr_golden.txt SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0`, unchanged vs main. No migration, no new dependency, no network code.
+
+## Self-review (hostile)
+- Status reads only `backup_logs` (no file-system call under the application lock); the missing-folder check stays off the lock as before.
+- Folder matching is a text prefix of the stored destination path plus the path separator; a folder typed differently later (other letter case on Windows) counts as a new folder and shows "no good copy yet" until the next backup (safe side).
+- The app cannot see whether the cloud app actually uploaded the file; the note tells the Owner to check the cloud website once after set-up.
+- A configured but missing synced folder shows the existing "Not found" message first; the stale line appears only once the folder is back or other messages are gone.
+- USB folders are not included in the stale check (a USB drive is expected to be unplugged most of the time).
+
+## Gates on a3c7d84 (Linux container)
+npm run lint 0; npm test 0 (55 files, 243 passed); npm run build 0; cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (380 passed, 0 failed, 11 ignored, pre-existing).
+NOT run: GitHub CI on this PR (pending at write time), a real OneDrive / Google Drive client, a Windows build, a screenshot of the banner, ignored perf tests.
+
+## Needs the Owner
+Confirm the 26-hour limit for the synced-folder warning and that USB stays out of it. Merge only when CI is green.
+
 # LAST RUN: Batch B item 6, EA-08 + EA-09 (one open shift per counter; Owner closes an abandoned shift), 17 Dec 2026
 
 Branch `claude/ea08-09-shift-control` from main `99d7b8e` (PR #44 merged by the Owner). Code commit `e37fb2b858c7affed52f4b735dcc91c9c9e7740a`. Draft PR, not merged.
