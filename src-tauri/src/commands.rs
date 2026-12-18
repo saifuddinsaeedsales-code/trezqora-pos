@@ -800,6 +800,27 @@ pub async fn recall_record(state: State<'_, AppState>, input: RecallInput) -> Cm
     returns::record_recall(ctx, &u, &input, &now_of(&g)).map_err(err)
 }
 
+/// EA-12: Owner puts a batch on hold (never sold) or releases it; Owner PIN and reason checked in Rust.
+#[tauri::command]
+pub async fn batch_hold(state: State<'_, AppState>, owner_pin: String, batch_id: i64, reason: String, hold: bool) -> Cmd<()> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    let now = now_of(&g);
+    if hold {
+        returns::hold_batch(ctx, &u, &owner_pin, batch_id, &reason, &now).map_err(err)
+    } else {
+        returns::release_batch(ctx, &u, &owner_pin, batch_id, &reason, &now).map_err(err)
+    }
+}
+
+/// EA-12: Owner releases a DRAP recall that was withdrawn; Owner PIN and reason checked in Rust.
+#[tauri::command]
+pub async fn recall_release(state: State<'_, AppState>, owner_pin: String, recall_ref: String, reason: String) -> Cmd<Vec<RecalledBatch>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    returns::release_recall(ctx, &u, &owner_pin, &recall_ref, &reason, &now_of(&g)).map_err(err)
+}
+
 #[tauri::command]
 pub async fn recall_radar(state: State<'_, AppState>) -> Cmd<Vec<RecalledBatch>> {
     let g = lock(&state)?;

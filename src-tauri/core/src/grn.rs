@@ -140,14 +140,8 @@ pub fn write_doc(conn: &Connection, env: &Env, doc: &Doc<'_>, lines: &[DocLine],
                 l.mrp_per_ea_paisa
             ],
         )?;
-        let recalled: bool = conn
-            .query_row(
-                "SELECT 1 FROM batch_recalls WHERE medicine_id = ?1 AND batch_number = ?2",
-                params![l.medicine_id, l.batch_number],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?
-            .is_some();
+        // EA-12: a released recall no longer marks new stock of that batch.
+        let recalled = crate::returns::recall_stands(conn, l.medicine_id, &l.batch_number)?;
         let status = if recalled { "RECALLED" } else { "ACTIVE" };
         let controlled = is_controlled(conn, l.medicine_id)?;
         // (is_foc, qty, cost): FOC stock is free, so its batch cost is 0.
