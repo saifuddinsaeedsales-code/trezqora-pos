@@ -2,12 +2,14 @@
 //! Money is integer paisa, percentages basis points, timestamps UTC `YYYY-MM-DD HH:MM:SS`.
 #![forbid(unsafe_code)]
 
+pub mod ageing;
 pub mod anchor;
 pub mod app;
 pub mod audit;
 pub mod auth;
 pub mod backup;
 pub mod backup_sched;
+pub mod bookreports;
 pub mod chain;
 pub mod clock;
 pub mod crypto;
@@ -88,6 +90,8 @@ mod tests_ea07_idempotency;
 mod tests_ea08_09_shift_control;
 #[cfg(test)]
 mod tests_ea10_supplier_invoice;
+#[cfg(test)]
+mod tests_ea11_reports;
 #[cfg(test)]
 mod tests_ea12_batch_hold;
 #[cfg(test)]

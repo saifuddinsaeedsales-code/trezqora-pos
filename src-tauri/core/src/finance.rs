@@ -256,6 +256,8 @@ pub fn post_voucher(ctx: &CoreContext, u: &AuthUser, input: &VoucherInput, now: 
                     )?;
                 }
                 ("SPV_SUPPLIER_PAYMENT", Some(pid)) => {
+                    // EA-11: match the payment to the oldest open GRNs before its own ledger row exists.
+                    crate::ageing::allocate_spv(conn, env, id, pid, input.amount_paisa)?;
                     ledger::append(
                         conn,
                         env,

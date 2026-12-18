@@ -20,12 +20,32 @@ export interface DashboardKpis {
   today: string; billsToday: number; salesTodayPaisa: number; paidTodayPaisa: number; creditTodayPaisa: number; returnsTodayPaisa: number; week: WeekDay[];
 }
 export interface Challenge { machineId: string; nonce: string }
+/** EA-11: ageing per supplier (Owner) or customer (tf_khata_recovery); buckets 0-30, 31-60, 61-90, over 90 days. */
+export interface AgeingRow { partyId: number; partyName: string; bucketsPaisa: number[]; unmatchedPaisa: number; totalPaisa: number; balancePaisa: number }
+export interface Ageing { partyType: string; asOf: string; rows: AgeingRow[]; bucketsPaisa: number[]; unmatchedPaisa: number; totalPaisa: number }
+export interface OpenBill { refType: string; refNumber: string; localDate: string; ageDays: number; amountPaisa: number; openPaisa: number }
+export interface PartyBills { partyType: string; partyId: number; partyName: string; asOf: string; bills: OpenBill[]; unmatchedPaisa: number; totalPaisa: number; balancePaisa: number }
+/** EA-11: stock value per medicine (Owner only: cost data). */
+export interface StockValueRow { medicineId: number; productCode: string; label: string; sellableEa: number; sellableCostPaisa: number; sellableMrpPaisa: number; blockedEa: number; blockedCostPaisa: number }
+export interface StockValue { asOf: string; rows: StockValueRow[]; total: StockValueRow }
+/** EA-11: purchases (GRNs and supplier credit notes) in shop days (Owner only). */
+export interface PurchaseRow { grnNumber: string; localDate: string; supplierName: string; supplierInvoiceNo: string; paidEa: number; focEa: number; costPaisa: number }
+export interface PurchaseSupplier { supplierId: number; supplierName: string; grns: number; costPaisa: number; creditNotesPaisa: number }
+export interface PurchaseReport { from: string; to: string; grns: PurchaseRow[]; suppliers: PurchaseSupplier[]; costPaisa: number; creditNotesPaisa: number }
+/** EA-11: refill reminders that are due (pos_sale). */
+export interface RefillRow { nextRefillDate: string; daysLeft: number; patientName: string; patientPhone: string; medicineLabel: string; invoiceNumber: string; daysSupply: number }
 
 export const reports = {
   invoices: (filter: InvoiceFilter) => invoke<InvoiceRow[]>("rpt_invoices", { filter }),
   sales: (from: string, to: string) => invoke<SalesReport>("rpt_sales", { from, to }),
   outsideClosing: (from: string, to: string) => invoke<OutsideClosing>("rpt_outside_closing", { from, to }),
   dashboard: () => invoke<DashboardKpis>("rpt_dashboard"),
+  supplierAgeing: () => invoke<Ageing>("rpt_supplier_ageing"),
+  customerAgeing: () => invoke<Ageing>("rpt_customer_ageing"),
+  openBills: (partyType: "SUPPLIER" | "CUSTOMER", partyId: number) => invoke<PartyBills>("rpt_open_bills", { partyType, partyId }),
+  stockValue: () => invoke<StockValue>("rpt_stock_value"),
+  purchases: (from: string, to: string) => invoke<PurchaseReport>("rpt_purchases", { from, to }),
+  refillsDue: (withinDays: number) => invoke<RefillRow[]>("rpt_refills_due", { withinDays }),
 };
 
 /** Licence and recovery commands that had no screen before (CP-01..CP-04). */

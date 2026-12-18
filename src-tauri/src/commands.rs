@@ -1229,6 +1229,54 @@ pub async fn rpt_outside_closing(state: State<'_, AppState>, from: String, to: S
     trezqora_core::reports::vouchers_outside_closing(ctx, &u, &from, &to, &now_of(&g)).map_err(err)
 }
 
+/// EA-11: supplier ageing (Owner only, checked in core).
+#[tauri::command]
+pub async fn rpt_supplier_ageing(state: State<'_, AppState>) -> Cmd<trezqora_core::ageing::Ageing> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::ageing::supplier_ageing(ctx, &u, &now_of(&g)).map_err(err)
+}
+
+/// EA-11: Customer Credit ageing (tf_khata_recovery or Owner, checked in core).
+#[tauri::command]
+pub async fn rpt_customer_ageing(state: State<'_, AppState>) -> Cmd<trezqora_core::ageing::Ageing> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::ageing::customer_ageing(ctx, &u, &now_of(&g)).map_err(err)
+}
+
+/// EA-11: the open bills of one supplier (Owner) or customer (tf_khata_recovery), checked in core.
+#[tauri::command]
+pub async fn rpt_open_bills(state: State<'_, AppState>, party_type: String, party_id: i64) -> Cmd<trezqora_core::ageing::PartyBills> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::ageing::open_bills(ctx, &u, &party_type, party_id, &now_of(&g)).map_err(err)
+}
+
+/// EA-11: stock value per medicine (Owner only, checked in core).
+#[tauri::command]
+pub async fn rpt_stock_value(state: State<'_, AppState>) -> Cmd<trezqora_core::bookreports::StockValue> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::bookreports::stock_value(ctx, &u, &now_of(&g)).map_err(err)
+}
+
+/// EA-11: purchases (GRNs and credit notes) in shop days (Owner only, checked in core).
+#[tauri::command]
+pub async fn rpt_purchases(state: State<'_, AppState>, from: String, to: String) -> Cmd<trezqora_core::bookreports::PurchaseReport> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::bookreports::purchase_report(ctx, &u, &from, &to, &now_of(&g)).map_err(err)
+}
+
+/// EA-11: refill reminders that are due (pos_sale or Owner, checked in core).
+#[tauri::command]
+pub async fn rpt_refills_due(state: State<'_, AppState>, within_days: i64) -> Cmd<Vec<trezqora_core::bookreports::RefillRow>> {
+    let g = lock(&state)?;
+    let (ctx, u) = td_ctx(&g)?;
+    trezqora_core::bookreports::refills_due(ctx, &u, within_days, &now_of(&g)).map_err(err)
+}
+
 #[tauri::command]
 pub async fn rpt_dashboard(state: State<'_, AppState>) -> Cmd<trezqora_core::reports::Dashboard> {
     let g = lock(&state)?;

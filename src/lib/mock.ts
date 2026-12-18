@@ -8,6 +8,7 @@
  * Names, codes and numbers are invented: no real patient, licence, phone or CNIC data.
  */
 import { DEMO_ZONES, addDaysTo, resolveDays, shopDate, shopDateTime } from "./shopday";
+import { ageBucket, ageFifo } from "./ageing";
 
 /** Marker checked by tests: must never appear in the Tauri production bundle. */
 export const MOCK_MARKER = "TREZQORA_DEMO_MOCK_V1";
@@ -881,6 +882,28 @@ function demoDay(date: string) {
     netPaisa: sales - refunds, costPaisa: cost, focSalesPaisa: isOwner() ? 0 : null, marginPaisa: cost === null ? null : sales - refunds - cost,
   };
 }
+/** EA-11: one party's ledger bills (rows raising the balance) matched FIFO against the rows lowering it. */
+function demoBills(type: string, id: number) {
+  const rows = LEDGER.filter((l) => l.partyType === type && l.partyId === id);
+  const raise = (l: Ledger) => (type === "SUPPLIER" ? l.creditPaisa : l.debitPaisa);
+  const lower = (l: Ledger) => (type === "SUPPLIER" ? l.debitPaisa : l.creditPaisa);
+  const bills = rows.filter((l) => raise(l) > 0);
+  const [open, unmatched] = ageFifo(bills.map((l) => [raise(l), 0] as const), rows.reduce((x, l) => x + lower(l), 0));
+  const day = Date.parse(shopNow());
+  return { unmatched, bills: bills.map((l, i) => ({ refType: l.refType, refNumber: l.refNumber, localDate: shopDay(l.createdAt),
+    ageDays: Math.max(0, Math.round((day - Date.parse(shopDay(l.createdAt))) / 86_400_000)), amountPaisa: raise(l), openPaisa: open[i] })) };
+}
+function demoAgeing(type: string) {
+  const parties: { id: number; name: string; currentBalancePaisa: number }[] = type === "SUPPLIER" ? SUPPLIERS : CUSTOMERS;
+  const rows = parties.map((p) => {
+    const m = demoBills(type, p.id);
+    const buckets = [0, 0, 0, 0];
+    for (const b of m.bills) buckets[ageBucket(b.ageDays)] += b.openPaisa;
+    return { partyId: p.id, partyName: p.name, bucketsPaisa: buckets, unmatchedPaisa: m.unmatched, totalPaisa: buckets.reduce((x, y) => x + y, m.unmatched), balancePaisa: p.currentBalancePaisa };
+  }).filter((r) => r.totalPaisa !== 0 || r.unmatchedPaisa !== 0 || r.bucketsPaisa.some((b) => b !== 0));
+  const sum = (f: (r: (typeof rows)[number]) => number) => rows.reduce((x, r) => x + f(r), 0);
+  return { partyType: type, asOf: shopNow(), rows, bucketsPaisa: [0, 1, 2, 3].map((i) => sum((r) => r.bucketsPaisa[i])), unmatchedPaisa: sum((r) => r.unmatchedPaisa), totalPaisa: sum((r) => r.totalPaisa) };
+}
 Object.assign(handlers, {
   rpt_invoices: (a: Args) => {
     need("pos_sale");
@@ -921,6 +944,54 @@ Object.assign(handlers, {
     const dates = [...new Set(vouchers.map((v) => v.localDate))].sort();
     const days = dates.map((date) => { const on = vouchers.filter((v) => v.localDate === date); return { date, count: on.length, totalPaisa: on.reduce((x, v) => x + v.amountPaisa, 0) }; });
     return { from, to, days, vouchers, totalPaisa: vouchers.reduce((x, v) => x + v.amountPaisa, 0) };
+  },
+  // EA-11: the same FIFO ageing as Rust over the DEMO party ledger (the DEMO keeps no explicit allocations).
+  rpt_supplier_ageing: () => { ownerOnly(); return demoAgeing("SUPPLIER"); },
+  rpt_customer_ageing: () => { need("tf_khata_recovery"); return demoAgeing("CUSTOMER"); },
+  rpt_open_bills: (a: Args) => {
+    const type = String(a.partyType);
+    if (type === "SUPPLIER") ownerOnly(); else need("tf_khata_recovery");
+    const id = Number(a.partyId);
+    const party = type === "CUSTOMER" ? CUSTOMERS.find((c) => c.id === id) : SUPPLIERS.find((x) => x.id === id);
+    if (!party) fail("party not found");
+    const m = demoBills(type, id);
+    return { partyType: type, partyId: id, partyName: party?.name ?? "?", asOf: shopNow(), bills: m.bills.filter((b) => b.openPaisa > 0), unmatchedPaisa: m.unmatched,
+      totalPaisa: m.bills.reduce((x, b) => x + b.openPaisa, m.unmatched), balancePaisa: party?.currentBalancePaisa ?? 0 };
+  },
+  rpt_stock_value: () => {
+    ownerOnly();
+    const day = shopNow();
+    const rows = MEDS.map((m) => {
+      const list = BATCHES.filter((b) => b.medicineId === m.id && b.remainingEa !== 0);
+      const ok = list.filter((b) => b.status === "ACTIVE" && b.expiryDate >= day && b.remainingEa > 0);
+      const no = list.filter((b) => !ok.includes(b));
+      const sum = (l: Batch[], f: (b: Batch) => number) => l.reduce((x, b) => x + f(b), 0);
+      return { medicineId: m.id, productCode: m.productCode, label: label(m), sellableEa: sum(ok, (b) => b.remainingEa), sellableCostPaisa: sum(ok, (b) => b.remainingEa * b.costPerEaPaisa),
+        sellableMrpPaisa: sum(ok, (b) => b.remainingEa * b.mrpPerEaPaisa), blockedEa: sum(no, (b) => b.remainingEa), blockedCostPaisa: sum(no, (b) => b.remainingEa * b.costPerEaPaisa), n: list.length };
+    }).filter((r) => r.n > 0).map(({ n: _n, ...r }) => r);
+    const total = { medicineId: 0, productCode: "", label: "TOTAL", sellableEa: 0, sellableCostPaisa: 0, sellableMrpPaisa: 0, blockedEa: 0, blockedCostPaisa: 0 };
+    for (const r of rows) for (const k of ["sellableEa", "sellableCostPaisa", "sellableMrpPaisa", "blockedEa", "blockedCostPaisa"] as const) total[k] += r[k];
+    return { asOf: day, rows, total };
+  },
+  rpt_purchases: (a: Args) => {
+    ownerOnly();
+    const { from, to } = resolveDays(String(a.from ?? ""), String(a.to ?? ""), nowText(), demoSettings.timezone, true);
+    if (from > to) fail("the start date is after the end date");
+    const inDays = (utc: string) => { const d = shopDay(utc); return d >= from && d <= to; };
+    const grns = GRNS.filter((g) => inDays(g.createdAt)).map((g) => {
+      const bs = BATCHES.filter((b) => b.grnId === g.grnId);
+      return { grnNumber: g.grnNumber, localDate: shopDay(g.createdAt), supplierName: SUPPLIERS.find((x) => x.id === g.supplierId)?.name ?? "?", supplierInvoiceNo: g.supplierInvoiceNo ?? "",
+        paidEa: bs.filter((b) => !b.isFoc).reduce((x, b) => x + b.initialEa, 0), focEa: bs.filter((b) => b.isFoc).reduce((x, b) => x + b.initialEa, 0), costPaisa: g.totalCostPaisa, supplierId: g.supplierId };
+    });
+    const suppliers = SUPPLIERS.map((x) => ({ supplierId: x.id, supplierName: x.name, grns: grns.filter((g) => g.supplierId === x.id).length,
+      costPaisa: grns.filter((g) => g.supplierId === x.id).reduce((t, g) => t + g.costPaisa, 0), creditNotesPaisa: 0 })).filter((x) => x.grns > 0);
+    return { from, to, grns: grns.map(({ supplierId: _s, ...g }) => g), suppliers, costPaisa: grns.reduce((t, g) => t + g.costPaisa, 0), creditNotesPaisa: 0 };
+  },
+  rpt_refills_due: (a: Args) => {
+    need("pos_sale");
+    const n = Number(a.withinDays);
+    if (!Number.isInteger(n) || n < 0 || n > 60) fail("look ahead 0 to 60 days");
+    return []; // the DEMO registers no refill reminders
   },
   rpt_dashboard: () => {
     if (!viewSales()) fail("not allowed: needs the view-sales permission (tx_view_sales)");

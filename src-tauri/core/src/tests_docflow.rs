@@ -133,13 +133,16 @@ fn docflow_links_po_grn_return_invoice_and_return_for_the_owner() {
         tags(&from_po),
         vec![
             format!("GRN:{}", d.grn),
+            format!("PAYMENT:{}", d.spv),
             format!("PO:{}", d.po),
             format!("SUPPLIER_RETURN:{}", d.gate_pass)
         ]
     );
+    // EA-11: the supplier payment is matched to the GRN it pays, so it is linked.
     assert_eq!(
         links(&from_po),
         vec![
+            format!("GRN:{} -> PAYMENT:{}", d.grn, d.spv),
             format!("GRN:{} -> SUPPLIER_RETURN:{}", d.grn, d.gate_pass),
             format!("PO:{} -> GRN:{}", d.po, d.grn)
         ]
@@ -166,11 +169,13 @@ fn docflow_links_po_grn_return_invoice_and_return_for_the_owner() {
         tags(&from_inv)
     );
 
-    // A supplier payment is posted against the supplier's account; with no allocation it stands alone.
+    // EA-11: a supplier payment is matched to the oldest open GRN, so from the payment the same flow is shown.
     let pay = docflow::related(&f.ctx, &f.owner, "PAYMENT", &d.spv).unwrap();
-    assert_eq!(tags(&pay), vec![format!("PAYMENT:{}", d.spv)]);
-    assert_eq!(pay.nodes[0].detail, "SPV_SUPPLIER_PAYMENT");
-    assert_eq!(pay.nodes[0].amount_paisa, Some(10_000));
+    assert_eq!(tags(&pay), tags(&from_po));
+    let node = pay.nodes.iter().find(|n| n.is_start).unwrap();
+    assert_eq!((node.kind.as_str(), node.number.as_str()), ("PAYMENT", d.spv.as_str()));
+    assert_eq!(node.detail, "SPV_SUPPLIER_PAYMENT");
+    assert_eq!(node.amount_paisa, Some(10_000));
 
     // Read-only: nothing was written by any of the calls above.
     assert_eq!(fingerprint(&f), before);

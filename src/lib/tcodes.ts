@@ -3,7 +3,8 @@ import type { UserDto } from "./api";
 /**
  * The T-Code directory: each code opens exactly one view; a view has no tabs to its siblings. Visibility mirrors the permission
  * checks the screens already make; Rust re-checks every command, so this is navigation only.
- * TS04 (invoice list & reprint) and TF04 (sales / margin / tax report) open the Reports screen (Capsule Round).
+ * TS04 (invoice list & reprint) and TF04 (sales / margin / tax report) open the Reports screen (Capsule Round); so do the
+ * EA-11 reports TS05 (refills due), TP05 (purchases), TI08 (stock value), TF08 (supplier ageing), TF09 (Customer Credit ageing).
  */
 export type ScreenId = "TS01" | "TD01" | "TP01" | "TM01" | "TI01" | "TF01" | "TV01" | "RPT";
 export interface TCode {
@@ -21,6 +22,7 @@ export const BRANCHES: Branch[] = [
     { code: "TS02", label: "Held / Parked Bills", screen: "TS01", tab: "Counter sale", intent: "held", need: ["pos_sale"], module: "POS" },
     { code: "TS03", label: "Customer Return & Credit Reversal", screen: "TS01", tab: "Customer return", need: ["pos_sale", "pos_return"], module: "POS" },
     { code: "TS04", label: "Invoice List & Reprint", screen: "RPT", tab: "Invoices", need: ["pos_sale"] },
+    { code: "TS05", label: "Refills Due", screen: "RPT", tab: "Refills due", need: ["pos_sale"] },
   ] },
   { no: "02", title: "DRUG MASTER", items: [
     { code: "TD01", label: "Create / Edit Medicine", screen: "TD01", tab: "Medicines", intent: "new", need: [], module: "INVENTORY" },
@@ -36,6 +38,7 @@ export const BRANCHES: Branch[] = [
     { code: "TP02", label: "Purchase Orders List", screen: "TP01", tab: "Purchase Orders", need: ["tp_create_po"] },
     { code: "TP03", label: "Suppliers", screen: "TP01", tab: "Suppliers", need: ["tp_create_po"], module: "PURCHASING" },
     { code: "TP04", label: "PO Share Queue", screen: "TP01", tab: "Share queue", need: ["tp_create_po"] },
+    { code: "TP05", label: "Purchase Report", screen: "RPT", tab: "Purchases", need: [] },
     { code: "TM01", label: "Post Supplier GRN (+ FOC)", screen: "TM01", tab: "Receive (GRN)", need: ["tm_grn"], module: "PURCHASING" },
     { code: "TM02", label: "Supplier Ledger & GRN History", screen: "TF01", tab: "Statements", intent: "supplier", need: [] },
     { code: "TM03", label: "Urgent Receive (no PO)", screen: "TM01", tab: "Urgent receive", need: ["tm_grn"], module: "PURCHASING" },
@@ -50,6 +53,7 @@ export const BRANCHES: Branch[] = [
     { code: "TI05", label: "Blocked / Recalled Stock", screen: "TI01", tab: "Blocked / recalled", need: ["ti_view_stock"] },
     { code: "TI06", label: "Dead Stock", screen: "TI01", tab: "Dead stock", need: ["ti_view_stock"] },
     { code: "TI07", label: "Stock Discrepancies", screen: "TI01", tab: "Discrepancies", need: ["ti_view_stock"] },
+    { code: "TI08", label: "Stock Value Report", screen: "RPT", tab: "Stock value", need: [] },
   ] },
   { no: "05", title: "FINANCE & CLOSING", items: [
     { code: "TF01", label: "Blind 5-Channel Shift Closing", screen: "TF01", tab: "Blind closing", need: ["pos_sale", "pos_return"] },
@@ -59,6 +63,8 @@ export const BRANCHES: Branch[] = [
     { code: "TF05", label: "Customer Credit Recovery", screen: "TF01", tab: "Customer Credit recovery", need: ["tf_khata_recovery"], module: "FINANCE" },
     { code: "TF06", label: "Supplier Payment", screen: "TF01", tab: "Supplier payment", need: [], module: "FINANCE" },
     { code: "TF07", label: "Shift Reports", screen: "TF01", tab: "Shift reports", need: [] },
+    { code: "TF08", label: "Supplier Ageing", screen: "RPT", tab: "Supplier ageing", need: [] },
+    { code: "TF09", label: "Customer Credit Ageing", screen: "RPT", tab: "Customer Credit ageing", need: ["tf_khata_recovery"] },
   ] },
   { no: "06", title: "GOVERNANCE & SYNC", items: [
     { code: "TV01", label: "Owner & User RBAC", screen: "TV01", tab: "Rights", need: [] },
