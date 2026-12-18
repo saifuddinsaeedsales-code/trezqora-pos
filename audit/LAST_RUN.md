@@ -1,3 +1,34 @@
+# LAST RUN: Batch B item 10, EA-01 (Windows DPAPI for the database key): PLAN ONLY, 18 Dec 2026
+
+Branch `claude/ea01-dpapi-plan` from main `1656c4e` (PR #48 merged by the Owner). Plan commit `59bf5f44c778e32418a9ec022dd70057bd19f686`. Draft PR, not merged.
+Patch `audit/ea01-dpapi-plan.patch` = origin/main..59bf5f4 (1 commit, 1 file: `docs/EA01_DPAPI_PLAN.md`), SHA-256 `013b5a8c9fcf318e7253dbf9638052eeefcd741b943f32204165d4106f5c0c28` (`git apply --check` on main: ok).
+The Batch B prompt says: show the migration and rollback plan in the PR BEFORE coding and wait for the Owner's approval. So no code, no test and no failing test exist yet for EA-01.
+
+## Finding (read from the code)
+- `core/src/keyring.rs:70-74` `hw_key`: the daily key wrap is made only from the board, CPU and disk IDs; `keyring.rs:83-97` creates the random master key; the wraps sit in `keyring.json` beside the database (`src-tauri/src/state.rs:77-88`, `%LOCALAPPDATA%\TREZQORA\Data`).
+- The recovery-code wrap (`keyring.rs:76-79`, `:152`) and backups (`backup.rs:279`, `recovery_only`) are not affected.
+- Places that seal or open the hardware wrap: `app.rs:221` setup, `app.rs:381` join, `app.rs:517` boot, `app.rs:670` rehost, `restore.rs:321` and `restore.rs:503-507`.
+- `trezqora-core` has `#![forbid(unsafe_code)]` (`core/src/lib.rs:3`); the app crate already uses the `windows` crate with `unsafe` (`src-tauri/src/single_instance.rs:88-112`), so the DPAPI call goes there behind a core trait.
+
+## Plan summary (full text: `docs/EA01_DPAPI_PLAN.md`)
+- Keyring v2: the hardware wraps are also protected with DPAPI for the current Windows user; the recovery wrap and the backup format stay the same.
+- Migration on first start, per PC: open the old way, build and test v2 in memory, write it durably, read it back, and only then replace `keyring.json.bak`. Any failure keeps v1 and the shop opens as today. No hardware-only copy is left afterwards.
+- DPAPI fails (Windows reinstalled, profile reset): new start-up state `KEY_LOCKED`, "Enter your recovery code", then sealed again. Hardware also changed: the existing rehost screen.
+- Rollback: previous app version + recovery code + this PC's existing licence key on its rehost screen; failed migration = nothing to do.
+- Honest limit: without a Windows password (and ideally BitLocker) DPAPI helps much less.
+
+## Gates on 59bf5f4 (docs only; Linux container)
+npm run lint 0; npm test 0; npm run build 0; cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (390 passed, 0 failed, 11 ignored, pre-existing).
+pkr_golden.txt SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0`, unchanged.
+NOT run: GitHub CI on this PR (pending at write time); no EA-01 test exists yet (plan only); Windows DPAPI behaviour is not verified here.
+
+## Needs the Owner (the five questions in the plan, section 10)
+1. Lock to the current Windows user (recommended) or to the whole PC?
+2. A Windows password on every shop PC, and BitLocker in the Windows checklist?
+3. Approve the new "Enter your recovery code" start-up screen (same PC, no licence key)?
+4. Rollback: is "previous version + recovery code + existing licence key" enough, or add an Owner-PIN "turn off the Windows lock" action?
+5. Approve one new feature flag, `Win32_Security_Cryptography`, on the already-approved `windows` crate?
+
 # LAST RUN: Batch B item 9, EA-11 + reports (supplier payment matching, ageing, stock value, purchases, refills due), 18 Dec 2026
 
 Branch `claude/ea11-reports` from main `19e5d2f` (PR #47 merged by the Owner). Code commit `4d3de1d79b55c45af9bf0457222d5636d8fa2e85`. Draft PR, not merged.
