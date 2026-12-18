@@ -13,6 +13,8 @@ use std::path::Path;
 pub const INTERVAL_SECS: i64 = 2 * 3600;
 /// Even with no posting at all, an open app takes one backup a day (covers changes that are not postings).
 pub const DAILY_FLOOR_SECS: i64 = 24 * 3600;
+/// EA-16: the synced folder is "stale" when its last good copy is older than a day plus one 2-hour slot.
+pub const SYNC_STALE_SECS: i64 = DAILY_FLOOR_SECS + INTERVAL_SECS;
 /// After a failed attempt, retry no sooner than this (a missing USB drive must not be hammered every minute).
 pub const RETRY_AFTER_FAILURE_SECS: i64 = 15 * 60;
 
@@ -87,6 +89,10 @@ pub struct BackupStatus {
     /// because checking an offline network share can take seconds.
     pub missing_folders: Vec<String>,
     pub next_slot_at: Option<String>,
+    /// EA-16: the configured synced folder (the off-site copy) when it has no good copy, its last copy failed, or its
+    /// last good copy is older than `SYNC_STALE_SECS`, e.g. `Synced folder D:\OneDrive\Trezqora: last good copy 30 h
+    /// ago`. From the database only (no file-system call).
+    pub stale_folders: Vec<String>,
 }
 
 /// First path component (drive prefix on Windows, root on Unix), lower-cased: two paths with the same key are on the
@@ -116,6 +122,44 @@ pub fn missing_folders(dirs: &BackupDirs) -> Vec<String> {
         .into_iter()
         .map(|(layer, p)| format!("{} {}", if layer == "L2_USB" { "USB folder" } else { "Synced folder" }, p.display()))
         .collect()
+}
+
+/// EA-16: what the Owner must know about the configured synced folder, from `backup_logs` rows written to it.
+fn sync_folder_problem(conn: &Connection, dir: &Path, now: &str) -> Result<Option<String>> {
+    let shown = dir.display().to_string();
+    // Rows for files inside this folder only ("...\Trezqora2\..." is not "...\Trezqora\...").
+    let prefix = format!("{}{}", shown.trim_end_matches(['/', '\\']), std::path::MAIN_SEPARATOR);
+    let last = |status: &str| -> Result<Option<(String, String)>> {
+        Ok(conn
+            .query_row(
+                "SELECT created_at, error_msg FROM backup_logs WHERE layer = 'L3_SYNC_FOLDER' AND status = ?1
+                   AND substr(destination_path, 1, length(?2)) = ?2 ORDER BY created_at DESC, id DESC LIMIT 1",
+                rusqlite::params![status, prefix],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    };
+    let ok = last("SUCCESS")?;
+    let bad = last("FAILED")?;
+    let msg = match (&ok, &bad) {
+        (_, Some((b, err))) if ok.as_ref().is_none_or(|(o, _)| b.as_str() > o.as_str()) => Some(format!("the last copy failed ({err})")),
+        (None, _) => Some("no good copy yet".to_string()),
+        (Some((o, _)), _) => {
+            let secs = diff_secs(now, o)?;
+            (secs > SYNC_STALE_SECS).then(|| {
+                let h = secs / 3600;
+                format!(
+                    "last good copy {}",
+                    if h < 48 {
+                        format!("{h} h ago")
+                    } else {
+                        format!("{} days ago", h / 24)
+                    }
+                )
+            })
+        }
+    };
+    Ok(msg.map(|m| format!("Synced folder {shown}: {m}")))
 }
 
 pub fn status(conn: &Connection, dirs: &BackupDirs, data_dir: &Path, now: &str) -> Result<BackupStatus> {
@@ -152,5 +196,9 @@ pub fn status(conn: &Connection, dirs: &BackupDirs, data_dir: &Path, now: &str) 
         failing,
         only_on_data_disk: !has_off_disk_copy(dirs, data_dir),
         missing_folders: Vec::new(),
+        stale_folders: match dirs.sync_dir.as_ref().filter(|p| !p.as_os_str().is_empty()) {
+            Some(d) => sync_folder_problem(conn, d, now)?.into_iter().collect(),
+            None => Vec::new(),
+        },
     })
 }

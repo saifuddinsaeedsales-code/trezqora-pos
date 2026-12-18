@@ -18,6 +18,8 @@ export interface BackupStatus {
   failing: boolean; onlyOnDataDisk: boolean; nextSlotAt: string | null;
   /** Configured USB / synced folders that cannot be reached now, e.g. "USB folder E:\\TrezqoraBackups" (Rust `missing_folders`). */
   missingFolders?: string[];
+  /** EA-16: the synced folder (off-site copy) has no recent good copy, e.g. "Synced folder D:\\OneDrive\\Trezqora: last good copy 30 h ago" (Rust `stale_folders`). */
+  staleFolders?: string[];
 }
 
 export const settingsApi = {
@@ -84,6 +86,7 @@ export function backupSummary(s: BackupStatus | null): { tone: BackupTone; text:
   if (s.failing) return { tone: "danger", text: `The last backup attempt failed (${s.lastFailureError || "unknown reason"}). Last good backup: ${ago}.` };
   if (age > 24 * 60) return { tone: "warn", text: `Last good backup was ${ago}. Open the app on a working PC or press Back up now.` };
   if (s.missingFolders?.length) return { tone: "warn", text: `Last good backup: ${ago}. Not found: ${s.missingFolders.join(", ")}. Plug in the USB drive or check the folder; only the local copy was made.` };
+  if (s.staleFolders?.length) return { tone: "warn", text: `Last good backup: ${ago}. ${s.staleFolders.join("; ")}. Check that the folder still exists and its cloud app (OneDrive or Google Drive) is signed in and syncing, then press Back up now.` };
   if (s.onlyOnDataDisk) return { tone: "warn", text: `Last good backup: ${ago}. All copies are on this PC's data drive; add a USB or synced folder in Settings.` };
   return { tone: "ok", text: `Last good backup: ${ago}.` };
 }

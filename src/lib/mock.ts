@@ -830,7 +830,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   // R0/R1 (DEMO DATA only): Settings, backup status, test print / test backup
   run_backup_now: () => [{ layer: "L2_LOCAL", ok: true, path: "C:\\DEMO\\trezqora_20990101_000000_demo.trezbackup", error: "" },
     ...demoMissingFolders().map((m) => ({ layer: m.layer, ok: false, path: m.dir, error: "folder not found" }))],
-  backup_status: () => ({ lastSuccessAt: nowText(), ageMinutes: 5, lastFailureAt: null, lastFailureError: "", failing: false, onlyOnDataDisk: true, missingFolders: demoMissingFolders().map((m) => `${m.label} ${m.dir}`), nextSlotAt: null }),
+  backup_status: () => ({ lastSuccessAt: nowText(), ageMinutes: 5, lastFailureAt: null, lastFailureError: "", failing: false, onlyOnDataDisk: true, missingFolders: demoMissingFolders().map((m) => `${m.label} ${m.dir}`), staleFolders: [], nextSlotAt: null }),
   settings_get: () => { ownerOnly(); return settingsView(); },
   settings_set_hardware: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.hardware = { ...(a.input as typeof demoSettings.hardware) }; return settingsView(); },
   settings_set_backup: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.backup = { ...(a.input as typeof demoSettings.backup) }; return settingsView(); },

@@ -166,14 +166,23 @@ impl Drop for Cleanup<'_> {
 /// EA-06: streams the container (header, keyring, then the snapshot file in chunks) to `dir/name.tmp`, flushes it to
 /// disk and renames it (EA-05), then re-reads the written file in chunks: its SHA-256 must equal what was written and
 /// its structure must parse. Returns (path, SHA-256, size).
-fn write_verified(dir: &Path, name: &str, kr: &[u8], snap: &Path) -> Result<(PathBuf, String, usize)> {
+pub(crate) fn write_verified(dir: &Path, name: &str, kr: &[u8], snap: &Path) -> Result<(PathBuf, String, usize)> {
     std::fs::create_dir_all(dir)?;
-    let final_path = dir.join(name);
     let tmp = dir.join(format!("{name}.tmp"));
+    let r = write_tmp_then_rename(dir, name, &tmp, kr, snap);
+    if r.is_err() {
+        // EA-16: an interrupted copy leaves no partial file behind (a synced folder would upload it).
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+fn write_tmp_then_rename(dir: &Path, name: &str, tmp: &Path, kr: &[u8], snap: &Path) -> Result<(PathBuf, String, usize)> {
+    let final_path = dir.join(name);
     let mut db = std::fs::File::open(snap)?;
     let db_len = db.metadata()?.len();
     let mut w = HashWriter {
-        inner: std::io::BufWriter::with_capacity(CHUNK, std::fs::File::create(&tmp)?),
+        inner: std::io::BufWriter::with_capacity(CHUNK, std::fs::File::create(tmp)?),
         sha: Sha256::new(),
         len: 0,
     };
@@ -182,13 +191,13 @@ fn write_verified(dir: &Path, name: &str, kr: &[u8], snap: &Path) -> Result<(Pat
     w.write_all(kr)?;
     w.write_all(&db_len.to_be_bytes())?;
     if copy_chunked(&mut db, &mut w)? != db_len {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp);
         return Err(CoreError::Invalid("the database snapshot changed while it was copied".into()));
     }
     w.flush()?;
     let (want, size) = (hex_encode(&w.sha.finalize()), w.len);
     let file = w.inner.into_inner().map_err(|e| CoreError::from(e.into_error()))?;
-    crate::util::sync_and_rename(file, &tmp, &final_path)?;
+    crate::util::sync_and_rename(file, tmp, &final_path)?;
     let (got, got_len) = hash_file(&final_path)?;
     if want != got || got_len != size {
         let _ = std::fs::remove_file(&final_path);

@@ -28,6 +28,7 @@ Restore the `trezqora.premigrate-<timestamp>` file next to the database (close t
 - Failures: each destination has a `backup_logs` row (SUCCESS or FAILED with the reason); a failed destination also writes a chained `BACKUP_FAILED` audit row; the Owner sees a banner. A failed destination never stops the others.
 - Retention: 30 daily + 12 monthly + every backup of the last 48 hours. Retention runs only after the new backup re-read and verified, never removes the newest backup, and never touches files that are not `trezqora_*.trezbackup`. Business records are never purged.
 - Restore: TV04 with the backup file and the Owner recovery code (unchanged).
+- Off-site copy: the synced folder (OneDrive / Google Drive for desktop); a warning shows when it has no good copy for more than 26 hours. Owner steps: `docs/BACKUP_SYNC_FOLDER.md`.
 
 ## 5. If a scheduled backup keeps failing
 Open TV09 Settings: the banner shows the last failure reason. Typical causes: USB drive removed (not an error: it is skipped), folder on a disconnected network share, drive full. Fix the folder or free space; the next attempt is within 15 minutes, or press "Back up now".
