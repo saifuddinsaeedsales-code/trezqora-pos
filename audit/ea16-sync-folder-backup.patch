@@ -1,0 +1,440 @@
+From a3c7d84d1f60c6f7d7016303503d2626c48cd0ad Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 07:36:15 +0000
+Subject: [PATCH] EA-16: warn when the synced backup folder has no recent good
+ copy
+
+The off-site copy stays the synced folder (OneDrive / Google Drive for
+desktop); no cloud API, no paid service, no new network code. Backup
+status now lists the synced folder when it has no good copy yet, its last
+copy failed while the local copy worked, or its last good copy is older
+than 26 hours; the banner and Settings show it. A failed copy removes its
+.tmp file at once so the cloud app never uploads a partial backup.
+Short Owner note: docs/BACKUP_SYNC_FOLDER.md.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqhRmXadRa6SqcMWpS
+---
+ DECISIONS.md                                 |   1 +
+ docs/BACKUP_SYNC_FOLDER.md                   |  31 +++++
+ docs/R0-R1-RUNBOOK.md                        |   1 +
+ src-tauri/core/src/backup.rs                 |  19 ++-
+ src-tauri/core/src/backup_sched.rs           |  48 ++++++++
+ src-tauri/core/src/lib.rs                    |   2 +
+ src-tauri/core/src/tests_ea16_sync_folder.rs | 119 +++++++++++++++++++
+ src/lib/mock.ts                              |   2 +-
+ src/lib/settings.ts                          |   3 +
+ src/lib/syncFolderBackup.build.test.ts       |  43 +++++++
+ 10 files changed, 263 insertions(+), 6 deletions(-)
+ create mode 100644 docs/BACKUP_SYNC_FOLDER.md
+ create mode 100644 src-tauri/core/src/tests_ea16_sync_folder.rs
+ create mode 100644 src/lib/syncFolderBackup.build.test.ts
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 0ed82ea..4493abb 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -200,3 +200,4 @@
+ - 2026-12 (EA-24, Batch B item 4): optional setting "Block the sale of stock with 30 days or less to expiry" (TV09 Settings, `app_settings.block_near_expiry_sale`, migration 5.2.10 with a down script). Default OFF; Owner + Owner PIN only; each change is audit-logged (`SETTINGS_NEAR_EXPIRY_BLOCK_SET`, "OFF -> ON"). The level is the existing screen warning level, fixed at 30 days (`expiry::NEAR_EXPIRY_WARN_DAYS`: TX01 "Near expiry (30 days)", TI02 red band); it is not configurable (thresholds stay after launch, decision 12). When ON, the POS picks only batches with more than 30 days left; FEFO order among them (expiry, paid before FOC, id) and the hard block of expired, recalled and blocked batches are unchanged. This counter only (like the F4 limit; not sent by LAN sync). The test helpers that list applied migrations sort by application order, since a text sort puts 5.2.10 before 5.2.2.
+ - 2026-12 (EA-10, Batch B item 5): the supplier invoice number is required on every GRN posted from TM01 (PO receive and urgent receive). A number already on a GRN of the same supplier (spaces and letter case ignored, blank numbers ignored) is refused and the earlier GRN is named; the Owner PIN can accept the repeat (`OWNER_APPROVAL` `GRN_DUPLICATE_INVOICE`, then `GRN_DUPLICATE_INVOICE_ACCEPTED` on the new GRN). The PIN is asked even when the Owner posts. No migration and no unique index: older GRNs with blank or repeated numbers stay valid; opening-stock GRNs from the importer are unchanged.
+ - 2026-12 (EA-08 + EA-09, Batch B item 6): one drawer, one shift. A shift can be opened only when no other shift is OPEN on this counter (any cashier, the Owner included); the refusal names the open shift and its cashier. The schema index (one OPEN shift per cashier per counter) is unchanged and no migration is added, so an older install that already has two open shifts on one counter can still close both. The Owner can close a cashier's abandoned shift on this counter from TF01 Shift reports ("Close for cashier"): Owner role, a reason (up to 200 characters) and the Owner PIN (`OWNER_APPROVAL` `SHIFT_FORCE_CLOSE`, checked before the close so a wrong PIN counts); the Owner counts the drawer and declares it without seeing expected totals (blind closing kept), the chained row keeps the cashier, and the close is logged as `SHIFT_CLOSED` plus `SHIFT_FORCE_CLOSED` (Owner, cashier, reason); the closing slip and shift-close backup run as for a normal close. Not for the Owner's own shift or another counter's shift. Test fixtures that had two cashiers sharing one counter now hand over (the first shift closes before the next opens); the two-week seed has a morning and an evening shift.
++- 2026-12 (EA-16, Batch B item 7): the off-site backup stays the synced folder (OneDrive / Google Drive for desktop); no cloud API, no paid service, no new network code or dependency (the unused `cloud_backup_enabled` / `cloud_credentials_enc` columns stay unused). Backup status gains `stale_folders`: the configured synced folder is reported when it has no good copy yet, its last copy failed while another destination worked, or its last good copy is older than 26 hours (a day plus one 2-hour slot); read from `backup_logs` rows inside that folder only. Shown in the top banner and Settings as a Deep Navy reminder (no amber). A failed copy now removes its `.tmp` file at once (a synced folder would upload it); a power-cut leftover is still removed by retention after an hour. Owner steps: `docs/BACKUP_SYNC_FOLDER.md`.
+diff --git a/docs/BACKUP_SYNC_FOLDER.md b/docs/BACKUP_SYNC_FOLDER.md
+new file mode 100644
+index 0000000..d56fcec
+--- /dev/null
++++ b/docs/BACKUP_SYNC_FOLDER.md
+@@ -0,0 +1,31 @@
++# Off-site backup with a synced folder (Owner note)
++
++TREZQORA does not upload backups itself: there is no cloud service to pay for and no internet connection in the app.
++The off-site copy is made by a cloud app you already use on the shop PC (OneDrive or Google Drive for desktop). The
++app writes each backup into a folder; the cloud app copies that folder to the internet.
++
++## Set it up once
++1. Install OneDrive (built into Windows) or Google Drive for desktop and sign in with the shop's account.
++2. Make a folder inside it, for example `C:\Users\<you>\OneDrive\TrezqoraBackups`.
++3. In TV09 Settings, Backup folders, put that folder in "Synced folder" and save with the Owner PIN.
++4. Press "Test backup folders" (it writes and removes a small test file), then "Back up now".
++5. Open the cloud app's website on your phone and check that a `trezqora_....trezbackup` file is there.
++
++## What the app does
++- A backup is written to the synced folder at every shift close, about every 2 hours when something was sold, and at
++  least once a day while the app is open. Old copies are thinned out (30 daily, 12 monthly, all of the last 48 hours).
++- Each copy is first written as a `.tmp` file and renamed only when complete and checked, so the cloud app never
++  uploads a half-written backup. If a copy fails, its `.tmp` file is removed at once; one left by a power cut is
++  removed by a later backup once it is more than an hour old.
++- The banner and Settings say "Synced folder ...: last good copy ... ago" when that folder has had no good copy for
++  more than 26 hours, "the last copy failed (...)" when writing to it fails, or "no good copy yet" after you change the
++  folder. The local copy still works in all these cases.
++
++## If you see the Synced folder warning
++- Check that the folder still exists and that the cloud app is signed in and not paused or full.
++- Press "Back up now". The warning goes away after the next good copy.
++
++## Restore on a new PC
++Download the newest `.trezbackup` file from the cloud website, install TREZQORA, and use TV04 Encrypted Backup &
++Restore with the file and the Owner recovery code. Keep the printed recovery code away from the shop (not in the
++synced folder): without it no backup can be opened. Try a restore on a spare PC once in a while.
+diff --git a/docs/R0-R1-RUNBOOK.md b/docs/R0-R1-RUNBOOK.md
+index 0b4d9cd..eaccf65 100644
+--- a/docs/R0-R1-RUNBOOK.md
++++ b/docs/R0-R1-RUNBOOK.md
+@@ -28,6 +28,7 @@ Restore the `trezqora.premigrate-<timestamp>` file next to the database (close t
+ - Failures: each destination has a `backup_logs` row (SUCCESS or FAILED with the reason); a failed destination also writes a chained `BACKUP_FAILED` audit row; the Owner sees a banner. A failed destination never stops the others.
+ - Retention: 30 daily + 12 monthly + every backup of the last 48 hours. Retention runs only after the new backup re-read and verified, never removes the newest backup, and never touches files that are not `trezqora_*.trezbackup`. Business records are never purged.
+ - Restore: TV04 with the backup file and the Owner recovery code (unchanged).
++- Off-site copy: the synced folder (OneDrive / Google Drive for desktop); a warning shows when it has no good copy for more than 26 hours. Owner steps: `docs/BACKUP_SYNC_FOLDER.md`.
+ 
+ ## 5. If a scheduled backup keeps failing
+ Open TV09 Settings: the banner shows the last failure reason. Typical causes: USB drive removed (not an error: it is skipped), folder on a disconnected network share, drive full. Fix the folder or free space; the next attempt is within 15 minutes, or press "Back up now".
+diff --git a/src-tauri/core/src/backup.rs b/src-tauri/core/src/backup.rs
+index 0d2bd8a..0604432 100644
+--- a/src-tauri/core/src/backup.rs
++++ b/src-tauri/core/src/backup.rs
+@@ -166,14 +166,23 @@ impl Drop for Cleanup<'_> {
+ /// EA-06: streams the container (header, keyring, then the snapshot file in chunks) to `dir/name.tmp`, flushes it to
+ /// disk and renames it (EA-05), then re-reads the written file in chunks: its SHA-256 must equal what was written and
+ /// its structure must parse. Returns (path, SHA-256, size).
+-fn write_verified(dir: &Path, name: &str, kr: &[u8], snap: &Path) -> Result<(PathBuf, String, usize)> {
++pub(crate) fn write_verified(dir: &Path, name: &str, kr: &[u8], snap: &Path) -> Result<(PathBuf, String, usize)> {
+     std::fs::create_dir_all(dir)?;
+-    let final_path = dir.join(name);
+     let tmp = dir.join(format!("{name}.tmp"));
++    let r = write_tmp_then_rename(dir, name, &tmp, kr, snap);
++    if r.is_err() {
++        // EA-16: an interrupted copy leaves no partial file behind (a synced folder would upload it).
++        let _ = std::fs::remove_file(&tmp);
++    }
++    r
++}
++
++fn write_tmp_then_rename(dir: &Path, name: &str, tmp: &Path, kr: &[u8], snap: &Path) -> Result<(PathBuf, String, usize)> {
++    let final_path = dir.join(name);
+     let mut db = std::fs::File::open(snap)?;
+     let db_len = db.metadata()?.len();
+     let mut w = HashWriter {
+-        inner: std::io::BufWriter::with_capacity(CHUNK, std::fs::File::create(&tmp)?),
++        inner: std::io::BufWriter::with_capacity(CHUNK, std::fs::File::create(tmp)?),
+         sha: Sha256::new(),
+         len: 0,
+     };
+@@ -182,13 +191,13 @@ fn write_verified(dir: &Path, name: &str, kr: &[u8], snap: &Path) -> Result<(Pat
+     w.write_all(kr)?;
+     w.write_all(&db_len.to_be_bytes())?;
+     if copy_chunked(&mut db, &mut w)? != db_len {
+-        let _ = std::fs::remove_file(&tmp);
++        let _ = std::fs::remove_file(tmp);
+         return Err(CoreError::Invalid("the database snapshot changed while it was copied".into()));
+     }
+     w.flush()?;
+     let (want, size) = (hex_encode(&w.sha.finalize()), w.len);
+     let file = w.inner.into_inner().map_err(|e| CoreError::from(e.into_error()))?;
+-    crate::util::sync_and_rename(file, &tmp, &final_path)?;
++    crate::util::sync_and_rename(file, tmp, &final_path)?;
+     let (got, got_len) = hash_file(&final_path)?;
+     if want != got || got_len != size {
+         let _ = std::fs::remove_file(&final_path);
+diff --git a/src-tauri/core/src/backup_sched.rs b/src-tauri/core/src/backup_sched.rs
+index 155cbf8..8381cc6 100644
+--- a/src-tauri/core/src/backup_sched.rs
++++ b/src-tauri/core/src/backup_sched.rs
+@@ -13,6 +13,8 @@ use std::path::Path;
+ pub const INTERVAL_SECS: i64 = 2 * 3600;
+ /// Even with no posting at all, an open app takes one backup a day (covers changes that are not postings).
+ pub const DAILY_FLOOR_SECS: i64 = 24 * 3600;
++/// EA-16: the synced folder is "stale" when its last good copy is older than a day plus one 2-hour slot.
++pub const SYNC_STALE_SECS: i64 = DAILY_FLOOR_SECS + INTERVAL_SECS;
+ /// After a failed attempt, retry no sooner than this (a missing USB drive must not be hammered every minute).
+ pub const RETRY_AFTER_FAILURE_SECS: i64 = 15 * 60;
+ 
+@@ -87,6 +89,10 @@ pub struct BackupStatus {
+     /// because checking an offline network share can take seconds.
+     pub missing_folders: Vec<String>,
+     pub next_slot_at: Option<String>,
++    /// EA-16: the configured synced folder (the off-site copy) when it has no good copy, its last copy failed, or its
++    /// last good copy is older than `SYNC_STALE_SECS`, e.g. `Synced folder D:\OneDrive\Trezqora: last good copy 30 h
++    /// ago`. From the database only (no file-system call).
++    pub stale_folders: Vec<String>,
+ }
+ 
+ /// First path component (drive prefix on Windows, root on Unix), lower-cased: two paths with the same key are on the
+@@ -118,6 +124,44 @@ pub fn missing_folders(dirs: &BackupDirs) -> Vec<String> {
+         .collect()
+ }
+ 
++/// EA-16: what the Owner must know about the configured synced folder, from `backup_logs` rows written to it.
++fn sync_folder_problem(conn: &Connection, dir: &Path, now: &str) -> Result<Option<String>> {
++    let shown = dir.display().to_string();
++    // Rows for files inside this folder only ("...\Trezqora2\..." is not "...\Trezqora\...").
++    let prefix = format!("{}{}", shown.trim_end_matches(['/', '\\']), std::path::MAIN_SEPARATOR);
++    let last = |status: &str| -> Result<Option<(String, String)>> {
++        Ok(conn
++            .query_row(
++                "SELECT created_at, error_msg FROM backup_logs WHERE layer = 'L3_SYNC_FOLDER' AND status = ?1
++                   AND substr(destination_path, 1, length(?2)) = ?2 ORDER BY created_at DESC, id DESC LIMIT 1",
++                rusqlite::params![status, prefix],
++                |r| Ok((r.get(0)?, r.get(1)?)),
++            )
++            .optional()?)
++    };
++    let ok = last("SUCCESS")?;
++    let bad = last("FAILED")?;
++    let msg = match (&ok, &bad) {
++        (_, Some((b, err))) if ok.as_ref().is_none_or(|(o, _)| b.as_str() > o.as_str()) => Some(format!("the last copy failed ({err})")),
++        (None, _) => Some("no good copy yet".to_string()),
++        (Some((o, _)), _) => {
++            let secs = diff_secs(now, o)?;
++            (secs > SYNC_STALE_SECS).then(|| {
++                let h = secs / 3600;
++                format!(
++                    "last good copy {}",
++                    if h < 48 {
++                        format!("{h} h ago")
++                    } else {
++                        format!("{} days ago", h / 24)
++                    }
++                )
++            })
++        }
++    };
++    Ok(msg.map(|m| format!("Synced folder {shown}: {m}")))
++}
++
+ pub fn status(conn: &Connection, dirs: &BackupDirs, data_dir: &Path, now: &str) -> Result<BackupStatus> {
+     let last_ok = max_ts(conn, "SUCCESS")?;
+     let last_bad = max_ts(conn, "FAILED")?;
+@@ -152,5 +196,9 @@ pub fn status(conn: &Connection, dirs: &BackupDirs, data_dir: &Path, now: &str)
+         failing,
+         only_on_data_disk: !has_off_disk_copy(dirs, data_dir),
+         missing_folders: Vec::new(),
++        stale_folders: match dirs.sync_dir.as_ref().filter(|p| !p.as_os_str().is_empty()) {
++            Some(d) => sync_folder_problem(conn, d, now)?.into_iter().collect(),
++            None => Vec::new(),
++        },
+     })
+ }
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index fba9ca8..e0e88f2 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -89,6 +89,8 @@ mod tests_ea08_09_shift_control;
+ #[cfg(test)]
+ mod tests_ea10_supplier_invoice;
+ #[cfg(test)]
++mod tests_ea16_sync_folder;
++#[cfg(test)]
+ mod tests_ea18_ct_eq;
+ #[cfg(test)]
+ mod tests_ea19_newer_db;
+diff --git a/src-tauri/core/src/tests_ea16_sync_folder.rs b/src-tauri/core/src/tests_ea16_sync_folder.rs
+new file mode 100644
+index 0000000..a2e19e7
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea16_sync_folder.rs
+@@ -0,0 +1,119 @@
++//! EA-16 (enterprise audit): the off-site copy is the synced folder (OneDrive / Google Drive desktop folder); there is
++//! no cloud API and no new network code. The Owner is told when that folder has no recent good copy (stale or failing
++//! while the local copy works), and an interrupted copy never leaves a partial file in the folder for the cloud app to
++//! upload. All data is synthetic.
++use crate::backup::{self, BackupDirs};
++use crate::backup_sched;
++use crate::tests_stage2::{fx, Fx};
++use crate::util::{add_secs, Clock};
++use std::path::{Path, PathBuf};
++
++fn dirs(f: &Fx, sync: Option<PathBuf>) -> BackupDirs {
++    BackupDirs {
++        local_dir: None,
++        fallback_dir: f._dir.path().join("fallback"),
++        usb_dir: None,
++        sync_dir: sync,
++    }
++}
++
++fn backup_at(f: &Fx, d: BackupDirs, now: &str) {
++    let job = backup::prepare_job(
++        "MANUAL",
++        &f.ctx.conn,
++        &f.ctx.env,
++        &f.ctx.paths.db_path(),
++        &f.ctx.db_key,
++        &f.ctx.keyring,
++        d,
++        &f.ctx.paths.tmp_dir(),
++        now,
++    )
++    .unwrap();
++    let out = job.execute();
++    assert!(job.finish(&f.ctx.conn, &f.ctx.env, &out, now).unwrap().ok);
++}
++
++fn stale(f: &Fx, d: &BackupDirs, now: &str) -> Vec<String> {
++    backup_sched::status(&f.ctx.conn, d, &f.ctx.paths.data_dir, now)
++        .unwrap()
++        .stale_folders
++}
++
++fn log(f: &Fx, layer: &str, path: &Path, ok: bool, err: &str, at: &str) {
++    let id = crate::ids::next_id(&f.ctx.conn, "backup_logs", 1).unwrap();
++    f.ctx
++        .conn
++        .execute(
++            "INSERT INTO backup_logs(id, layer, destination_path, status, error_msg, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
++            rusqlite::params![
++                id,
++                layer,
++                path.join("trezqora_x.trezbackup").display().to_string(),
++                if ok { "SUCCESS" } else { "FAILED" },
++                err,
++                at
++            ],
++        )
++        .unwrap();
++}
++
++#[test]
++fn a_synced_folder_without_a_recent_good_copy_is_reported() {
++    let f = fx();
++    let sync = f._dir.path().join("OneDrive").join("Trezqora");
++    std::fs::create_dir_all(&sync).unwrap();
++    let d = dirs(&f, Some(sync.clone()));
++    let t0 = f.clock.now_utc();
++
++    // Not configured: nothing to report. Configured with a fresh copy: nothing to report.
++    assert!(stale(&f, &dirs(&f, None), &t0).is_empty());
++    backup_at(&f, dirs(&f, Some(sync.clone())), &t0);
++    assert!(stale(&f, &d, &t0).is_empty());
++    assert!(stale(&f, &d, &add_secs(&t0, 25 * 3600).unwrap()).is_empty());
++
++    // More than 26 hours (a day plus one 2-hour slot) without a good copy there: reported, folder named.
++    let s = stale(&f, &d, &add_secs(&t0, 27 * 3600).unwrap());
++    assert_eq!(s.len(), 1, "{s:?}");
++    assert!(s[0].starts_with(&format!("Synced folder {}", sync.display())), "{}", s[0]);
++    assert!(s[0].contains("last good copy 27 h ago"), "{}", s[0]);
++
++    // The local copy works but the synced folder fails: reported with the error, though the overall status is not
++    // "failing" (another destination succeeded in the same run).
++    let t1 = add_secs(&t0, 3600).unwrap();
++    log(&f, "L2_LOCAL", &f._dir.path().join("fallback"), true, "", &t1);
++    log(&f, "L3_SYNC_FOLDER", &sync, false, "Access is denied.", &t1);
++    let st = backup_sched::status(&f.ctx.conn, &d, &f.ctx.paths.data_dir, &t1).unwrap();
++    assert!(!st.failing);
++    assert_eq!(st.stale_folders.len(), 1, "{:?}", st.stale_folders);
++    assert!(
++        st.stale_folders[0].contains("the last copy failed (Access is denied.)"),
++        "{}",
++        st.stale_folders[0]
++    );
++
++    // A new synced folder (setting changed) has no good copy yet; a folder whose name starts the same is not mixed up.
++    let other = f._dir.path().join("OneDrive").join("Trezqora2");
++    let s = stale(&f, &dirs(&f, Some(other.clone())), &t1);
++    assert_eq!(s, vec![format!("Synced folder {}: no good copy yet", other.display())]);
++}
++
++#[test]
++fn an_interrupted_copy_leaves_no_partial_file() {
++    let f = fx();
++    let sync = f._dir.path().join("sync");
++    std::fs::create_dir_all(&sync).unwrap();
++    let snap = f._dir.path().join("snap.bin");
++    std::fs::write(&snap, vec![7u8; 4096]).unwrap();
++    // The final name is taken by a folder, so the copy fails at the last step (like a sync app locking the file).
++    let name = "trezqora_20261207_100000_abcd.trezbackup";
++    std::fs::create_dir_all(sync.join(name)).unwrap();
++    assert!(backup::write_verified(&sync, name, b"keyring", &snap).is_err());
++    let left: Vec<String> = std::fs::read_dir(&sync)
++        .unwrap()
++        .filter_map(|e| e.ok())
++        .map(|e| e.file_name().to_string_lossy().into_owned())
++        .filter(|n| n.ends_with(".tmp"))
++        .collect();
++    assert!(left.is_empty(), "partial copy left for the cloud app to upload: {left:?}");
++}
+diff --git a/src/lib/mock.ts b/src/lib/mock.ts
+index ad9a84a..5187a95 100644
+--- a/src/lib/mock.ts
++++ b/src/lib/mock.ts
+@@ -830,7 +830,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
+   // R0/R1 (DEMO DATA only): Settings, backup status, test print / test backup
+   run_backup_now: () => [{ layer: "L2_LOCAL", ok: true, path: "C:\\DEMO\\trezqora_20990101_000000_demo.trezbackup", error: "" },
+     ...demoMissingFolders().map((m) => ({ layer: m.layer, ok: false, path: m.dir, error: "folder not found" }))],
+-  backup_status: () => ({ lastSuccessAt: nowText(), ageMinutes: 5, lastFailureAt: null, lastFailureError: "", failing: false, onlyOnDataDisk: true, missingFolders: demoMissingFolders().map((m) => `${m.label} ${m.dir}`), nextSlotAt: null }),
++  backup_status: () => ({ lastSuccessAt: nowText(), ageMinutes: 5, lastFailureAt: null, lastFailureError: "", failing: false, onlyOnDataDisk: true, missingFolders: demoMissingFolders().map((m) => `${m.label} ${m.dir}`), staleFolders: [], nextSlotAt: null }),
+   settings_get: () => { ownerOnly(); return settingsView(); },
+   settings_set_hardware: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.hardware = { ...(a.input as typeof demoSettings.hardware) }; return settingsView(); },
+   settings_set_backup: (a) => { ownerOnly(); checkPin(a.ownerPin); demoSettings.backup = { ...(a.input as typeof demoSettings.backup) }; return settingsView(); },
+diff --git a/src/lib/settings.ts b/src/lib/settings.ts
+index 22e6488..a9ec2b6 100644
+--- a/src/lib/settings.ts
++++ b/src/lib/settings.ts
+@@ -18,6 +18,8 @@ export interface BackupStatus {
+   failing: boolean; onlyOnDataDisk: boolean; nextSlotAt: string | null;
+   /** Configured USB / synced folders that cannot be reached now, e.g. "USB folder E:\\TrezqoraBackups" (Rust `missing_folders`). */
+   missingFolders?: string[];
++  /** EA-16: the synced folder (off-site copy) has no recent good copy, e.g. "Synced folder D:\\OneDrive\\Trezqora: last good copy 30 h ago" (Rust `stale_folders`). */
++  staleFolders?: string[];
+ }
+ 
+ export const settingsApi = {
+@@ -84,6 +86,7 @@ export function backupSummary(s: BackupStatus | null): { tone: BackupTone; text:
+   if (s.failing) return { tone: "danger", text: `The last backup attempt failed (${s.lastFailureError || "unknown reason"}). Last good backup: ${ago}.` };
+   if (age > 24 * 60) return { tone: "warn", text: `Last good backup was ${ago}. Open the app on a working PC or press Back up now.` };
+   if (s.missingFolders?.length) return { tone: "warn", text: `Last good backup: ${ago}. Not found: ${s.missingFolders.join(", ")}. Plug in the USB drive or check the folder; only the local copy was made.` };
++  if (s.staleFolders?.length) return { tone: "warn", text: `Last good backup: ${ago}. ${s.staleFolders.join("; ")}. Check that the folder still exists and its cloud app (OneDrive or Google Drive) is signed in and syncing, then press Back up now.` };
+   if (s.onlyOnDataDisk) return { tone: "warn", text: `Last good backup: ${ago}. All copies are on this PC's data drive; add a USB or synced folder in Settings.` };
+   return { tone: "ok", text: `Last good backup: ${ago}.` };
+ }
+diff --git a/src/lib/syncFolderBackup.build.test.ts b/src/lib/syncFolderBackup.build.test.ts
+new file mode 100644
+index 0000000..b2a51f4
+--- /dev/null
++++ b/src/lib/syncFolderBackup.build.test.ts
+@@ -0,0 +1,43 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++import { mockInvoke } from "./mock";
++import { backupBanner, backupSummary, type BackupStatus } from "./settings";
++
++// EA-16: the synced folder (OneDrive / Google Drive desktop folder) is the off-site copy. When it has no recent good
++// copy the Owner is told, even while the local copy is fine. Synthetic data only.
++const st = (o: Partial<BackupStatus> = {}): BackupStatus => ({
++  lastSuccessAt: "2026-12-07 10:00:00", ageMinutes: 30, lastFailureAt: null, lastFailureError: "", failing: false, onlyOnDataDisk: false,
++  missingFolders: [], staleFolders: [], nextSlotAt: null, ...o,
++});
++const STALE = "Synced folder D:\\OneDrive\\Trezqora: last good copy 30 h ago";
++
++describe("synced folder warning (EA-16)", () => {
++  it("warns in Settings and in the top banner when the synced folder has no recent good copy", () => {
++    const sum = backupSummary(st({ staleFolders: [STALE] }));
++    expect(sum.tone).toBe("warn");
++    expect(sum.text).toContain(STALE);
++    expect(sum.text).toContain("cloud app");
++    expect(backupBanner(st({ staleFolders: [STALE] }))?.text).toContain(STALE);
++    // A failed or missing backup still comes first; nothing to say when the folder is fine.
++    expect(backupSummary(st({ staleFolders: [STALE], failing: true, lastFailureError: "disk full" })).tone).toBe("danger");
++    expect(backupSummary(st()).tone).toBe("ok");
++    expect(backupSummary(st({ staleFolders: undefined })).tone).toBe("ok");
++  });
++  it("is part of the DEMO status", async () => {
++    await mockInvoke("login", { username: "demo.owner", pin: "111111" });
++    const s = (await mockInvoke("backup_status", {})) as BackupStatus;
++    expect(Array.isArray(s.staleFolders)).toBe(true);
++    await mockInvoke("logout", {});
++  });
++});
++
++// The Owner note: how to use the synced folder safely (no paid service, no new network code in the app).
++const doc = readFileSync(new URL("../../docs/BACKUP_SYNC_FOLDER.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
++describe.each([["LF", doc], ["CRLF", doc.replace(/\n/g, "\r\n")]])("Owner note on the synced folder (%s)", (_eol, text) => {
++  it("covers set-up, the warning, the recovery code and a restore check", () => {
++    for (const must of ["OneDrive", "Google Drive", "Test backup folders", "Back up now", "recovery code", "Synced folder", "TV04"]) {
++      expect(text).toContain(must);
++    }
++  });
++});
+-- 
+2.43.0
+
