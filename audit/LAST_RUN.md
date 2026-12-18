@@ -1,3 +1,41 @@
+# LAST RUN: Batch B item 8, EA-12 (batch hold / release, DRAP recall release), 18 Dec 2026
+
+Branch `claude/ea12-batch-hold` from main `86f3d9b` (PR #46 merged by the Owner). Code commit `c5a7370bfaabcbc146bc6624e1afc7d094666ff1`. Draft PR, not merged.
+Patch `audit/ea12-batch-hold.patch` = origin/main..c5a7370 (1 commit, 12 files, +537 -11), SHA-256 `31c66c38b1648ec3b47923a47a5045110dac1b1fda611b2c0df939614f5f1a09` (`git apply --check` on main: ok).
+Source: `claude/enterprise-audit` (PR #36, read only) EA-12: no batch hold/release; `QUARANTINE` / `EXPIRED_BLOCKED` never set; a recall cannot be reversed (`schema.sql:332` `stock_batches.batch_status` CHECK; `core/src/returns.rs:594-648` `record_recall`; `migrations/0008_immutability_guards.sql:56-61` recall rows immutable).
+
+## Design (no migration, no enum renamed)
+- Hold: Owner + reason (1-300) + Owner PIN (`OWNER_APPROVAL` `BATCH_HOLD`, in its own step so a wrong PIN counts); `ACTIVE` -> `QUARANTINE`; `BATCH_HELD` row (reference `BATCH-<id>`) in the chained audit log = the hold document. Release: same rules, `QUARANTINE` -> `ACTIVE`, `BATCH_RELEASED`. FEFO (`pos.rs`, `batch_status = 'ACTIVE'`) is unchanged, so a held batch is never sold.
+- Recall release: Owner + reason + Owner PIN (`DRAP_RECALL_RELEASE`); `DRAP_RECALL_RELEASED` row with the recall ref. The `batch_recalls` row never changes (0008 trigger untouched). New `returns::recall_stands` = a recall of that medicine + batch number without a release; used by GRN posting (`grn.rs:145` before) and by the release itself (another standing recall of the same batch keeps it RECALLED). A batch held before the recall goes back to `QUARANTINE`.
+- LAN: `sync.rs` kept a local `RECALLED` status forever (`sync.rs:514-517` before); now only while a recall of that batch still stands locally. The release audit row is written before the batch update in the same transaction, so it reaches the other counter first.
+- UI: TM01 Write-off (TI04, Owner): "Hold batch (never sold)" / "Release hold" for the chosen batch, using the reason and Owner PIN fields. TM01 Recall (Owner): "Release a withdrawn recall" (ref, reason, Owner PIN). No new T-code; no amber.
+
+## Evidence
+
+| Finding | File:line before | After | Test | RED | GREEN |
+|---|---|---|---|---|---|
+| EA-12 hold / release | none (no code set `QUARANTINE`) | `returns::hold_batch`, `release_batch` (`set_hold`) | `tests_ea12_batch_hold::a_held_batch_is_never_sold_and_a_release_makes_it_sellable_again`, `a_recalled_batch_is_not_held_or_released_as_a_hold` | seams returned `Invalid("not built")` | passed |
+| EA-12 recall release | `returns.rs:594-648`, `grn.rs:143-150` | `returns::release_recall`, `recall_stands`; GRN uses it | `a_withdrawn_recall_is_released_with_the_owner_pin` | `Invalid("not built")` | passed |
+| EA-12 LAN | `sync.rs:514-517` | RECALLED kept only while a recall stands | `holds_and_recall_releases_reach_the_other_counter` (two counters) | `left: ("RECALLED", "ACTIVE") right: ("ACTIVE", "ACTIVE")` | passed |
+| UI + mock | `src/screens/Tm01.tsx` WriteOff / Recall, `src/lib/tp.ts:90-93`, `src/lib/mock.ts:603` | buttons and form; `tm.holdBatch`, `tm.releaseRecall`; mock commands | `src/lib/batchHold.build.test.ts` (1 mock + 1 source x LF/CRLF = 3) | 3 failed (unknown DEMO command; source strings missing) | 3 passed |
+
+One test of my own was corrected before GREEN: it counted every `OWNER_APPROVAL` row, but the fixture's PO approval also writes one; it now counts only `BATCH_HOLD` / `BATCH_RELEASE` approvals. The DEMO test first checked the quote text for a batch number, which the DEMO quote never shows; it now checks the quantity limit (130 EA refused while the 30 EA batch is held, accepted after release).
+pkr_golden.txt SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0`, unchanged vs main.
+
+## Self-review (hostile)
+- Every new command re-checks Owner role, module, posting lock and the Owner PIN in Rust; the batch state is re-checked inside the transaction.
+- State lives in the chained audit log (`DRAP_RECALL_RELEASED`, `BATCH_HELD`): business logic now reads the audit log for these events (as EA-33 does for PIN alerts). `audit_log` has no index on `reference_code`; the read runs only when a recall matches a GRN line or a release runs.
+- The sync rule change loosens one guard: a remote status may now replace a local `RECALLED` once the recall is released locally. A recall that still stands keeps blocking remote changes as before.
+- `EXPIRED_BLOCKED` stays unused (expired stock is already blocked by date).
+- Stage 3 line "later GRNs of that batch arrive RECALLED" now holds for recalls that are not released (DECISIONS line added).
+
+## Gates on c5a7370 (Linux container)
+npm run lint 0; npm test 0 (56 files, 246 passed); npm run build 0; cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (384 passed, 0 failed, 11 ignored, pre-existing).
+NOT run: GitHub CI on this PR (pending at write time), screenshots of TM01, Windows build, a real two-PC LAN, ignored perf tests.
+
+## Needs the Owner
+Confirm: hold/release and recall release are Owner-only (with the Owner PIN), they sit in TM01 Write-off and Recall (no new T-code), and the LAN sync change. Merge only when CI is green.
+
 # LAST RUN: Batch B item 7, EA-16 (synced-folder backup: stale warning, interrupted copy), 18 Dec 2026
 
 Branch `claude/ea16-sync-folder-backup` from main `be72804` (PR #45 merged by the Owner). Code commit `a3c7d84d1f60c6f7d7016303503d2626c48cd0ad`. Draft PR, not merged.
