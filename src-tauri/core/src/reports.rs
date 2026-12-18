@@ -30,7 +30,7 @@ fn need_sales_view(u: &AuthUser) -> Result<()> {
     }
 }
 
-fn tz(conn: &Connection) -> Result<(String, i64)> {
+pub(crate) fn tz(conn: &Connection) -> Result<(String, i64)> {
     let tz: String = conn.query_row("SELECT timezone FROM app_settings WHERE id = 1", [], |r| r.get(0))?;
     let off = expiry::tz_offset_secs(&tz)?;
     Ok((tz, off))
@@ -41,7 +41,7 @@ fn day(s: &str) -> Result<NaiveDate> {
 }
 
 /// UTC `[start, end)` text bounds for the local days `from..=to`.
-fn utc_window(from: NaiveDate, to: NaiveDate, offset_secs: i64) -> Result<(String, String)> {
+pub(crate) fn utc_window(from: NaiveDate, to: NaiveDate, offset_secs: i64) -> Result<(String, String)> {
     let start = from.and_hms_opt(0, 0, 0).ok_or_else(|| CoreError::Invalid("bad date".into()))? - Duration::seconds(offset_secs);
     let end = (to + Duration::days(1))
         .and_hms_opt(0, 0, 0)
@@ -50,7 +50,7 @@ fn utc_window(from: NaiveDate, to: NaiveDate, offset_secs: i64) -> Result<(Strin
     Ok((fmt_ts(start), fmt_ts(end)))
 }
 
-fn local_day(created_at: &str, offset_secs: i64) -> Result<String> {
+pub(crate) fn local_day(created_at: &str, offset_secs: i64) -> Result<String> {
     Ok(fmt_ts(parse_ts(created_at)? + Duration::seconds(offset_secs))[..10].to_string())
 }
 
@@ -75,7 +75,7 @@ pub fn resolve_days(conn: &Connection, from: &str, to: &str, now: &str, month_st
     Ok((from_d.to_string(), to_d.to_string()))
 }
 
-fn range(from: &str, to: &str) -> Result<(NaiveDate, NaiveDate)> {
+pub(crate) fn range(from: &str, to: &str) -> Result<(NaiveDate, NaiveDate)> {
     let (f, t) = (day(from)?, day(to)?);
     if f > t {
         return Err(CoreError::Invalid("the start date is after the end date".into()));
