@@ -39,6 +39,9 @@ export interface Statement { partyType: string; partyId: number; partyName: stri
 /** Every call is re-checked for role, permission, shift and posting lock in Rust. */
 export const tf = {
   close: (input: CloseInput) => invoke<CloseResult>("shift_close", { input }),
+  /** EA-09: the Owner closes a cashier's open shift on this counter (Owner PIN and reason; Rust checks and logs it). */
+  forceClose: (shiftId: number, input: CloseInput, reason: string, ownerPin: string) =>
+    invoke<CloseResult>("shift_force_close", { shiftId, input, reason, ownerPin }),
   report: (shiftId: number) => invoke<ShiftReport>("shift_report", { shiftId }),
   shifts: () => invoke<ShiftSummary[]>("shift_list", { limit: 50 }),
   post: (input: VoucherInput) => invoke<Voucher>("fin_post_voucher", { input }),

@@ -85,6 +85,8 @@ mod tests_ea06_stream;
 #[cfg(test)]
 mod tests_ea07_idempotency;
 #[cfg(test)]
+mod tests_ea08_09_shift_control;
+#[cfg(test)]
 mod tests_ea10_supplier_invoice;
 #[cfg(test)]
 mod tests_ea18_ct_eq;

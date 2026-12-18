@@ -8,10 +8,20 @@ const expense = (amountPaisa: number, paymentChannel = "CASH", ownerPin = "") =>
   mockInvoke("fin_post_voucher", { input: { kind: "EXPENSE", partyId: null, expenseCategory: "Tea", paymentChannel, amountPaisa, notes: "", ownerPin } });
 const signIn = (username: string, pin: string) => mockInvoke("login", { username, pin });
 
-/** Signs in and makes sure that user has an open shift with the demo float. */
+const pinOf = (who: "cashier" | "owner") => (who === "cashier" ? "222222" : "111111");
+const NOTHING = { denominations: {}, declaredCreditPaisa: 0, declaredExpensesPaisa: 0, declaredCardPaisa: 0, declaredBankOnlinePaisa: 0 };
+let drawer: "cashier" | "owner" | null = null;
+
+/** Signs in and makes sure that user has an open shift with the demo float. EA-08: one drawer, one shift, so the
+ *  previous user closes their shift first. */
 async function as(who: "cashier" | "owner") {
-  await signIn(`demo.${who}`, who === "cashier" ? "222222" : "111111");
+  if (drawer && drawer !== who) {
+    await signIn(`demo.${drawer}`, pinOf(drawer));
+    await mockInvoke("shift_close", { input: NOTHING });
+  }
+  await signIn(`demo.${who}`, pinOf(who));
   if (!(await mockInvoke("shift_current", {}))) await mockInvoke("shift_open", { openingFloatPaisa: FLOAT });
+  drawer = who;
 }
 
 // Order matters inside this file (one mock state): the cashier posts no cash expense before the exact-drawer test.

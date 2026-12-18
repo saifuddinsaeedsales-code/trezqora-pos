@@ -118,6 +118,11 @@ pub(crate) fn open(f: &Fx, u: &AuthUser) {
     shift::open(&f.ctx, u, 50_000, &f.now()).unwrap();
 }
 
+/// EA-08: one drawer, one shift. Closes `u`'s shift (blind closing, zero declarations) so the next user can open.
+pub(crate) fn hand_over(f: &Fx, u: &AuthUser) {
+    shift::close(&f.ctx, u, &shift::CloseInput::default(), &f.now()).unwrap();
+}
+
 pub(crate) fn line(mid: i64, qty: i64) -> SaleLineInput {
     SaleLineInput {
         medicine_id: mid,
@@ -736,6 +741,7 @@ fn double_return_is_locked_and_permissions() {
     };
     // A pos_sale cashier needs the Owner PIN; wrong PIN is refused and logged as a failed attempt.
     let c = staff(&f, "c2", r#"{"pos_sale":true}"#);
+    hand_over(&f, &f.owner);
     open(&f, &c);
     assert!(custret::post(&f.ctx, &c, &req(1, "", "CASH"), &f.now()).is_err());
     assert!(custret::post(&f.ctx, &c, &req(1, "999999", "CASH"), &f.now()).is_err());
@@ -753,6 +759,7 @@ fn double_return_is_locked_and_permissions() {
         .is_err());
     // A cashier with pos_return approves their own return without a PIN.
     let rr = staff(&f, "c3", r#"{"pos_return":true}"#);
+    hand_over(&f, &c);
     open(&f, &rr);
     // Credit invoice: the return goes back to the Credit Account, never cash (audit fix 3d).
     assert!(custret::post(&f.ctx, &rr, &req(1, "", "CASH"), &f.now()).is_err());

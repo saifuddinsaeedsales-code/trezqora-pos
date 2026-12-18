@@ -45,30 +45,41 @@ export default function Tf01({ initialTab, intent }: EntryProps = {}) {
   );
 }
 
-/** Cashier declares; nothing expected is shown. Ctrl+S locks the shift. */
-function Closing({ onError }: ErrProps) {
-  const [shift, setShift] = useState<Shift | null | undefined>(undefined);
+/** Cashier declares; nothing expected is shown. Ctrl+S locks the shift. With `forShift` (EA-09) the Owner counts the
+ *  drawer of a cashier's abandoned shift and closes it for them with a reason and the Owner PIN (still blind). */
+function Closing({ onError, forShift, onClosed }: ErrProps & { forShift?: ShiftSummary; onClosed?: () => void }) {
+  const [shift, setShift] = useState<Shift | null | undefined>(forShift ? { id: forShift.id, cashierId: 0, openedAt: forShift.openedAt, openingFloatPaisa: 0 } : undefined);
+  const [reason, setReason] = useState("");
+  const [pin, setPin] = useState("");
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [other, setOther] = useState({ credit: "", expenses: "", card: "", bank: "" });
   const [done, setDone] = useState<CloseResult | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { ts.shift().then(setShift).catch((e) => onError(message(e))); }, [onError]);
+  useEffect(() => { if (!forShift) ts.shift().then(setShift).catch((e) => onError(message(e))); }, [forShift, onError]);
   const denoms = toDenominations(counts);
   const money = (t: string) => (t.trim() === "" ? 0 : rupeesToPaisa(t));
   const vals = { credit: money(other.credit), expenses: money(other.expenses), card: money(other.card), bank: money(other.bank) };
-  const ready = denoms !== null && Object.values(vals).every((v) => v !== null);
-  const why = ready ? "" : whyBlocked([[denoms === null, "A note or coin count is not a whole number."], [true, "An amount is not a valid rupee amount."]]);
+  const ready = denoms !== null && Object.values(vals).every((v) => v !== null) && (!forShift || (reason.trim() !== "" && pin !== ""));
+  const why = ready ? "" : whyBlocked([
+    [denoms === null, "A note or coin count is not a whole number."],
+    [Object.values(vals).some((v) => v === null), "An amount is not a valid rupee amount."],
+    [!!forShift && reason.trim() === "", "Enter the reason."],
+    [!!forShift && pin === "", "Enter the Owner PIN."],
+  ]);
   useUnsaved("shift closing count", !done && [...Object.values(counts), ...Object.values(other)].some((v) => v.trim() !== ""));
   const loadShift = useApp((s) => s.loadShift);
   const submit = useCallback(() => {
     if (!ready) { onError(why); return; }
     if (busy || !denoms) return;
     setBusy(true);
-    tf.close({
+    const input = {
       denominations: denoms, declaredCreditPaisa: vals.credit ?? 0, declaredExpensesPaisa: vals.expenses ?? 0,
       declaredCardPaisa: vals.card ?? 0, declaredBankOnlinePaisa: vals.bank ?? 0,
-    }).then((r) => { setDone(r); setShift(null); onError(""); void loadShift(); }).catch((e) => onError(message(e))).finally(() => setBusy(false));
-  }, [ready, why, busy, denoms, vals.credit, vals.expenses, vals.card, vals.bank, onError, loadShift]);
+    };
+    (forShift ? tf.forceClose(forShift.id, input, reason.trim(), pin) : tf.close(input))
+      .then((r) => { setDone(r); setShift(null); onError(""); if (forShift) onClosed?.(); else void loadShift(); })
+      .catch((e) => { setPin(""); onError(message(e)); }).finally(() => setBusy(false));
+  }, [ready, why, busy, denoms, vals.credit, vals.expenses, vals.card, vals.bank, forShift, reason, pin, onError, loadShift, onClosed]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); submit(); } };
     window.addEventListener("keydown", h);
@@ -77,9 +88,9 @@ function Closing({ onError }: ErrProps) {
   if (done) {
     return (
       <div className="rounded border bg-primary-soft p-4 text-sm">
-        <b>Shift {done.shiftId} closed and locked</b> at {fmtShop(done.closedAt)}. Your cash count: PKR <span className={mono}>{formatPaisa(done.declaredCashPaisa)}</span>.
+        <b>Shift {done.shiftId} closed and locked</b>{forShift ? ` for ${forShift.cashierName}` : ""} at {fmtShop(done.closedAt)}. {forShift ? "Cash counted" : "Your cash count"}: PKR <span className={mono}>{formatPaisa(done.declaredCashPaisa)}</span>.
         <p className="mt-1">Chain head (also on the closing slip): <span className={mono}>{done.headHash.slice(0, 16)}</span></p>
-        <p className="mt-1 text-muted">The Owner sees whether each channel is short, excess or balanced.</p>
+        <p className="mt-1 text-muted">{forShift ? "Open the shift report to see whether each channel is short, excess or balanced." : "The Owner sees whether each channel is short, excess or balanced."}</p>
       </div>
     );
   }
@@ -108,14 +119,22 @@ function Closing({ onError }: ErrProps) {
         <p className="mt-2 text-sm">Counted: PKR <b className={mono}>{denoms ? formatPaisa(countedPaisa(denoms)) : "—"}</b></p>
       </div>
       <div className="space-y-2 tz-section text-sm">
-        <b>Other channels (your own totals)</b>
+        <b>{forShift ? `Other channels (${forShift.cashierName}'s totals, from the bills and slips)` : "Other channels (your own totals)"}</b>
         {field("credit", "Credit sales (Customer Credit)")}
         {field("expenses", "Shift expenses")}
         {field("card", "Card total")}
         {field("bank", "Bank / online total")}
         <p className="text-xs text-muted">Shift {shift.id} opened {fmtShop(shift.openedAt)}. Expected totals are not shown (blind closing).</p>
+        {forShift && (
+          <>
+            <label className="flex items-center justify-between gap-2">Reason
+              <input aria-label="Reason for closing this shift" className={`${input} w-64`} maxLength={200} value={reason} placeholder="e.g. cashier left without closing" onChange={(e) => setReason(e.target.value)} />
+            </label>
+            <div className="flex items-center justify-between gap-2">Owner PIN <PinBox pin={pin} setPin={setPin} /></div>
+          </>
+        )}
         <Why text={why} />
-        <button className={btn} disabled={!ready || busy} onClick={submit}>Close &amp; lock shift (Ctrl+S)</button>
+        <button className={btn} disabled={!ready || busy} onClick={submit}>{forShift ? `Close shift for ${forShift.cashierName} (Ctrl+S)` : "Close & lock shift (Ctrl+S)"}</button>
       </div>
     </div>
   );
@@ -272,7 +291,22 @@ function CreditLimit({ id, name, onError }: { id: number; name: string } & ErrPr
 function Reports({ onError }: ErrProps) {
   const [list, setList] = useState<ShiftSummary[]>([]);
   const [rep, setRep] = useState<ShiftReport | null>(null);
-  useEffect(() => { tf.shifts().then(setList).catch((e) => onError(message(e))); }, [onError]);
+  // EA-09: the open shift the Owner is closing for its cashier.
+  const [closing, setClosing] = useState<ShiftSummary | null>(null);
+  const me = useApp((s) => s.status?.user?.fullName);
+  const reload = useCallback(() => { tf.shifts().then(setList).catch((e) => onError(message(e))); }, [onError]);
+  useEffect(() => { reload(); }, [reload]);
+  if (closing) {
+    return (
+      <div className="space-y-2">
+        <div className="flex items-center gap-2 text-sm"><b>Close shift {closing.id} for {closing.cashierName}</b>
+          <span className="text-muted">Count the drawer of this counter. Use only when the cashier cannot close it.</span>
+          <button className={`${btnLight} ml-auto`} onClick={() => { setClosing(null); reload(); }}>Back to shift reports</button>
+        </div>
+        <Closing key={closing.id} forShift={closing} onClosed={reload} onError={onError} />
+      </div>
+    );
+  }
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <table className="tz-table tz-card self-start overflow-hidden">
@@ -281,7 +315,8 @@ function Reports({ onError }: ErrProps) {
           {list.map((s) => (
             <tr key={s.id} className="border-t">
               <td className={mono}>{s.id}</td><td>{s.cashierName}</td><td className={mono}>{fmtShop(s.openedAt)}</td><td>{displayText(s.status)}</td>
-              <td>{s.status === "CLOSED_LOCKED" ? <button className="tz-link" onClick={() => void tf.report(s.id).then(setRep).catch((e) => onError(message(e)))}>View report</button> : <span className="text-muted">Open</span>}</td>
+              <td>{s.status === "CLOSED_LOCKED" ? <button className="tz-link" onClick={() => void tf.report(s.id).then(setRep).catch((e) => onError(message(e)))}>View report</button>
+                : s.cashierName !== me ? <button className="tz-link" onClick={() => { setRep(null); onError(""); setClosing(s); }}>Close for cashier</button> : <span className="text-muted">Open</span>}</td>
             </tr>
           ))}
         </tbody>

@@ -59,7 +59,7 @@ pub fn ensure_not_before_open(shift: &Shift, now: &str) -> Result<()> {
     Ok(())
 }
 
-/// Opens a shift with the cash float in the drawer. One open shift per user per counter.
+/// Opens a shift with the cash float in the drawer. One open shift per counter (EA-08: one drawer, one shift).
 pub fn open(ctx: &CoreContext, u: &AuthUser, opening_float_paisa: i64, now: &str) -> Result<Shift> {
     if !(u.is_owner() || u.permissions.pos_sale || u.permissions.pos_return) {
         return Err(CoreError::Forbidden("needs the pos_sale permission".into()));
@@ -79,6 +79,12 @@ pub fn open(ctx: &CoreContext, u: &AuthUser, opening_float_paisa: i64, now: &str
             if current(conn, ctx.env.counter_id, u.id)?.is_some() {
                 return Err(CoreError::Invalid("your shift is already open".into()));
             }
+            if let Some((id, name)) = open_on_counter(conn, ctx.env.counter_id)? {
+                return Err(CoreError::Invalid(format!(
+                    "{name}'s shift SHIFT-{id} is still open on this counter (one drawer, one shift); {name} closes it first \
+                     (blind closing), or the Owner closes it for them in TF01 Shift reports"
+                )));
+            }
             let id = next_id(conn, "shifts", ctx.env.counter_id)?;
             conn.execute(
             "INSERT INTO shifts(id, counter_id, cashier_id, opened_at, status, opening_float_paisa) VALUES (?1, ?2, ?3, ?4, 'OPEN', ?5)",
@@ -96,6 +102,18 @@ pub fn open(ctx: &CoreContext, u: &AuthUser, opening_float_paisa: i64, now: &str
             require_open(conn, ctx.env.counter_id, u.id)
         },
     )
+}
+
+/// EA-08: the oldest OPEN shift on this counter (any cashier), with the cashier's name.
+fn open_on_counter(conn: &Connection, counter_id: i64) -> Result<Option<(i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT s.id, u.full_name FROM shifts s JOIN users u ON u.id = s.cashier_id
+             WHERE s.counter_id = ?1 AND s.status = 'OPEN' ORDER BY s.id LIMIT 1",
+            params![counter_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
 }
 
 // ------------------------------------------------------------------ TF01-A01 blind closing
@@ -261,7 +279,13 @@ fn denominations_json(d: &BTreeMap<String, i64>) -> Result<String> {
 /// (`SHIFT_CLOSE`) and audit-logs it. The result carries no expected totals (blind).
 pub fn close(ctx: &CoreContext, u: &AuthUser, input: &CloseInput, now: &str) -> Result<CloseResult> {
     ctx.ensure_posting_allowed()?;
-    let declared_cash = denominations_total(&input.denominations)?;
+    check_declarations(input)?;
+    lock_shift(ctx, u, input, None, now, |conn| require_open(conn, ctx.env.counter_id, u.id))
+}
+
+/// The cashier's declarations are in range (the cash count is validated by `denominations_total`).
+fn check_declarations(input: &CloseInput) -> Result<()> {
+    denominations_total(&input.denominations)?;
     let others = [
         ("credit", input.declared_credit_paisa),
         ("expenses", input.declared_expenses_paisa),
@@ -273,6 +297,20 @@ pub fn close(ctx: &CoreContext, u: &AuthUser, input: &CloseInput, now: &str) -> 
             return Err(CoreError::Invalid(format!("declared {name} must be 0 or more")));
         }
     }
+    Ok(())
+}
+
+/// Locks one open shift as a chained row with the given declarations (blind: the result has no expected totals),
+/// anchors the chains and audit-logs it. `on_behalf` = (cashier name, reason) when the Owner closes for a cashier.
+fn lock_shift(
+    ctx: &CoreContext,
+    u: &AuthUser,
+    input: &CloseInput,
+    on_behalf: Option<(&str, &str)>,
+    now: &str,
+    pick: impl Fn(&Connection) -> Result<Shift>,
+) -> Result<CloseResult> {
+    let declared_cash = denominations_total(&input.denominations)?;
     let json = denominations_json(&input.denominations)?;
     let conn = &ctx.conn;
     let env = &ctx.env;
@@ -282,7 +320,7 @@ pub fn close(ctx: &CoreContext, u: &AuthUser, input: &CloseInput, now: &str) -> 
         now,
         |_| false,
         || {
-            let s = require_open(conn, env.counter_id, u.id)?;
+            let s = pick(conn)?;
             let exp = expected_for(conn, s.id)?;
             let table = "shifts";
             let link = next_link(conn, &env.chain_key, table, env.counter_id, &env.counter_code)?;
@@ -340,6 +378,17 @@ pub fn close(ctx: &CoreContext, u: &AuthUser, input: &CloseInput, now: &str) -> 
                 &format!("declared cash {declared_cash}"),
                 now,
             )?;
+            if let Some((cashier, reason)) = on_behalf {
+                audit::log(
+                    conn,
+                    env,
+                    "SHIFT_FORCE_CLOSED",
+                    Some(u.id),
+                    &format!("SHIFT-{}", s.id),
+                    &format!("closed by the Owner for {cashier} (user {}); reason: {reason}", s.cashier_id),
+                    now,
+                )?;
+            }
             let anchors = record_chain_anchors(conn, env, "SHIFT_CLOSE", now)?;
             Ok(CloseResult {
                 shift_id: s.id,
@@ -549,4 +598,81 @@ pub fn closing_slip(conn: &Connection, r: &CloseResult) -> Result<crate::receipt
         lines,
         qr: format!("TZQS|SHIFT-{}|{head}", r.shift_id),
     })
+}
+
+/// EA-09: the Owner closes a cashier's abandoned shift on this counter, with the Owner PIN and a reason. The Owner
+/// counts the drawer and declares it like the cashier would (blind: the result has no expected totals; the variance
+/// is in the shift report). The chained row keeps the cashier; the PIN approval (`OWNER_APPROVAL`
+/// `SHIFT_FORCE_CLOSE`) is checked in its own step first, so a failed attempt survives a refused close, and the close
+/// is logged as `SHIFT_CLOSED` plus `SHIFT_FORCE_CLOSED` (Owner, cashier, reason).
+pub fn force_close(
+    ctx: &CoreContext,
+    u: &AuthUser,
+    shift_id: i64,
+    input: &CloseInput,
+    reason: &str,
+    owner_pin: &str,
+    now: &str,
+) -> Result<CloseResult> {
+    perms::owner(u, "closing a shift for a cashier")?;
+    ctx.ensure_posting_allowed()?;
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(CoreError::Invalid("enter the reason for closing this shift for the cashier".into()));
+    }
+    if reason.chars().count() > 200 {
+        return Err(CoreError::Invalid("the reason is longer than 200 characters".into()));
+    }
+    check_declarations(input)?;
+    let conn = &ctx.conn;
+    let (cashier_id, cashier) = open_shift_on_counter(conn, ctx.env.counter_id, shift_id)?;
+    if cashier_id == u.id {
+        return Err(CoreError::Invalid("this is your own shift; close it in TF01 Blind closing".into()));
+    }
+    crate::auth::approve_with_owner_pin(
+        conn,
+        &ctx.env,
+        u.id,
+        owner_pin,
+        "SHIFT_FORCE_CLOSE",
+        &format!("SHIFT-{shift_id}"),
+        now,
+    )?;
+    lock_shift(ctx, u, input, Some((&cashier, reason)), now, |conn| {
+        open_shift_on_counter(conn, ctx.env.counter_id, shift_id)?;
+        current_by_id(conn, shift_id)
+    })
+}
+
+/// EA-09: the cashier (id, name) of an OPEN shift on this counter; refused for a closed shift or another counter's.
+fn open_shift_on_counter(conn: &Connection, counter_id: i64, shift_id: i64) -> Result<(i64, String)> {
+    let row: Option<(i64, String, i64, String)> = conn
+        .query_row(
+            "SELECT s.cashier_id, u.full_name, s.counter_id, s.status FROM shifts s JOIN users u ON u.id = s.cashier_id
+             WHERE s.id = ?1",
+            params![shift_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    match row {
+        None => Err(CoreError::Invalid("shift not found".into())),
+        Some((_, _, _, st)) if st != "OPEN" => Err(CoreError::Invalid("this shift is already closed".into())),
+        Some((_, _, c, _)) if c != counter_id => Err(CoreError::Invalid("this shift is on another counter; close it on that PC".into())),
+        Some((id, name, _, _)) => Ok((id, name)),
+    }
+}
+
+fn current_by_id(conn: &Connection, shift_id: i64) -> Result<Shift> {
+    Ok(conn.query_row(
+        "SELECT id, cashier_id, opened_at, opening_float_paisa FROM shifts WHERE id = ?1",
+        params![shift_id],
+        |r| {
+            Ok(Shift {
+                id: r.get(0)?,
+                cashier_id: r.get(1)?,
+                opened_at: r.get(2)?,
+                opening_float_paisa: r.get(3)?,
+            })
+        },
+    )?)
 }

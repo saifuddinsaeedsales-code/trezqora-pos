@@ -985,18 +985,57 @@ pub async fn shift_close(app: AppHandle, state: State<'_, AppState>, input: Clos
         let g = lock(&state)?;
         let (ctx, u) = td_ctx(&g)?;
         let r = shift::close(ctx, &u, &input, &now_of(&g)).map_err(err)?;
-        match shift::closing_slip(&ctx.conn, &r).and_then(|slip| Ok((slip, print::setup(&ctx.conn)?))) {
-            Ok((slip, setup)) => print_in_background(app.clone(), setup, slip.invoice_number.clone(), receipt::escpos(&slip)),
-            Err(e) => {
-                let _ = app.emit(
-                    "print_failed",
-                    serde_json::json!({ "invoiceNumber": format!("SHIFT-{}", r.shift_id), "error": e.to_string() }),
-                );
-            }
-        }
-        let job = ctx.prepare_backup("SHIFT_CLOSE", &g.clock);
-        (r, job)
+        slip_and_backup_job(&app, &g, ctx, r)
     };
+    finish_close_backup(app, state, r, job).await
+}
+
+/// EA-09: the Owner closes a cashier's abandoned shift on this counter (Owner role, Owner PIN and reason checked in
+/// Rust); then the same closing slip and shift-close backup as `shift_close`.
+#[tauri::command]
+pub async fn shift_force_close(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    shift_id: i64,
+    input: CloseInput,
+    reason: String,
+    owner_pin: String,
+) -> Cmd<CloseResult> {
+    let (r, job) = {
+        let g = lock(&state)?;
+        let (ctx, u) = td_ctx(&g)?;
+        let r = shift::force_close(ctx, &u, shift_id, &input, &reason, &owner_pin, &now_of(&g)).map_err(err)?;
+        slip_and_backup_job(&app, &g, ctx, r)
+    };
+    finish_close_backup(app, state, r, job).await
+}
+
+/// After a shift close: print the closing slip in the background and prepare the shift-close backup job.
+fn slip_and_backup_job(
+    app: &AppHandle,
+    g: &Inner,
+    ctx: &trezqora_core::app::CoreContext,
+    r: CloseResult,
+) -> (CloseResult, trezqora_core::Result<trezqora_core::backup::BackupJob>) {
+    match shift::closing_slip(&ctx.conn, &r).and_then(|slip| Ok((slip, print::setup(&ctx.conn)?))) {
+        Ok((slip, setup)) => print_in_background(app.clone(), setup, slip.invoice_number.clone(), receipt::escpos(&slip)),
+        Err(e) => {
+            let _ = app.emit(
+                "print_failed",
+                serde_json::json!({ "invoiceNumber": format!("SHIFT-{}", r.shift_id), "error": e.to_string() }),
+            );
+        }
+    }
+    let job = ctx.prepare_backup("SHIFT_CLOSE", &g.clock);
+    (r, job)
+}
+
+async fn finish_close_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    r: CloseResult,
+    job: trezqora_core::Result<trezqora_core::backup::BackupJob>,
+) -> Cmd<CloseResult> {
     // The shift is already closed and chained; the backup (off the lock, R0 F-05) can only report, never undo.
     let failure: Option<String> = match job {
         Err(e) => Some(e.to_string()),

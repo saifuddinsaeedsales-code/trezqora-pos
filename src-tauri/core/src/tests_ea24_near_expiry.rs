@@ -103,6 +103,7 @@ fn when_on_stock_with_30_days_or_less_is_not_sold_and_fefo_order_is_kept() {
     open(&f, &f.owner);
     set(&f, true);
     let cashier = staff(&f, "cash2", r#"{"pos_sale":true}"#);
+    crate::tests_stage4::hand_over(&f, &f.owner);
     open(&f, &cashier);
 
     // FEFO among what may still be sold: 31 days first, then the far paid batch, then its FOC twin.

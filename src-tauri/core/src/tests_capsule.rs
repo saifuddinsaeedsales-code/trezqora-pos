@@ -105,6 +105,7 @@ fn cp07_cashier_without_sales_view_sees_only_own_open_shift_and_no_right_is_refu
     let (f, m) = shop();
     sell(&f, &f.owner, sale(vec![line(m, 2)])).unwrap();
     let cashier = staff(&f, "cap.c2", r#"{"pos_sale":true}"#);
+    crate::tests_stage4::hand_over(&f, &f.owner);
     open(&f, &cashier);
     sell(&f, &cashier, sale(vec![line(m, 1)])).unwrap();
     let mine = reports::invoice_list(&f.ctx, &cashier, &InvoiceFilter::default(), &f.now()).unwrap();

@@ -1,3 +1,42 @@
+# LAST RUN: Batch B item 6, EA-08 + EA-09 (one open shift per counter; Owner closes an abandoned shift), 17 Dec 2026
+
+Branch `claude/ea08-09-shift-control` from main `99d7b8e` (PR #44 merged by the Owner). Code commit `e37fb2b858c7affed52f4b735dcc91c9c9e7740a`. Draft PR, not merged.
+Patch `audit/ea08-09-shift-control.patch` = origin/main..e37fb2b (1 commit, 18 files, +525 -64), SHA-256 `dcc39b0472fd04b3f1e5034efcb7cf75f94b3b903d8a6f34d236e30d44564be6` (`git apply --check` on main: ok).
+Source: `claude/enterprise-audit` (PR #36, read only) EA-08: several users can have OPEN shifts on the same PC (shared drawer) (`schema.sql:692` index is per cashier per counter; `core/src/shift.rs:61-79` `open` checked only the caller's own shift). EA-09: no Owner force-close of an abandoned shift (`core/src/shift.rs:46-48` `require_open` = own shift only; `close` at `shift.rs:263` closes only the caller's shift).
+
+## Reading of the request
+- "One open shift per counter" applies to everyone, the Owner included (one drawer). Enforced in Rust; the schema index is unchanged and no migration is added, so an older install with two open shifts on one counter can still close both (test).
+- "Force-close on behalf": Owner role + reason (1-200 characters) + Owner PIN; only a cashier's shift on this counter (not the Owner's own, not another counter's: that counter's chain lives on that PC).
+- "Blind closing kept": the Owner counts the drawer and declares it in the same form; expected totals are not shown and the result has none; the variance is in the Owner's shift report as before.
+
+## Evidence
+
+| Finding | File:line before | After | Test | RED | GREEN |
+|---|---|---|---|---|---|
+| EA-08 | `core/src/shift.rs:61-79` (`open`, own shift only) | `open` refuses while any shift is OPEN on this counter, naming it (`open_on_counter`) | `tests_ea08_09_shift_control::only_one_shift_can_be_open_on_a_counter`, `older_installs_with_two_open_shifts_on_one_counter_can_close_both` | `unwrap_err()` on Ok (second cashier opened SHIFT 2); "sara's shift is still open" assertion failed | passed |
+| EA-09 | `core/src/shift.rs:263` (`close`, own shift only) | `shift::force_close` (Owner, reason, Owner PIN before the close, `SHIFT_CLOSED` + `SHIFT_FORCE_CLOSED`); `close` and `force_close` share `lock_shift` (same chained row and anchors); command `shift_force_close` with the same slip and backup as `shift_close` | `the_owner_closes_an_abandoned_shift_with_pin_and_reason` (cashier refused, blank reason, wrong PIN counted and shift still OPEN, close balanced, cashier kept on the row, audit rows, chain verifies, no second close), `the_owner_closes_their_own_shift_in_blind_closing` | seam returned `Invalid("not built")` | 4 passed |
+| UI + mock | `src/screens/Tf01.tsx` Shift reports (open shift = text only), `src/lib/mock.ts:598` | "Close for cashier" on an open shift opens the blind-closing form with Reason and Owner PIN; `tf.forceClose`; mock follows both rules | `src/lib/shiftControl.build.test.ts` (1 mock + 1 source x LF/CRLF = 3) | 3 failed: mock let the Owner open a second shift; source strings missing | 3 passed |
+
+The command check guard (`tests_ea17_perm`) failed once on a first version where the session check moved into a helper; the commands were rewritten so each body calls `td_ctx` itself, then it passed.
+
+Test fixtures changed (scenario set-up only, no assertion changed or removed): where two users had open shifts on one counter at the same time, the first now closes (blind, zero declarations, helper `tests_stage4::hand_over`) before the next opens: `tests_stage4.rs` (double return), `tests_capsule.rs` (cp07), `tests_docflow.rs`, `tests_ea24_near_expiry.rs`, `tests_f1_self_return.rs`, `tests_f3_reprint.rs` (cashier B's bill is made first). The two-week seed (`tests_seed.rs` `history`) now has a morning shift (cashier A) and an evening shift (cashier B); bills are drawn in the same order with the same random numbers, each posted in its cashier's shift; still 2 closed shifts per day. `src/lib/mock.expense.test.ts`: the previous user closes their shift before the other signs in and opens.
+pkr_golden.txt SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0`, unchanged vs main.
+
+## Self-review (hostile)
+- Rust re-checks Owner role, posting lock, reason, counter, shift state and the Owner PIN; the PIN step runs in its own transaction before the close, so a wrong PIN counts toward the lockout even though the close is refused.
+- The chained row's fields and hash are unchanged (cashier stays the shift's cashier); who closed it is only in the audit log (no new column, no migration).
+- The "Close for cashier" button hides on rows whose cashier name equals the signed-in Owner's name; two users with the same full name would only get Rust's refusal message.
+- With the Owner's shift open, a cashier cannot open a shift on that counter: the Owner must close first (by design, one drawer).
+- Another counter's shift cannot be closed from this PC; the Owner must go to that PC.
+
+## Gates on e37fb2b (Linux container)
+npm run lint 0; npm test 0 (54 files, 239 passed); npm run build 0; cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (378 passed, 0 failed, 11 ignored, pre-existing).
+Ignored perf tests run in release: `perf_section0_targets`, `perf_reports_on_the_two_week_seed`, `perf_r0_dead_stock_and_auto_po_at_scale` passed; `perf_r0_auto_po_concurrency_at_scale` failed at `tests_r0.rs:890` ("immutable record" on its own clean-up `DELETE FROM purchase_orders`) and fails the same way on main `99d7b8e`, so it is pre-existing and not caused by this change (not fixed here).
+NOT run: GitHub CI on this PR (pending at write time), a screenshot of TF01, Windows build, two-counter LAN check, an upgrade of a real installed database.
+
+## Needs the Owner
+Confirm: the rule also stops the Owner from opening a shift while a cashier's shift is open on that counter; the Owner closes on behalf only on the same PC. Separate note: the ignored perf test above is broken on main too. Merge only when CI is green.
+
 # LAST RUN: Batch B item 5, EA-10 (supplier invoice number required; repeat needs the Owner PIN), 17 Dec 2026
 
 Branch `claude/ea10-supplier-invoice` from main `a2fe3f8` (PR #43 merged by the Owner). Code commit `cc86e68eea8d67c641c21de54fd288df34aa2f76`. Draft PR, not merged.

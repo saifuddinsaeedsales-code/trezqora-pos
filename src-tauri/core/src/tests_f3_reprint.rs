@@ -17,10 +17,12 @@ fn f3_a_cashier_reprints_only_their_own_open_shift_bills() {
     let a = staff(&f, "casha", r#"{"pos_sale":true}"#);
     let b = staff(&f, "cashb", r#"{"pos_sale":true}"#);
     let viewer = staff(&f, "viewer", r#"{"pos_sale":true,"tx_view_sales":true}"#);
-    open(&f, &a);
+    // EA-08: one drawer, one shift: cashier B's shift is closed before cashier A opens.
     open(&f, &b);
-    let own = sell(&f, &a, sale(vec![line(m, 1)])).unwrap().invoice_number;
     let other = sell(&f, &b, sale(vec![line(m, 1)])).unwrap().invoice_number;
+    crate::tests_stage4::hand_over(&f, &b);
+    open(&f, &a);
+    let own = sell(&f, &a, sale(vec![line(m, 1)])).unwrap().invoice_number;
 
     // Own open shift: allowed and logged.
     pos::receipt_for(&f.ctx, &a, &own, true, &f.now()).unwrap();

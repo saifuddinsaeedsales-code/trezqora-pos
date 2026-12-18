@@ -310,6 +310,8 @@ impl SeedRef<'_> {
 
 /// 14 trading days from 2026-12-07: two cashiers, cash / card / split / Customer Credit bills, a return every
 /// third day, expenses, recoveries, supplier payments, blind closing every evening.
+/// EA-08: one drawer, one shift. Cashier A has the morning shift and closes it before cashier B opens the evening
+/// shift. The bills are drawn in the same order as before; each is posted in its cashier's shift.
 fn history(sd: &Seed) {
     let f = &sd.s.f;
     let mut r = Lcg(7);
@@ -317,9 +319,7 @@ fn history(sd: &Seed) {
         f.clock.set(&format!("2026-12-{:02} 04:00:00", 7 + day)); // 09:00 in Karachi
         let a = &sd.cash_a;
         let b = &sd.cash_b;
-        shift::open(&f.ctx, a, 500_000, &f.now()).unwrap();
-        shift::open(&f.ctx, b, 300_000, &f.now()).unwrap();
-        let mut invoices = Vec::new();
+        let mut bills = Vec::new();
         for n in 0..12 {
             let u = if n % 3 == 2 { b } else { a };
             let lines: Vec<SaleLineInput> = (0..1 + r.next(3))
@@ -339,8 +339,39 @@ fn history(sd: &Seed) {
                 }
                 _ => pays(&[("CASH", total)]),
             };
-            invoices.push(pos::post_sale(&f.ctx, u, &input, &f.now()).unwrap());
+            bills.push((n % 3 == 2, input));
         }
+        let mut invoices = vec![None; bills.len()];
+        let v = |kind: &str, party: Option<i64>, ch: &str, amount: i64, cat: &str| VoucherInput {
+            kind: kind.into(),
+            party_id: party,
+            expense_category: cat.into(),
+            payment_channel: ch.into(),
+            amount_paisa: amount,
+            notes: "DEMO".into(),
+            owner_pin: String::new(),
+        };
+        // Morning: cashier A.
+        shift::open(&f.ctx, a, 500_000, &f.now()).unwrap();
+        for (i, (_, input)) in bills.iter().enumerate().filter(|(_, (is_b, _))| !is_b) {
+            invoices[i] = Some(pos::post_sale(&f.ctx, a, input, &f.now()).unwrap());
+        }
+        if day % 2 == 0 {
+            // M1: a cashier's cash expense is approved with the Owner PIN.
+            let tea = VoucherInput {
+                owner_pin: OWNER_PIN.into(),
+                ..v("EXPENSE", None, "CASH", 25_000, "DEMO tea")
+            };
+            finance::post_voucher(&f.ctx, a, &tea, &f.now()).unwrap();
+        }
+        f.clock.set(&format!("2026-12-{:02} 10:00:00", 7 + day)); // 15:00 in Karachi
+        close_exact(sd, a);
+        // Evening: cashier B.
+        shift::open(&f.ctx, b, 300_000, &f.now()).unwrap();
+        for (i, (_, input)) in bills.iter().enumerate().filter(|(_, (is_b, _))| *is_b) {
+            invoices[i] = Some(pos::post_sale(&f.ctx, b, input, &f.now()).unwrap());
+        }
+        let invoices: Vec<_> = invoices.into_iter().map(|x| x.unwrap()).collect();
         if day % 3 == 0 {
             let inv = &invoices[4];
             let item = q(
@@ -366,23 +397,6 @@ fn history(sd: &Seed) {
             )
             .unwrap();
         }
-        let v = |kind: &str, party: Option<i64>, ch: &str, amount: i64, cat: &str| VoucherInput {
-            kind: kind.into(),
-            party_id: party,
-            expense_category: cat.into(),
-            payment_channel: ch.into(),
-            amount_paisa: amount,
-            notes: "DEMO".into(),
-            owner_pin: String::new(),
-        };
-        if day % 2 == 0 {
-            // M1: a cashier's cash expense is approved with the Owner PIN.
-            let tea = VoucherInput {
-                owner_pin: OWNER_PIN.into(),
-                ..v("EXPENSE", None, "CASH", 25_000, "DEMO tea")
-            };
-            finance::post_voucher(&f.ctx, a, &tea, &f.now()).unwrap();
-        }
         let owed: Vec<(i64, i64)> = sd
             .customers
             .iter()
@@ -402,7 +416,6 @@ fn history(sd: &Seed) {
             .unwrap();
         }
         f.clock.set(&format!("2026-12-{:02} 16:00:00", 7 + day)); // 21:00 in Karachi
-        close_exact(sd, a);
         close_exact(sd, b);
     }
     f.clock.set(&format!("2026-12-{:02} 04:00:00", 7 + DAYS));

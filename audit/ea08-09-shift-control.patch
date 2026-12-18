@@ -1,0 +1,979 @@
+From e37fb2b858c7affed52f4b735dcc91c9c9e7740a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 21:33:23 +0000
+Subject: [PATCH] EA-08 + EA-09: one open shift per counter; Owner closes an
+ abandoned shift
+
+A shift can be opened only when no other shift is open on this counter
+(one drawer, one shift); the refusal names the open shift and cashier.
+The Owner can close a cashier's abandoned shift on this counter from TF01
+Shift reports with a reason and the Owner PIN (OWNER_APPROVAL
+SHIFT_FORCE_CLOSE, SHIFT_CLOSED, SHIFT_FORCE_CLOSED). The Owner counts and
+declares the drawer without seeing expected totals; the chained row keeps
+the cashier; slip and shift-close backup run as for a normal close.
+No migration. Test fixtures that shared one counter between two open
+shifts now hand over; the two-week seed has morning and evening shifts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqhRmXadRa6SqcMWpS
+---
+ DECISIONS.md                                  |   1 +
+ src-tauri/core/src/lib.rs                     |   2 +
+ src-tauri/core/src/shift.rs                   | 132 ++++++++++++++-
+ src-tauri/core/src/tests_capsule.rs           |   1 +
+ src-tauri/core/src/tests_docflow.rs           |   1 +
+ .../core/src/tests_ea08_09_shift_control.rs   | 150 ++++++++++++++++++
+ src-tauri/core/src/tests_ea24_near_expiry.rs  |   1 +
+ src-tauri/core/src/tests_f1_self_return.rs    |   3 +
+ src-tauri/core/src/tests_f3_reprint.rs        |   6 +-
+ src-tauri/core/src/tests_seed.rs              |  57 ++++---
+ src-tauri/core/src/tests_stage4.rs            |   7 +
+ src-tauri/src/commands.rs                     |  61 +++++--
+ src-tauri/src/lib.rs                          |   1 +
+ src/lib/mock.expense.test.ts                  |  14 +-
+ src/lib/mock.ts                               |  35 ++--
+ src/lib/shiftControl.build.test.ts            |  49 ++++++
+ src/lib/tf.ts                                 |   3 +
+ src/screens/Tf01.tsx                          |  65 ++++++--
+ 18 files changed, 525 insertions(+), 64 deletions(-)
+ create mode 100644 src-tauri/core/src/tests_ea08_09_shift_control.rs
+ create mode 100644 src/lib/shiftControl.build.test.ts
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 01a8a87..0ed82ea 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -199,3 +199,4 @@
+ - 2026-12 (EA-33, Batch B item 3): PIN lengths are unchanged (Owner 6-12, Cashier 4-6). A cashier lockout (5 wrong PINs at login or at a PIN check) now shows the Owner a red "PIN lockout" alert on TX01 (front page and dashboard), read from the existing `LOGIN_USER_LOCKED` / `PIN_CHECK_USER_LOCKED` audit rows, until the Owner presses "Mark as seen" (new command `pin_lock_alerts_ack`, Owner only, writes `PIN_LOCK_ALERT_SEEN` with the count). No migration. Owner lockouts are not in this alert. Clock unlock now checks the Owner PIN before its transaction, so a wrong PIN there is counted and audit-logged instead of being rolled back (all other Owner-PIN callers already kept it).
+ - 2026-12 (EA-24, Batch B item 4): optional setting "Block the sale of stock with 30 days or less to expiry" (TV09 Settings, `app_settings.block_near_expiry_sale`, migration 5.2.10 with a down script). Default OFF; Owner + Owner PIN only; each change is audit-logged (`SETTINGS_NEAR_EXPIRY_BLOCK_SET`, "OFF -> ON"). The level is the existing screen warning level, fixed at 30 days (`expiry::NEAR_EXPIRY_WARN_DAYS`: TX01 "Near expiry (30 days)", TI02 red band); it is not configurable (thresholds stay after launch, decision 12). When ON, the POS picks only batches with more than 30 days left; FEFO order among them (expiry, paid before FOC, id) and the hard block of expired, recalled and blocked batches are unchanged. This counter only (like the F4 limit; not sent by LAN sync). The test helpers that list applied migrations sort by application order, since a text sort puts 5.2.10 before 5.2.2.
+ - 2026-12 (EA-10, Batch B item 5): the supplier invoice number is required on every GRN posted from TM01 (PO receive and urgent receive). A number already on a GRN of the same supplier (spaces and letter case ignored, blank numbers ignored) is refused and the earlier GRN is named; the Owner PIN can accept the repeat (`OWNER_APPROVAL` `GRN_DUPLICATE_INVOICE`, then `GRN_DUPLICATE_INVOICE_ACCEPTED` on the new GRN). The PIN is asked even when the Owner posts. No migration and no unique index: older GRNs with blank or repeated numbers stay valid; opening-stock GRNs from the importer are unchanged.
++- 2026-12 (EA-08 + EA-09, Batch B item 6): one drawer, one shift. A shift can be opened only when no other shift is OPEN on this counter (any cashier, the Owner included); the refusal names the open shift and its cashier. The schema index (one OPEN shift per cashier per counter) is unchanged and no migration is added, so an older install that already has two open shifts on one counter can still close both. The Owner can close a cashier's abandoned shift on this counter from TF01 Shift reports ("Close for cashier"): Owner role, a reason (up to 200 characters) and the Owner PIN (`OWNER_APPROVAL` `SHIFT_FORCE_CLOSE`, checked before the close so a wrong PIN counts); the Owner counts the drawer and declares it without seeing expected totals (blind closing kept), the chained row keeps the cashier, and the close is logged as `SHIFT_CLOSED` plus `SHIFT_FORCE_CLOSED` (Owner, cashier, reason); the closing slip and shift-close backup run as for a normal close. Not for the Owner's own shift or another counter's shift. Test fixtures that had two cashiers sharing one counter now hand over (the first shift closes before the next opens); the two-week seed has a morning and an evening shift.
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index 2633972..fba9ca8 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -85,6 +85,8 @@ mod tests_ea06_stream;
+ #[cfg(test)]
+ mod tests_ea07_idempotency;
+ #[cfg(test)]
++mod tests_ea08_09_shift_control;
++#[cfg(test)]
+ mod tests_ea10_supplier_invoice;
+ #[cfg(test)]
+ mod tests_ea18_ct_eq;
+diff --git a/src-tauri/core/src/shift.rs b/src-tauri/core/src/shift.rs
+index a4b30e9..e69ad85 100644
+--- a/src-tauri/core/src/shift.rs
++++ b/src-tauri/core/src/shift.rs
+@@ -59,7 +59,7 @@ pub fn ensure_not_before_open(shift: &Shift, now: &str) -> Result<()> {
+     Ok(())
+ }
+ 
+-/// Opens a shift with the cash float in the drawer. One open shift per user per counter.
++/// Opens a shift with the cash float in the drawer. One open shift per counter (EA-08: one drawer, one shift).
+ pub fn open(ctx: &CoreContext, u: &AuthUser, opening_float_paisa: i64, now: &str) -> Result<Shift> {
+     if !(u.is_owner() || u.permissions.pos_sale || u.permissions.pos_return) {
+         return Err(CoreError::Forbidden("needs the pos_sale permission".into()));
+@@ -79,6 +79,12 @@ pub fn open(ctx: &CoreContext, u: &AuthUser, opening_float_paisa: i64, now: &str
+             if current(conn, ctx.env.counter_id, u.id)?.is_some() {
+                 return Err(CoreError::Invalid("your shift is already open".into()));
+             }
++            if let Some((id, name)) = open_on_counter(conn, ctx.env.counter_id)? {
++                return Err(CoreError::Invalid(format!(
++                    "{name}'s shift SHIFT-{id} is still open on this counter (one drawer, one shift); {name} closes it first \
++                     (blind closing), or the Owner closes it for them in TF01 Shift reports"
++                )));
++            }
+             let id = next_id(conn, "shifts", ctx.env.counter_id)?;
+             conn.execute(
+             "INSERT INTO shifts(id, counter_id, cashier_id, opened_at, status, opening_float_paisa) VALUES (?1, ?2, ?3, ?4, 'OPEN', ?5)",
+@@ -98,6 +104,18 @@ pub fn open(ctx: &CoreContext, u: &AuthUser, opening_float_paisa: i64, now: &str
+     )
+ }
+ 
++/// EA-08: the oldest OPEN shift on this counter (any cashier), with the cashier's name.
++fn open_on_counter(conn: &Connection, counter_id: i64) -> Result<Option<(i64, String)>> {
++    Ok(conn
++        .query_row(
++            "SELECT s.id, u.full_name FROM shifts s JOIN users u ON u.id = s.cashier_id
++             WHERE s.counter_id = ?1 AND s.status = 'OPEN' ORDER BY s.id LIMIT 1",
++            params![counter_id],
++            |r| Ok((r.get(0)?, r.get(1)?)),
++        )
++        .optional()?)
++}
++
+ // ------------------------------------------------------------------ TF01-A01 blind closing
+ 
+ /// Pakistani notes and coins (rupees) accepted in the cash count.
+@@ -261,7 +279,13 @@ fn denominations_json(d: &BTreeMap<String, i64>) -> Result<String> {
+ /// (`SHIFT_CLOSE`) and audit-logs it. The result carries no expected totals (blind).
+ pub fn close(ctx: &CoreContext, u: &AuthUser, input: &CloseInput, now: &str) -> Result<CloseResult> {
+     ctx.ensure_posting_allowed()?;
+-    let declared_cash = denominations_total(&input.denominations)?;
++    check_declarations(input)?;
++    lock_shift(ctx, u, input, None, now, |conn| require_open(conn, ctx.env.counter_id, u.id))
++}
++
++/// The cashier's declarations are in range (the cash count is validated by `denominations_total`).
++fn check_declarations(input: &CloseInput) -> Result<()> {
++    denominations_total(&input.denominations)?;
+     let others = [
+         ("credit", input.declared_credit_paisa),
+         ("expenses", input.declared_expenses_paisa),
+@@ -273,6 +297,20 @@ pub fn close(ctx: &CoreContext, u: &AuthUser, input: &CloseInput, now: &str) ->
+             return Err(CoreError::Invalid(format!("declared {name} must be 0 or more")));
+         }
+     }
++    Ok(())
++}
++
++/// Locks one open shift as a chained row with the given declarations (blind: the result has no expected totals),
++/// anchors the chains and audit-logs it. `on_behalf` = (cashier name, reason) when the Owner closes for a cashier.
++fn lock_shift(
++    ctx: &CoreContext,
++    u: &AuthUser,
++    input: &CloseInput,
++    on_behalf: Option<(&str, &str)>,
++    now: &str,
++    pick: impl Fn(&Connection) -> Result<Shift>,
++) -> Result<CloseResult> {
++    let declared_cash = denominations_total(&input.denominations)?;
+     let json = denominations_json(&input.denominations)?;
+     let conn = &ctx.conn;
+     let env = &ctx.env;
+@@ -282,7 +320,7 @@ pub fn close(ctx: &CoreContext, u: &AuthUser, input: &CloseInput, now: &str) ->
+         now,
+         |_| false,
+         || {
+-            let s = require_open(conn, env.counter_id, u.id)?;
++            let s = pick(conn)?;
+             let exp = expected_for(conn, s.id)?;
+             let table = "shifts";
+             let link = next_link(conn, &env.chain_key, table, env.counter_id, &env.counter_code)?;
+@@ -340,6 +378,17 @@ pub fn close(ctx: &CoreContext, u: &AuthUser, input: &CloseInput, now: &str) ->
+                 &format!("declared cash {declared_cash}"),
+                 now,
+             )?;
++            if let Some((cashier, reason)) = on_behalf {
++                audit::log(
++                    conn,
++                    env,
++                    "SHIFT_FORCE_CLOSED",
++                    Some(u.id),
++                    &format!("SHIFT-{}", s.id),
++                    &format!("closed by the Owner for {cashier} (user {}); reason: {reason}", s.cashier_id),
++                    now,
++                )?;
++            }
+             let anchors = record_chain_anchors(conn, env, "SHIFT_CLOSE", now)?;
+             Ok(CloseResult {
+                 shift_id: s.id,
+@@ -550,3 +599,80 @@ pub fn closing_slip(conn: &Connection, r: &CloseResult) -> Result<crate::receipt
+         qr: format!("TZQS|SHIFT-{}|{head}", r.shift_id),
+     })
+ }
++
++/// EA-09: the Owner closes a cashier's abandoned shift on this counter, with the Owner PIN and a reason. The Owner
++/// counts the drawer and declares it like the cashier would (blind: the result has no expected totals; the variance
++/// is in the shift report). The chained row keeps the cashier; the PIN approval (`OWNER_APPROVAL`
++/// `SHIFT_FORCE_CLOSE`) is checked in its own step first, so a failed attempt survives a refused close, and the close
++/// is logged as `SHIFT_CLOSED` plus `SHIFT_FORCE_CLOSED` (Owner, cashier, reason).
++pub fn force_close(
++    ctx: &CoreContext,
++    u: &AuthUser,
++    shift_id: i64,
++    input: &CloseInput,
++    reason: &str,
++    owner_pin: &str,
++    now: &str,
++) -> Result<CloseResult> {
++    perms::owner(u, "closing a shift for a cashier")?;
++    ctx.ensure_posting_allowed()?;
++    let reason = reason.trim();
++    if reason.is_empty() {
++        return Err(CoreError::Invalid("enter the reason for closing this shift for the cashier".into()));
++    }
++    if reason.chars().count() > 200 {
++        return Err(CoreError::Invalid("the reason is longer than 200 characters".into()));
++    }
++    check_declarations(input)?;
++    let conn = &ctx.conn;
++    let (cashier_id, cashier) = open_shift_on_counter(conn, ctx.env.counter_id, shift_id)?;
++    if cashier_id == u.id {
++        return Err(CoreError::Invalid("this is your own shift; close it in TF01 Blind closing".into()));
++    }
++    crate::auth::approve_with_owner_pin(
++        conn,
++        &ctx.env,
++        u.id,
++        owner_pin,
++        "SHIFT_FORCE_CLOSE",
++        &format!("SHIFT-{shift_id}"),
++        now,
++    )?;
++    lock_shift(ctx, u, input, Some((&cashier, reason)), now, |conn| {
++        open_shift_on_counter(conn, ctx.env.counter_id, shift_id)?;
++        current_by_id(conn, shift_id)
++    })
++}
++
++/// EA-09: the cashier (id, name) of an OPEN shift on this counter; refused for a closed shift or another counter's.
++fn open_shift_on_counter(conn: &Connection, counter_id: i64, shift_id: i64) -> Result<(i64, String)> {
++    let row: Option<(i64, String, i64, String)> = conn
++        .query_row(
++            "SELECT s.cashier_id, u.full_name, s.counter_id, s.status FROM shifts s JOIN users u ON u.id = s.cashier_id
++             WHERE s.id = ?1",
++            params![shift_id],
++            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
++        )
++        .optional()?;
++    match row {
++        None => Err(CoreError::Invalid("shift not found".into())),
++        Some((_, _, _, st)) if st != "OPEN" => Err(CoreError::Invalid("this shift is already closed".into())),
++        Some((_, _, c, _)) if c != counter_id => Err(CoreError::Invalid("this shift is on another counter; close it on that PC".into())),
++        Some((id, name, _, _)) => Ok((id, name)),
++    }
++}
++
++fn current_by_id(conn: &Connection, shift_id: i64) -> Result<Shift> {
++    Ok(conn.query_row(
++        "SELECT id, cashier_id, opened_at, opening_float_paisa FROM shifts WHERE id = ?1",
++        params![shift_id],
++        |r| {
++            Ok(Shift {
++                id: r.get(0)?,
++                cashier_id: r.get(1)?,
++                opened_at: r.get(2)?,
++                opening_float_paisa: r.get(3)?,
++            })
++        },
++    )?)
++}
+diff --git a/src-tauri/core/src/tests_capsule.rs b/src-tauri/core/src/tests_capsule.rs
+index 7daade0..252d75d 100644
+--- a/src-tauri/core/src/tests_capsule.rs
++++ b/src-tauri/core/src/tests_capsule.rs
+@@ -105,6 +105,7 @@ fn cp07_cashier_without_sales_view_sees_only_own_open_shift_and_no_right_is_refu
+     let (f, m) = shop();
+     sell(&f, &f.owner, sale(vec![line(m, 2)])).unwrap();
+     let cashier = staff(&f, "cap.c2", r#"{"pos_sale":true}"#);
++    crate::tests_stage4::hand_over(&f, &f.owner);
+     open(&f, &cashier);
+     sell(&f, &cashier, sale(vec![line(m, 1)])).unwrap();
+     let mine = reports::invoice_list(&f.ctx, &cashier, &InvoiceFilter::default(), &f.now()).unwrap();
+diff --git a/src-tauri/core/src/tests_docflow.rs b/src-tauri/core/src/tests_docflow.rs
+index aa575c3..935e831 100644
+--- a/src-tauri/core/src/tests_docflow.rs
++++ b/src-tauri/core/src/tests_docflow.rs
+@@ -207,6 +207,7 @@ fn docflow_checks_rights_in_rust_and_never_walks_through_a_hidden_document() {
+         docflow::related(&f.ctx, &seller, "INVOICE", &d.inv),
+         Err(CoreError::Forbidden(_))
+     ));
++    crate::tests_stage4::hand_over(&f, &f.owner);
+     open(&f, &seller);
+     let own = sell(&f, &seller, sale(vec![line(q(&f, "SELECT min(id) FROM medicines"), 1)])).unwrap();
+     let fl = docflow::related(&f.ctx, &seller, "INVOICE", &own.invoice_number).unwrap();
+diff --git a/src-tauri/core/src/tests_ea08_09_shift_control.rs b/src-tauri/core/src/tests_ea08_09_shift_control.rs
+new file mode 100644
+index 0000000..6a12454
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea08_09_shift_control.rs
+@@ -0,0 +1,150 @@
++//! EA-08 + EA-09 (enterprise audit): one OPEN shift per counter (one drawer, one shift), and the Owner can close an
++//! abandoned shift for the cashier with the Owner PIN and a reason. The Owner's close is still blind (the result
++//! carries no expected totals), keeps the cashier on the chained row and is audit-logged. All data is synthetic.
++use crate::shift::{self, CloseInput};
++use crate::tests_stage2::{fx, Fx, OWNER_PIN};
++use crate::tests_stage4::{q, staff};
++use crate::CoreError;
++use std::collections::BTreeMap;
++
++fn count(rupees: &str, n: i64) -> CloseInput {
++    let mut d = BTreeMap::new();
++    d.insert(rupees.to_string(), n);
++    CloseInput {
++        denominations: d,
++        ..Default::default()
++    }
++}
++
++fn status(f: &Fx, id: i64) -> String {
++    f.ctx
++        .conn
++        .query_row("SELECT status FROM shifts WHERE id = ?1", [id], |r| r.get(0))
++        .unwrap()
++}
++
++#[test]
++fn only_one_shift_can_be_open_on_a_counter() {
++    let f = fx();
++    let ali = staff(&f, "ali", r#"{"pos_sale":true}"#);
++    let sara = staff(&f, "sara", r#"{"pos_sale":true}"#);
++    let s = shift::open(&f.ctx, &ali, 50_000, &f.now()).unwrap();
++
++    // A second cashier (or the Owner) cannot open a shift on the same drawer; the open shift is named.
++    let e = shift::open(&f.ctx, &sara, 30_000, &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Invalid(_)), "{e:?}");
++    assert!(e.to_string().contains(&format!("SHIFT-{}", s.id)), "{e}");
++    assert!(e.to_string().contains("still open on this counter"), "{e}");
++    assert!(shift::open(&f.ctx, &f.owner, 0, &f.now()).is_err());
++    assert_eq!(q(&f, "SELECT count(*) FROM shifts WHERE status = 'OPEN'"), 1);
++    // The cashier's own repeat is still "already open".
++    assert!(shift::open(&f.ctx, &ali, 0, &f.now())
++        .unwrap_err()
++        .to_string()
++        .contains("already open"));
++
++    // After the blind closing the next cashier can open.
++    shift::close(&f.ctx, &ali, &count("500", 1), &f.now()).unwrap();
++    shift::open(&f.ctx, &sara, 30_000, &f.now()).unwrap();
++}
++
++#[test]
++fn the_owner_closes_an_abandoned_shift_with_pin_and_reason() {
++    let f = fx();
++    let ali = staff(&f, "ali", r#"{"pos_sale":true}"#);
++    let sara = staff(&f, "sara", r#"{"pos_sale":true}"#);
++    let s = shift::open(&f.ctx, &ali, 50_000, &f.now()).unwrap();
++    let reason = "cashier went home without closing";
++
++    // Only the Owner.
++    let e = shift::force_close(&f.ctx, &sara, s.id, &count("500", 1), reason, OWNER_PIN, &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Forbidden(_)), "{e:?}");
++    // A reason is required.
++    let e = shift::force_close(&f.ctx, &f.owner, s.id, &count("500", 1), "  ", OWNER_PIN, &f.now()).unwrap_err();
++    assert!(e.to_string().contains("reason"), "{e}");
++    // A wrong PIN is refused and the failed attempt is kept; the shift stays open.
++    let e = shift::force_close(&f.ctx, &f.owner, s.id, &count("500", 1), reason, "000000", &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Auth(_)), "{e:?}");
++    assert_eq!(q(&f, "SELECT failed_attempts FROM users WHERE id = 1"), 1);
++    assert_eq!(status(&f, s.id), "OPEN");
++
++    // The Owner counts the drawer and closes it; blind result, the cashier stays on the locked row.
++    let r = shift::force_close(&f.ctx, &f.owner, s.id, &count("500", 1), reason, OWNER_PIN, &f.now()).unwrap();
++    assert_eq!(r.shift_id, s.id);
++    assert_eq!(r.declared_cash_paisa, 50_000);
++    assert_eq!(status(&f, s.id), "CLOSED_LOCKED");
++    assert_eq!(q(&f, &format!("SELECT cashier_id FROM shifts WHERE id = {}", s.id)), ali.id);
++    let rep = shift::report(&f.ctx, &f.owner, s.id).unwrap();
++    assert_eq!(rep.channels[0].status, "BALANCED");
++
++    // Audit: the PIN approval and the close on behalf (Owner as actor, cashier and reason in the details).
++    assert_eq!(
++        q(
++            &f,
++            &format!(
++                "SELECT count(*) FROM audit_log WHERE event_type = 'OWNER_APPROVAL' AND details = 'SHIFT_FORCE_CLOSE'
++                 AND reference_code = 'SHIFT-{}'",
++                s.id
++            )
++        ),
++        1
++    );
++    let (user, details): (i64, String) = f
++        .ctx
++        .conn
++        .query_row(
++            "SELECT user_id, details FROM audit_log WHERE event_type = 'SHIFT_FORCE_CLOSED'",
++            [],
++            |r| Ok((r.get(0)?, r.get(1)?)),
++        )
++        .unwrap();
++    assert_eq!(user, f.owner.id);
++    assert!(details.contains(reason) && details.contains("ali"), "{details}");
++    let chain = crate::chain::verify_chain(&f.ctx.conn, &f.ctx.env.chain_key, 1, "C1", "shifts").unwrap();
++    assert!(chain.issues.is_empty(), "{:?}", chain.issues);
++
++    // Closed once only; the cashier has no open shift now and the next cashier can open.
++    assert!(shift::force_close(&f.ctx, &f.owner, s.id, &count("500", 1), reason, OWNER_PIN, &f.now()).is_err());
++    assert!(shift::current(&f.ctx.conn, 1, ali.id).unwrap().is_none());
++    shift::open(&f.ctx, &sara, 0, &f.now()).unwrap();
++}
++
++#[test]
++fn the_owner_closes_their_own_shift_in_blind_closing() {
++    let f = fx();
++    let s = shift::open(&f.ctx, &f.owner, 0, &f.now()).unwrap();
++    let e = shift::force_close(&f.ctx, &f.owner, s.id, &CloseInput::default(), "test", OWNER_PIN, &f.now()).unwrap_err();
++    assert!(e.to_string().contains("your own shift"), "{e}");
++    assert_eq!(status(&f, s.id), "OPEN");
++    assert_eq!(q(&f, "SELECT count(*) FROM audit_log WHERE event_type = 'OWNER_APPROVAL'"), 0);
++}
++
++#[test]
++fn older_installs_with_two_open_shifts_on_one_counter_can_close_both() {
++    let f = fx();
++    let ali = staff(&f, "ali", r#"{"pos_sale":true}"#);
++    let sara = staff(&f, "sara", r#"{"pos_sale":true}"#);
++    shift::open(&f.ctx, &ali, 50_000, &f.now()).unwrap();
++    // A second OPEN shift written the way older versions allowed.
++    let id = crate::ids::next_id(&f.ctx.conn, "shifts", 1).unwrap();
++    f.ctx
++        .conn
++        .execute(
++            "INSERT INTO shifts(id, counter_id, cashier_id, opened_at, status, opening_float_paisa) VALUES (?1, 1, ?2, ?3, 'OPEN', 0)",
++            rusqlite::params![id, sara.id, f.now()],
++        )
++        .unwrap();
++    shift::close(&f.ctx, &ali, &count("500", 1), &f.now()).unwrap();
++    assert!(shift::open(&f.ctx, &ali, 0, &f.now()).is_err(), "sara's shift is still open");
++    shift::force_close(
++        &f.ctx,
++        &f.owner,
++        id,
++        &CloseInput::default(),
++        "old shared drawer",
++        OWNER_PIN,
++        &f.now(),
++    )
++    .unwrap();
++    shift::open(&f.ctx, &ali, 0, &f.now()).unwrap();
++}
+diff --git a/src-tauri/core/src/tests_ea24_near_expiry.rs b/src-tauri/core/src/tests_ea24_near_expiry.rs
+index bbab132..a018e74 100644
+--- a/src-tauri/core/src/tests_ea24_near_expiry.rs
++++ b/src-tauri/core/src/tests_ea24_near_expiry.rs
+@@ -103,6 +103,7 @@ fn when_on_stock_with_30_days_or_less_is_not_sold_and_fefo_order_is_kept() {
+     open(&f, &f.owner);
+     set(&f, true);
+     let cashier = staff(&f, "cash2", r#"{"pos_sale":true}"#);
++    crate::tests_stage4::hand_over(&f, &f.owner);
+     open(&f, &cashier);
+ 
+     // FEFO among what may still be sold: 31 days first, then the far paid batch, then its FOC twin.
+diff --git a/src-tauri/core/src/tests_f1_self_return.rs b/src-tauri/core/src/tests_f1_self_return.rs
+index 5b617ea..a8677d0 100644
+--- a/src-tauri/core/src/tests_f1_self_return.rs
++++ b/src-tauri/core/src/tests_f1_self_return.rs
+@@ -69,9 +69,12 @@ fn f1_other_returns_keep_the_stage4_rule() {
+     assert_eq!(q(&f, "SELECT approved_by FROM customer_returns ORDER BY id DESC LIMIT 1"), c.id);
+     // Someone else's invoice, CASH refund: self-approved as before (the Owner decision covers own invoices only).
+     let m = q(&f, "SELECT id FROM medicines WHERE brand_name = 'Selfol'");
++    crate::tests_stage4::hand_over(&f, &c);
+     open(&f, &f.owner);
+     let other = sell(&f, &f.owner, sale(vec![line(m, 2)])).unwrap();
+     let other_item = q(&f, &format!("SELECT id FROM sales_items WHERE invoice_id = {}", other.invoice_id));
++    crate::tests_stage4::hand_over(&f, &f.owner);
++    open(&f, &c);
+     custret::post(&f.ctx, &c, &ret(&other.invoice_number, other_item, "CASH", ""), &f.now()).unwrap();
+     assert_eq!(q(&f, "SELECT approved_by FROM customer_returns ORDER BY id DESC LIMIT 1"), c.id);
+     assert_eq!(approvals(&f), 0);
+diff --git a/src-tauri/core/src/tests_f3_reprint.rs b/src-tauri/core/src/tests_f3_reprint.rs
+index cb92833..b5ff7d1 100644
+--- a/src-tauri/core/src/tests_f3_reprint.rs
++++ b/src-tauri/core/src/tests_f3_reprint.rs
+@@ -17,10 +17,12 @@ fn f3_a_cashier_reprints_only_their_own_open_shift_bills() {
+     let a = staff(&f, "casha", r#"{"pos_sale":true}"#);
+     let b = staff(&f, "cashb", r#"{"pos_sale":true}"#);
+     let viewer = staff(&f, "viewer", r#"{"pos_sale":true,"tx_view_sales":true}"#);
+-    open(&f, &a);
++    // EA-08: one drawer, one shift: cashier B's shift is closed before cashier A opens.
+     open(&f, &b);
+-    let own = sell(&f, &a, sale(vec![line(m, 1)])).unwrap().invoice_number;
+     let other = sell(&f, &b, sale(vec![line(m, 1)])).unwrap().invoice_number;
++    crate::tests_stage4::hand_over(&f, &b);
++    open(&f, &a);
++    let own = sell(&f, &a, sale(vec![line(m, 1)])).unwrap().invoice_number;
+ 
+     // Own open shift: allowed and logged.
+     pos::receipt_for(&f.ctx, &a, &own, true, &f.now()).unwrap();
+diff --git a/src-tauri/core/src/tests_seed.rs b/src-tauri/core/src/tests_seed.rs
+index 7f826d7..3a4f3c5 100644
+--- a/src-tauri/core/src/tests_seed.rs
++++ b/src-tauri/core/src/tests_seed.rs
+@@ -310,6 +310,8 @@ impl SeedRef<'_> {
+ 
+ /// 14 trading days from 2026-12-07: two cashiers, cash / card / split / Customer Credit bills, a return every
+ /// third day, expenses, recoveries, supplier payments, blind closing every evening.
++/// EA-08: one drawer, one shift. Cashier A has the morning shift and closes it before cashier B opens the evening
++/// shift. The bills are drawn in the same order as before; each is posted in its cashier's shift.
+ fn history(sd: &Seed) {
+     let f = &sd.s.f;
+     let mut r = Lcg(7);
+@@ -317,9 +319,7 @@ fn history(sd: &Seed) {
+         f.clock.set(&format!("2026-12-{:02} 04:00:00", 7 + day)); // 09:00 in Karachi
+         let a = &sd.cash_a;
+         let b = &sd.cash_b;
+-        shift::open(&f.ctx, a, 500_000, &f.now()).unwrap();
+-        shift::open(&f.ctx, b, 300_000, &f.now()).unwrap();
+-        let mut invoices = Vec::new();
++        let mut bills = Vec::new();
+         for n in 0..12 {
+             let u = if n % 3 == 2 { b } else { a };
+             let lines: Vec<SaleLineInput> = (0..1 + r.next(3))
+@@ -339,8 +339,39 @@ fn history(sd: &Seed) {
+                 }
+                 _ => pays(&[("CASH", total)]),
+             };
+-            invoices.push(pos::post_sale(&f.ctx, u, &input, &f.now()).unwrap());
++            bills.push((n % 3 == 2, input));
++        }
++        let mut invoices = vec![None; bills.len()];
++        let v = |kind: &str, party: Option<i64>, ch: &str, amount: i64, cat: &str| VoucherInput {
++            kind: kind.into(),
++            party_id: party,
++            expense_category: cat.into(),
++            payment_channel: ch.into(),
++            amount_paisa: amount,
++            notes: "DEMO".into(),
++            owner_pin: String::new(),
++        };
++        // Morning: cashier A.
++        shift::open(&f.ctx, a, 500_000, &f.now()).unwrap();
++        for (i, (_, input)) in bills.iter().enumerate().filter(|(_, (is_b, _))| !is_b) {
++            invoices[i] = Some(pos::post_sale(&f.ctx, a, input, &f.now()).unwrap());
++        }
++        if day % 2 == 0 {
++            // M1: a cashier's cash expense is approved with the Owner PIN.
++            let tea = VoucherInput {
++                owner_pin: OWNER_PIN.into(),
++                ..v("EXPENSE", None, "CASH", 25_000, "DEMO tea")
++            };
++            finance::post_voucher(&f.ctx, a, &tea, &f.now()).unwrap();
+         }
++        f.clock.set(&format!("2026-12-{:02} 10:00:00", 7 + day)); // 15:00 in Karachi
++        close_exact(sd, a);
++        // Evening: cashier B.
++        shift::open(&f.ctx, b, 300_000, &f.now()).unwrap();
++        for (i, (_, input)) in bills.iter().enumerate().filter(|(_, (is_b, _))| *is_b) {
++            invoices[i] = Some(pos::post_sale(&f.ctx, b, input, &f.now()).unwrap());
++        }
++        let invoices: Vec<_> = invoices.into_iter().map(|x| x.unwrap()).collect();
+         if day % 3 == 0 {
+             let inv = &invoices[4];
+             let item = q(
+@@ -366,23 +397,6 @@ fn history(sd: &Seed) {
+             )
+             .unwrap();
+         }
+-        let v = |kind: &str, party: Option<i64>, ch: &str, amount: i64, cat: &str| VoucherInput {
+-            kind: kind.into(),
+-            party_id: party,
+-            expense_category: cat.into(),
+-            payment_channel: ch.into(),
+-            amount_paisa: amount,
+-            notes: "DEMO".into(),
+-            owner_pin: String::new(),
+-        };
+-        if day % 2 == 0 {
+-            // M1: a cashier's cash expense is approved with the Owner PIN.
+-            let tea = VoucherInput {
+-                owner_pin: OWNER_PIN.into(),
+-                ..v("EXPENSE", None, "CASH", 25_000, "DEMO tea")
+-            };
+-            finance::post_voucher(&f.ctx, a, &tea, &f.now()).unwrap();
+-        }
+         let owed: Vec<(i64, i64)> = sd
+             .customers
+             .iter()
+@@ -402,7 +416,6 @@ fn history(sd: &Seed) {
+             .unwrap();
+         }
+         f.clock.set(&format!("2026-12-{:02} 16:00:00", 7 + day)); // 21:00 in Karachi
+-        close_exact(sd, a);
+         close_exact(sd, b);
+     }
+     f.clock.set(&format!("2026-12-{:02} 04:00:00", 7 + DAYS));
+diff --git a/src-tauri/core/src/tests_stage4.rs b/src-tauri/core/src/tests_stage4.rs
+index afa02b2..f93fef3 100644
+--- a/src-tauri/core/src/tests_stage4.rs
++++ b/src-tauri/core/src/tests_stage4.rs
+@@ -118,6 +118,11 @@ pub(crate) fn open(f: &Fx, u: &AuthUser) {
+     shift::open(&f.ctx, u, 50_000, &f.now()).unwrap();
+ }
+ 
++/// EA-08: one drawer, one shift. Closes `u`'s shift (blind closing, zero declarations) so the next user can open.
++pub(crate) fn hand_over(f: &Fx, u: &AuthUser) {
++    shift::close(&f.ctx, u, &shift::CloseInput::default(), &f.now()).unwrap();
++}
++
+ pub(crate) fn line(mid: i64, qty: i64) -> SaleLineInput {
+     SaleLineInput {
+         medicine_id: mid,
+@@ -736,6 +741,7 @@ fn double_return_is_locked_and_permissions() {
+     };
+     // A pos_sale cashier needs the Owner PIN; wrong PIN is refused and logged as a failed attempt.
+     let c = staff(&f, "c2", r#"{"pos_sale":true}"#);
++    hand_over(&f, &f.owner);
+     open(&f, &c);
+     assert!(custret::post(&f.ctx, &c, &req(1, "", "CASH"), &f.now()).is_err());
+     assert!(custret::post(&f.ctx, &c, &req(1, "999999", "CASH"), &f.now()).is_err());
+@@ -753,6 +759,7 @@ fn double_return_is_locked_and_permissions() {
+         .is_err());
+     // A cashier with pos_return approves their own return without a PIN.
+     let rr = staff(&f, "c3", r#"{"pos_return":true}"#);
++    hand_over(&f, &c);
+     open(&f, &rr);
+     // Credit invoice: the return goes back to the Credit Account, never cash (audit fix 3d).
+     assert!(custret::post(&f.ctx, &rr, &req(1, "", "CASH"), &f.now()).is_err());
+diff --git a/src-tauri/src/commands.rs b/src-tauri/src/commands.rs
+index ebe0b93..8173cbc 100644
+--- a/src-tauri/src/commands.rs
++++ b/src-tauri/src/commands.rs
+@@ -985,18 +985,57 @@ pub async fn shift_close(app: AppHandle, state: State<'_, AppState>, input: Clos
+         let g = lock(&state)?;
+         let (ctx, u) = td_ctx(&g)?;
+         let r = shift::close(ctx, &u, &input, &now_of(&g)).map_err(err)?;
+-        match shift::closing_slip(&ctx.conn, &r).and_then(|slip| Ok((slip, print::setup(&ctx.conn)?))) {
+-            Ok((slip, setup)) => print_in_background(app.clone(), setup, slip.invoice_number.clone(), receipt::escpos(&slip)),
+-            Err(e) => {
+-                let _ = app.emit(
+-                    "print_failed",
+-                    serde_json::json!({ "invoiceNumber": format!("SHIFT-{}", r.shift_id), "error": e.to_string() }),
+-                );
+-            }
+-        }
+-        let job = ctx.prepare_backup("SHIFT_CLOSE", &g.clock);
+-        (r, job)
++        slip_and_backup_job(&app, &g, ctx, r)
++    };
++    finish_close_backup(app, state, r, job).await
++}
++
++/// EA-09: the Owner closes a cashier's abandoned shift on this counter (Owner role, Owner PIN and reason checked in
++/// Rust); then the same closing slip and shift-close backup as `shift_close`.
++#[tauri::command]
++pub async fn shift_force_close(
++    app: AppHandle,
++    state: State<'_, AppState>,
++    shift_id: i64,
++    input: CloseInput,
++    reason: String,
++    owner_pin: String,
++) -> Cmd<CloseResult> {
++    let (r, job) = {
++        let g = lock(&state)?;
++        let (ctx, u) = td_ctx(&g)?;
++        let r = shift::force_close(ctx, &u, shift_id, &input, &reason, &owner_pin, &now_of(&g)).map_err(err)?;
++        slip_and_backup_job(&app, &g, ctx, r)
+     };
++    finish_close_backup(app, state, r, job).await
++}
++
++/// After a shift close: print the closing slip in the background and prepare the shift-close backup job.
++fn slip_and_backup_job(
++    app: &AppHandle,
++    g: &Inner,
++    ctx: &trezqora_core::app::CoreContext,
++    r: CloseResult,
++) -> (CloseResult, trezqora_core::Result<trezqora_core::backup::BackupJob>) {
++    match shift::closing_slip(&ctx.conn, &r).and_then(|slip| Ok((slip, print::setup(&ctx.conn)?))) {
++        Ok((slip, setup)) => print_in_background(app.clone(), setup, slip.invoice_number.clone(), receipt::escpos(&slip)),
++        Err(e) => {
++            let _ = app.emit(
++                "print_failed",
++                serde_json::json!({ "invoiceNumber": format!("SHIFT-{}", r.shift_id), "error": e.to_string() }),
++            );
++        }
++    }
++    let job = ctx.prepare_backup("SHIFT_CLOSE", &g.clock);
++    (r, job)
++}
++
++async fn finish_close_backup(
++    app: AppHandle,
++    state: State<'_, AppState>,
++    r: CloseResult,
++    job: trezqora_core::Result<trezqora_core::backup::BackupJob>,
++) -> Cmd<CloseResult> {
+     // The shift is already closed and chained; the backup (off the lock, R0 F-05) can only report, never undo.
+     let failure: Option<String> = match job {
+         Err(e) => Some(e.to_string()),
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 4adebfe..80a58f2 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -130,6 +130,7 @@ pub fn run() {
+             commands::cret_lookup,
+             commands::cret_post,
+             commands::shift_close,
++            commands::shift_force_close,
+             commands::shift_report,
+             commands::shift_list,
+             commands::fin_post_voucher,
+diff --git a/src/lib/mock.expense.test.ts b/src/lib/mock.expense.test.ts
+index 7ffb43e..210acd3 100644
+--- a/src/lib/mock.expense.test.ts
++++ b/src/lib/mock.expense.test.ts
+@@ -8,10 +8,20 @@ const expense = (amountPaisa: number, paymentChannel = "CASH", ownerPin = "") =>
+   mockInvoke("fin_post_voucher", { input: { kind: "EXPENSE", partyId: null, expenseCategory: "Tea", paymentChannel, amountPaisa, notes: "", ownerPin } });
+ const signIn = (username: string, pin: string) => mockInvoke("login", { username, pin });
+ 
+-/** Signs in and makes sure that user has an open shift with the demo float. */
++const pinOf = (who: "cashier" | "owner") => (who === "cashier" ? "222222" : "111111");
++const NOTHING = { denominations: {}, declaredCreditPaisa: 0, declaredExpensesPaisa: 0, declaredCardPaisa: 0, declaredBankOnlinePaisa: 0 };
++let drawer: "cashier" | "owner" | null = null;
++
++/** Signs in and makes sure that user has an open shift with the demo float. EA-08: one drawer, one shift, so the
++ *  previous user closes their shift first. */
+ async function as(who: "cashier" | "owner") {
+-  await signIn(`demo.${who}`, who === "cashier" ? "222222" : "111111");
++  if (drawer && drawer !== who) {
++    await signIn(`demo.${drawer}`, pinOf(drawer));
++    await mockInvoke("shift_close", { input: NOTHING });
++  }
++  await signIn(`demo.${who}`, pinOf(who));
+   if (!(await mockInvoke("shift_current", {}))) await mockInvoke("shift_open", { openingFloatPaisa: FLOAT });
++  drawer = who;
+ }
+ 
+ // Order matters inside this file (one mock state): the cashier posts no cash expense before the exact-drawer test.
+diff --git a/src/lib/mock.ts b/src/lib/mock.ts
+index cd7d0e1..ad9a84a 100644
+--- a/src/lib/mock.ts
++++ b/src/lib/mock.ts
+@@ -171,6 +171,16 @@ interface Shift { id: number; cashierId: number; openedAt: string; openingFloatP
+ const SHIFTS: Shift[] = [];
+ const openShift = () => SHIFTS.find((s) => s.cashierId === me().id && !s.closedAt) ?? null;
+ const requireShift = () => openShift() ?? fail("Open your shift in TS01 first");
++/** Locks a shift with the declarations (blind: no expected totals in the result). */
++function closeShift(s: Shift, input: unknown) {
++  const i = input as { denominations: Record<string, number>; declaredCreditPaisa: number; declaredExpensesPaisa: number; declaredCardPaisa: number; declaredBankOnlinePaisa: number };
++  for (const k of Object.keys(i.denominations)) if (!DENOMS.includes(Number(k))) fail(`Rs ${k} is not a Pakistani note or coin`);
++  const cash = Object.entries(i.denominations).reduce((t, [k, n]) => t + Number(k) * 100 * n, 0);
++  s.closedAt = nowText();
++  s.declared = { CASH: cash, CREDIT: i.declaredCreditPaisa, EXPENSES: i.declaredExpensesPaisa, CARD: i.declaredCardPaisa, BANK_ONLINE: i.declaredBankOnlinePaisa };
++  s.denominationsJson = JSON.stringify(i.denominations);
++  return { shiftId: s.id, closedAt: s.closedAt as string, declaredCashPaisa: cash, declaredCreditPaisa: i.declaredCreditPaisa, declaredExpensesPaisa: i.declaredExpensesPaisa, declaredCardPaisa: i.declaredCardPaisa, declaredBankOnlinePaisa: i.declaredBankOnlinePaisa, headHash: "DEMO0000000000000000000000000000", anchorsRecorded: 0 };
++}
+ const shiftView = (s: Shift | null) => (s ? { id: s.id, cashierId: s.cashierId, openedAt: s.openedAt, openingFloatPaisa: s.openingFloatPaisa } : null);
+ 
+ interface InvItem { salesItemId: number; medicineId: number; label: string; soldEa: number; returnedEa: number; lineTotalPaisa: number; refundedPaisa: number; picks: { batchId: number; qty: number }[] }
+@@ -598,6 +608,12 @@ const handlers: Record<string, (a: Args) => unknown> = {
+   shift_open: (a) => {
+     need("pos_sale", "pos_return");
+     if (openShift()) fail("you already have an open shift");
++    // EA-08: one drawer, one shift (like Rust `shift::open`).
++    const other = SHIFTS.find((x) => !x.closedAt);
++    if (other) {
++      const name = USERS.find((u) => u.id === other.cashierId)?.fullName ?? "?";
++      fail(`${name}'s shift SHIFT-${other.id} is still open on this counter (one drawer, one shift); ${name} closes it first (blind closing), or the Owner closes it for them in TF01 Shift reports`);
++    }
+     const s: Shift = { id: next("shift"), cashierId: me().id, openedAt: nowText(), openingFloatPaisa: Number(a.openingFloatPaisa ?? 0), closedAt: null, declared: null, denominationsJson: "{}" };
+     SHIFTS.push(s);
+     return shiftView(s);
+@@ -712,15 +728,16 @@ const handlers: Record<string, (a: Args) => unknown> = {
+   },
+ 
+   // TF01
+-  shift_close: (a) => {
+-    const s = requireShift();
+-    const i = a.input as { denominations: Record<string, number>; declaredCreditPaisa: number; declaredExpensesPaisa: number; declaredCardPaisa: number; declaredBankOnlinePaisa: number };
+-    for (const k of Object.keys(i.denominations)) if (!DENOMS.includes(Number(k))) fail(`Rs ${k} is not a Pakistani note or coin`);
+-    const cash = Object.entries(i.denominations).reduce((t, [k, n]) => t + Number(k) * 100 * n, 0);
+-    s.closedAt = nowText();
+-    s.declared = { CASH: cash, CREDIT: i.declaredCreditPaisa, EXPENSES: i.declaredExpensesPaisa, CARD: i.declaredCardPaisa, BANK_ONLINE: i.declaredBankOnlinePaisa };
+-    s.denominationsJson = JSON.stringify(i.denominations);
+-    return { shiftId: s.id, closedAt: s.closedAt, declaredCashPaisa: cash, declaredCreditPaisa: i.declaredCreditPaisa, declaredExpensesPaisa: i.declaredExpensesPaisa, declaredCardPaisa: i.declaredCardPaisa, declaredBankOnlinePaisa: i.declaredBankOnlinePaisa, headHash: "DEMO0000000000000000000000000000", anchorsRecorded: 0 };
++  shift_close: (a) => closeShift(requireShift(), a.input),
++  // EA-09: the Owner closes a cashier's abandoned shift (Owner PIN + reason), like Rust `shift::force_close`.
++  shift_force_close: (a) => {
++    ownerOnly();
++    if (String(a.reason ?? "").trim() === "") fail("enter the reason for closing this shift for the cashier");
++    const s = SHIFTS.find((x) => x.id === Number(a.shiftId)) ?? fail("shift not found");
++    if (s.closedAt) fail("this shift is already closed");
++    if (s.cashierId === me().id) fail("this is your own shift; close it in TF01 Blind closing");
++    checkPin(a.ownerPin);
++    return closeShift(s, a.input);
+   },
+   shift_report: (a) => {
+     ownerOnly();
+diff --git a/src/lib/shiftControl.build.test.ts b/src/lib/shiftControl.build.test.ts
+new file mode 100644
+index 0000000..2187fba
+--- /dev/null
++++ b/src/lib/shiftControl.build.test.ts
+@@ -0,0 +1,49 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++import { mockInvoke } from "./mock";
++
++// EA-08 + EA-09: one open shift per counter (one drawer, one shift); the Owner closes an abandoned shift for the
++// cashier with the Owner PIN and a reason (Rust checks and audit-logs it; the DEMO mock follows the rule).
++// Synthetic data only.
++const login = (username: string, pin: string) => mockInvoke("login", { username, pin });
++const count = { denominations: { "500": 1 }, declaredCreditPaisa: 0, declaredExpensesPaisa: 0, declaredCardPaisa: 0, declaredBankOnlinePaisa: 0 };
++
++describe("shift control in the DEMO mock (EA-08, EA-09)", () => {
++  it("allows one open shift per counter and lets the Owner close it for the cashier", async () => {
++    await login("demo.cashier", "222222");
++    const s = (await mockInvoke("shift_open", { openingFloatPaisa: 50_000 })) as { id: number };
++    await login("demo.owner", "111111");
++    await expect(mockInvoke("shift_open", { openingFloatPaisa: 0 })).rejects.toMatch(/still open on this counter/);
++    const force = (reason: string, ownerPin: string) => mockInvoke("shift_force_close", { shiftId: s.id, input: count, reason, ownerPin });
++    await expect(force("  ", "111111")).rejects.toMatch(/reason/);
++    await expect(force("went home", "000000")).rejects.toBeTruthy();
++    const r = (await force("went home", "111111")) as { shiftId: number; declaredCashPaisa: number };
++    expect(r.shiftId).toBe(s.id);
++    expect(r.declaredCashPaisa).toBe(50_000);
++    expect(r).not.toHaveProperty("expectedCashPaisa");
++    await expect(force("went home", "111111")).rejects.toMatch(/already closed/);
++    await expect(mockInvoke("shift_open", { openingFloatPaisa: 0 })).resolves.toBeTruthy();
++    await login("demo.cashier", "222222");
++    await expect(mockInvoke("shift_force_close", { shiftId: s.id, input: count, reason: "x", ownerPin: "111111" })).rejects.toBeTruthy();
++    await mockInvoke("logout", {});
++  });
++});
++
++// The screens: tf.forceClose sends the Owner PIN and reason; TF01 offers it for open shifts and stays blind.
++const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8").replace(/\r\n/g, "\n");
++const tfLib = read("./tf.ts");
++const tf01 = read("../screens/Tf01.tsx");
++describe.each([["LF", tf01], ["CRLF", tf01.replace(/\n/g, "\r\n")]])("TF01 close for cashier (%s)", (_eol, text) => {
++  const src = text.replace(/\r\n/g, "\n");
++  it("offers the Owner close for an open shift with a reason and the Owner PIN, without expected totals", () => {
++    expect(tfLib).toContain('invoke<CloseResult>("shift_force_close", { shiftId, input, reason, ownerPin })');
++    expect(src).toContain("tf.forceClose(");
++    expect(src).toContain("Close for cashier");
++    expect(src).toContain('[!!forShift && reason.trim() === "", "Enter the reason."]');
++    expect(src).toContain('[!!forShift && pin === "", "Enter the Owner PIN."]');
++    expect(src).toContain("tf.forceClose(forShift.id, input, reason.trim(), pin)");
++    // Blind: the closing form never reads the expected totals.
++    expect(src).not.toMatch(/expected(Cash|Credit|Card|BankOnline)Paisa/);
++  });
++});
+diff --git a/src/lib/tf.ts b/src/lib/tf.ts
+index 8a41504..d0fc816 100644
+--- a/src/lib/tf.ts
++++ b/src/lib/tf.ts
+@@ -39,6 +39,9 @@ export interface Statement { partyType: string; partyId: number; partyName: stri
+ /** Every call is re-checked for role, permission, shift and posting lock in Rust. */
+ export const tf = {
+   close: (input: CloseInput) => invoke<CloseResult>("shift_close", { input }),
++  /** EA-09: the Owner closes a cashier's open shift on this counter (Owner PIN and reason; Rust checks and logs it). */
++  forceClose: (shiftId: number, input: CloseInput, reason: string, ownerPin: string) =>
++    invoke<CloseResult>("shift_force_close", { shiftId, input, reason, ownerPin }),
+   report: (shiftId: number) => invoke<ShiftReport>("shift_report", { shiftId }),
+   shifts: () => invoke<ShiftSummary[]>("shift_list", { limit: 50 }),
+   post: (input: VoucherInput) => invoke<Voucher>("fin_post_voucher", { input }),
+diff --git a/src/screens/Tf01.tsx b/src/screens/Tf01.tsx
+index 578a4a6..51deb08 100644
+--- a/src/screens/Tf01.tsx
++++ b/src/screens/Tf01.tsx
+@@ -45,30 +45,41 @@ export default function Tf01({ initialTab, intent }: EntryProps = {}) {
+   );
+ }
+ 
+-/** Cashier declares; nothing expected is shown. Ctrl+S locks the shift. */
+-function Closing({ onError }: ErrProps) {
+-  const [shift, setShift] = useState<Shift | null | undefined>(undefined);
++/** Cashier declares; nothing expected is shown. Ctrl+S locks the shift. With `forShift` (EA-09) the Owner counts the
++ *  drawer of a cashier's abandoned shift and closes it for them with a reason and the Owner PIN (still blind). */
++function Closing({ onError, forShift, onClosed }: ErrProps & { forShift?: ShiftSummary; onClosed?: () => void }) {
++  const [shift, setShift] = useState<Shift | null | undefined>(forShift ? { id: forShift.id, cashierId: 0, openedAt: forShift.openedAt, openingFloatPaisa: 0 } : undefined);
++  const [reason, setReason] = useState("");
++  const [pin, setPin] = useState("");
+   const [counts, setCounts] = useState<Record<string, string>>({});
+   const [other, setOther] = useState({ credit: "", expenses: "", card: "", bank: "" });
+   const [done, setDone] = useState<CloseResult | null>(null);
+   const [busy, setBusy] = useState(false);
+-  useEffect(() => { ts.shift().then(setShift).catch((e) => onError(message(e))); }, [onError]);
++  useEffect(() => { if (!forShift) ts.shift().then(setShift).catch((e) => onError(message(e))); }, [forShift, onError]);
+   const denoms = toDenominations(counts);
+   const money = (t: string) => (t.trim() === "" ? 0 : rupeesToPaisa(t));
+   const vals = { credit: money(other.credit), expenses: money(other.expenses), card: money(other.card), bank: money(other.bank) };
+-  const ready = denoms !== null && Object.values(vals).every((v) => v !== null);
+-  const why = ready ? "" : whyBlocked([[denoms === null, "A note or coin count is not a whole number."], [true, "An amount is not a valid rupee amount."]]);
++  const ready = denoms !== null && Object.values(vals).every((v) => v !== null) && (!forShift || (reason.trim() !== "" && pin !== ""));
++  const why = ready ? "" : whyBlocked([
++    [denoms === null, "A note or coin count is not a whole number."],
++    [Object.values(vals).some((v) => v === null), "An amount is not a valid rupee amount."],
++    [!!forShift && reason.trim() === "", "Enter the reason."],
++    [!!forShift && pin === "", "Enter the Owner PIN."],
++  ]);
+   useUnsaved("shift closing count", !done && [...Object.values(counts), ...Object.values(other)].some((v) => v.trim() !== ""));
+   const loadShift = useApp((s) => s.loadShift);
+   const submit = useCallback(() => {
+     if (!ready) { onError(why); return; }
+     if (busy || !denoms) return;
+     setBusy(true);
+-    tf.close({
++    const input = {
+       denominations: denoms, declaredCreditPaisa: vals.credit ?? 0, declaredExpensesPaisa: vals.expenses ?? 0,
+       declaredCardPaisa: vals.card ?? 0, declaredBankOnlinePaisa: vals.bank ?? 0,
+-    }).then((r) => { setDone(r); setShift(null); onError(""); void loadShift(); }).catch((e) => onError(message(e))).finally(() => setBusy(false));
+-  }, [ready, why, busy, denoms, vals.credit, vals.expenses, vals.card, vals.bank, onError, loadShift]);
++    };
++    (forShift ? tf.forceClose(forShift.id, input, reason.trim(), pin) : tf.close(input))
++      .then((r) => { setDone(r); setShift(null); onError(""); if (forShift) onClosed?.(); else void loadShift(); })
++      .catch((e) => { setPin(""); onError(message(e)); }).finally(() => setBusy(false));
++  }, [ready, why, busy, denoms, vals.credit, vals.expenses, vals.card, vals.bank, forShift, reason, pin, onError, loadShift, onClosed]);
+   useEffect(() => {
+     const h = (e: KeyboardEvent) => { if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); submit(); } };
+     window.addEventListener("keydown", h);
+@@ -77,9 +88,9 @@ function Closing({ onError }: ErrProps) {
+   if (done) {
+     return (
+       <div className="rounded border bg-primary-soft p-4 text-sm">
+-        <b>Shift {done.shiftId} closed and locked</b> at {fmtShop(done.closedAt)}. Your cash count: PKR <span className={mono}>{formatPaisa(done.declaredCashPaisa)}</span>.
++        <b>Shift {done.shiftId} closed and locked</b>{forShift ? ` for ${forShift.cashierName}` : ""} at {fmtShop(done.closedAt)}. {forShift ? "Cash counted" : "Your cash count"}: PKR <span className={mono}>{formatPaisa(done.declaredCashPaisa)}</span>.
+         <p className="mt-1">Chain head (also on the closing slip): <span className={mono}>{done.headHash.slice(0, 16)}</span></p>
+-        <p className="mt-1 text-muted">The Owner sees whether each channel is short, excess or balanced.</p>
++        <p className="mt-1 text-muted">{forShift ? "Open the shift report to see whether each channel is short, excess or balanced." : "The Owner sees whether each channel is short, excess or balanced."}</p>
+       </div>
+     );
+   }
+@@ -108,14 +119,22 @@ function Closing({ onError }: ErrProps) {
+         <p className="mt-2 text-sm">Counted: PKR <b className={mono}>{denoms ? formatPaisa(countedPaisa(denoms)) : "—"}</b></p>
+       </div>
+       <div className="space-y-2 tz-section text-sm">
+-        <b>Other channels (your own totals)</b>
++        <b>{forShift ? `Other channels (${forShift.cashierName}'s totals, from the bills and slips)` : "Other channels (your own totals)"}</b>
+         {field("credit", "Credit sales (Customer Credit)")}
+         {field("expenses", "Shift expenses")}
+         {field("card", "Card total")}
+         {field("bank", "Bank / online total")}
+         <p className="text-xs text-muted">Shift {shift.id} opened {fmtShop(shift.openedAt)}. Expected totals are not shown (blind closing).</p>
++        {forShift && (
++          <>
++            <label className="flex items-center justify-between gap-2">Reason
++              <input aria-label="Reason for closing this shift" className={`${input} w-64`} maxLength={200} value={reason} placeholder="e.g. cashier left without closing" onChange={(e) => setReason(e.target.value)} />
++            </label>
++            <div className="flex items-center justify-between gap-2">Owner PIN <PinBox pin={pin} setPin={setPin} /></div>
++          </>
++        )}
+         <Why text={why} />
+-        <button className={btn} disabled={!ready || busy} onClick={submit}>Close &amp; lock shift (Ctrl+S)</button>
++        <button className={btn} disabled={!ready || busy} onClick={submit}>{forShift ? `Close shift for ${forShift.cashierName} (Ctrl+S)` : "Close & lock shift (Ctrl+S)"}</button>
+       </div>
+     </div>
+   );
+@@ -272,7 +291,22 @@ function CreditLimit({ id, name, onError }: { id: number; name: string } & ErrPr
+ function Reports({ onError }: ErrProps) {
+   const [list, setList] = useState<ShiftSummary[]>([]);
+   const [rep, setRep] = useState<ShiftReport | null>(null);
+-  useEffect(() => { tf.shifts().then(setList).catch((e) => onError(message(e))); }, [onError]);
++  // EA-09: the open shift the Owner is closing for its cashier.
++  const [closing, setClosing] = useState<ShiftSummary | null>(null);
++  const me = useApp((s) => s.status?.user?.fullName);
++  const reload = useCallback(() => { tf.shifts().then(setList).catch((e) => onError(message(e))); }, [onError]);
++  useEffect(() => { reload(); }, [reload]);
++  if (closing) {
++    return (
++      <div className="space-y-2">
++        <div className="flex items-center gap-2 text-sm"><b>Close shift {closing.id} for {closing.cashierName}</b>
++          <span className="text-muted">Count the drawer of this counter. Use only when the cashier cannot close it.</span>
++          <button className={`${btnLight} ml-auto`} onClick={() => { setClosing(null); reload(); }}>Back to shift reports</button>
++        </div>
++        <Closing key={closing.id} forShift={closing} onClosed={reload} onError={onError} />
++      </div>
++    );
++  }
+   return (
+     <div className="grid gap-4 md:grid-cols-2">
+       <table className="tz-table tz-card self-start overflow-hidden">
+@@ -281,7 +315,8 @@ function Reports({ onError }: ErrProps) {
+           {list.map((s) => (
+             <tr key={s.id} className="border-t">
+               <td className={mono}>{s.id}</td><td>{s.cashierName}</td><td className={mono}>{fmtShop(s.openedAt)}</td><td>{displayText(s.status)}</td>
+-              <td>{s.status === "CLOSED_LOCKED" ? <button className="tz-link" onClick={() => void tf.report(s.id).then(setRep).catch((e) => onError(message(e)))}>View report</button> : <span className="text-muted">Open</span>}</td>
++              <td>{s.status === "CLOSED_LOCKED" ? <button className="tz-link" onClick={() => void tf.report(s.id).then(setRep).catch((e) => onError(message(e)))}>View report</button>
++                : s.cashierName !== me ? <button className="tz-link" onClick={() => { setRep(null); onError(""); setClosing(s); }}>Close for cashier</button> : <span className="text-muted">Open</span>}</td>
+             </tr>
+           ))}
+         </tbody>
+-- 
+2.43.0
+
