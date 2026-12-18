@@ -1,3 +1,49 @@
+# LAST RUN: Batch B item 9, EA-11 + reports (supplier payment matching, ageing, stock value, purchases, refills due), 18 Dec 2026
+
+Branch `claude/ea11-reports` from main `19e5d2f` (PR #47 merged by the Owner). Code commit `4d3de1d79b55c45af9bf0457222d5636d8fa2e85`. Draft PR, not merged.
+Patch `audit/ea11-reports.patch` = origin/main..4d3de1d (1 commit, 17 files, +1550 -19), SHA-256 `25b06472960090034cac0797349bae466043426f874e76a30fbbf7cfc01192ff` (`git apply --check` on main: ok).
+Source: `claude/enterprise-audit` (PR #36, read only) EA-11 MEDIUM: `supplier_payment_allocations` (`schema.sql:659-665`) never written, so payments are not matched to bills and there is no supplier ageing (`DECISIONS.md` Stage 5 line "aging is not used yet"; `docflow.rs:225` "a payment has no linked documents"). Batch B adds: stock value, purchase report, Customer Credit ageing, refills due (`patient_refill_schedules`, `schema.sql:554`, written at `pos.rs:925` and never read).
+
+## Design (no migration, no new dependency, no enum renamed)
+- SPV matching: `finance.rs:260` calls `ageing::allocate_spv` inside the SPV posting transaction, before the voucher's own ledger row; it writes `supplier_payment_allocations` to the oldest open GRNs (FIFO default). LAN sync already carries that append-only table (`sync.rs:51,72`).
+- One ageing rule (`ageing.rs:71` `fifo`, `match_party`): the party's ledger rows that raise its balance are the bills; GRN bills first take their allocations (an excess, e.g. two counters paying one GRN before a sync, moves on to the next bill); every other lowering row (credit notes, Customer Credit receipts, returns, any unallocated part) settles the oldest bills first; the rest is "Not matched". By construction each row total = ledger balance = cached balance.
+- Reports (read-only, Rust re-checks the right): TF08 Supplier ageing (Owner), TF09 Customer Credit ageing (`tf_khata_recovery`), TI08 Stock value (Owner; sellable vs blocked, at cost and MRP), TP05 Purchases (Owner; GRNs except the opening import, plus credit notes), TS05 Refills due (`pos_sale`; within 0-60 days or up to 30 days late; dropped once the same phone buys the same medicine again). New tabs on the existing Reports screen, each with its own T-code; DataTable gives filter, totals and CSV.
+
+## Evidence
+
+| Finding | File:line | Test | RED (before the fix) | GREEN |
+|---|---|---|---|---|
+| EA-11 FIFO rule | `ageing.rs:71` | `tests_ea11_reports::fifo_matches_oldest_first_and_moves_over_allocation_to_the_next_bill` | `left: ([], 0) right: ([0, 20], 0)` (stub) | passed |
+| EA-11 SPV matching + supplier ageing | `finance.rs:260`, `ageing.rs:215,292,327` | `supplier_payments_are_matched_to_the_oldest_open_grns_and_ageing_reconciles_to_the_ledger` | `left: [] right: [(1, 50000), (2, 10000)]` (no allocation rows) | passed |
+| Customer Credit ageing | `ageing.rs:215` | `customer_credit_ageing_applies_receipts_and_returns_to_the_oldest_bills` | `Invalid("not built")` | passed |
+| Stock value | `bookreports.rs:94` | `stock_value_reconciles_to_the_stock_movement_ledger` | `Invalid("not built")` | passed |
+| Purchases | `bookreports.rs:141` | `purchase_report_lists_the_days_grns_and_reconciles_to_the_supplier_ledger` | `Invalid("not built")` | passed |
+| Refills due | `bookreports.rs:232` | `refills_due_lists_courses_that_are_due_and_not_yet_refilled` | `Invalid("not built")` | passed |
+| UI, mock, T-codes | `src/screens/Reports.tsx`, `src/lib/reports.ts`, `src/lib/ageing.ts`, `src/lib/mock.ts`, `src/lib/tcodes.ts` | `src/lib/ageing.build.test.ts` (6, incl. LF and CRLF source checks) | 6 failed (`ageFifo is not a function`; unknown DEMO command; strings and T-codes missing) | 6 passed |
+
+Reconciliation checks in the tests: every ageing row = buckets + not matched = `SUM` of its party ledger rows = cached balance, and the report total = sum of all cached balances; stock value EA and cost = `SUM(stock_movements.qty_ea)` and `SUM(qty_ea * batch cost)`; purchases = supplier ledger GRN credits and `RET_GP_CREDIT` debits.
+Two expectations of my own were wrong before GREEN and were corrected: the refill label includes the strength ("Refilfen 500mg"), and the document flow walks on from GRN 2 to the first payment and GRN 1.
+
+Existing tests updated to the new behaviour (no test deleted, skipped or weakened):
+- `tests_docflow.rs` `docflow_links_po_grn_return_invoice_and_return_for_the_owner`: the payment is now linked to its GRN (it asserted "with no allocation it stands alone"); it now also asserts the `GRN -> PAYMENT` link.
+- `src/lib/nav.test.ts`: 43 -> 48 T-codes; `pos_sale` also sees TS05, `tf_khata_recovery` also sees TF09; the Reports screen's five new tabs are listed.
+pkr_golden.txt SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0`, unchanged vs main.
+
+## Self-review (hostile)
+- Every new command uses the session guard (`td_ctx`) and the core re-checks the right; cost data (supplier ageing, stock value, purchases) is Owner-only.
+- Allocation is FIFO only; there is no screen to choose which GRN a payment pays. Old SPVs (before this change) have no allocation rows; ageing treats them as unallocated and applies them FIFO, so totals still reconcile.
+- Customer Credit ageing applies a return to the oldest bill, not to the returned invoice (FIFO rule, documented).
+- Refills due shows patient names and phones to `pos_sale` users (the invoice search already shows customer phones), and the list has "Save CSV". The Owner should confirm that.
+- Performance: the reports run on the app lock and read all party ledger rows of one type; the refills query has no index on phone. Not measured at scale (perf tests are ignored by design).
+- Opening-import GRNs are left out of purchases because they post no supplier ledger row.
+
+## Gates on 4d3de1d (Linux container)
+npm run lint 0; npm test 0 (57 files, 252 passed); npm run build 0; cargo fmt --all -- --check 0; cargo clippy --workspace --all-targets -- -D warnings 0; cargo test --workspace 0 (390 passed, 0 failed, 11 ignored, pre-existing).
+NOT run: GitHub CI on this PR (pending at write time), screenshots, Windows build, a real two-PC LAN, ignored perf tests.
+
+## Needs the Owner
+Confirm: FIFO-only payment matching (no manual choice), the five new T-codes and who sees them, and patient phones in the refills list (with CSV) for `pos_sale` users. Merge only when CI is green.
+
 # LAST RUN: Batch B item 8, EA-12 (batch hold / release, DRAP recall release), 18 Dec 2026
 
 Branch `claude/ea12-batch-hold` from main `86f3d9b` (PR #46 merged by the Owner). Code commit `c5a7370bfaabcbc146bc6624e1afc7d094666ff1`. Draft PR, not merged.

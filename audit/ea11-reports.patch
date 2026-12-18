@@ -1,0 +1,1909 @@
+From 4d3de1d79b55c45af9bf0457222d5636d8fa2e85 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 12:49:17 +0000
+Subject: [PATCH] EA-11: match supplier payments to GRNs; ageing, stock value,
+ purchase and refills-due reports
+
+An SPV is matched to the supplier's open GRNs, oldest first, in the same
+posting transaction (existing supplier_payment_allocations table, no
+migration). Read-only reports with their own T-codes on the Reports
+screen: supplier ageing (Owner), Customer Credit ageing
+(tf_khata_recovery), stock value (Owner), purchases (Owner) and refills
+due (pos_sale). Each total is tested against its ledger.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqhRmXadRa6SqcMWpS
+---
+ DECISIONS.md                             |   1 +
+ src-tauri/core/src/ageing.rs             | 353 ++++++++++++++++++
+ src-tauri/core/src/bookreports.rs        | 279 +++++++++++++++
+ src-tauri/core/src/finance.rs            |   2 +
+ src-tauri/core/src/lib.rs                |   4 +
+ src-tauri/core/src/reports.rs            |   8 +-
+ src-tauri/core/src/tests_docflow.rs      |  13 +-
+ src-tauri/core/src/tests_ea11_reports.rs | 432 +++++++++++++++++++++++
+ src-tauri/src/commands.rs                |  48 +++
+ src-tauri/src/lib.rs                     |   6 +
+ src/lib/ageing.build.test.ts             |  68 ++++
+ src/lib/ageing.ts                        |  26 ++
+ src/lib/mock.ts                          |  71 ++++
+ src/lib/nav.test.ts                      |   8 +-
+ src/lib/reports.ts                       |  20 ++
+ src/lib/tcodes.ts                        |   8 +-
+ src/screens/Reports.tsx                  | 222 +++++++++++-
+ 17 files changed, 1550 insertions(+), 19 deletions(-)
+ create mode 100644 src-tauri/core/src/ageing.rs
+ create mode 100644 src-tauri/core/src/bookreports.rs
+ create mode 100644 src-tauri/core/src/tests_ea11_reports.rs
+ create mode 100644 src/lib/ageing.build.test.ts
+ create mode 100644 src/lib/ageing.ts
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index c87205d..5eaf364 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -202,3 +202,4 @@
+ - 2026-12 (EA-08 + EA-09, Batch B item 6): one drawer, one shift. A shift can be opened only when no other shift is OPEN on this counter (any cashier, the Owner included); the refusal names the open shift and its cashier. The schema index (one OPEN shift per cashier per counter) is unchanged and no migration is added, so an older install that already has two open shifts on one counter can still close both. The Owner can close a cashier's abandoned shift on this counter from TF01 Shift reports ("Close for cashier"): Owner role, a reason (up to 200 characters) and the Owner PIN (`OWNER_APPROVAL` `SHIFT_FORCE_CLOSE`, checked before the close so a wrong PIN counts); the Owner counts the drawer and declares it without seeing expected totals (blind closing kept), the chained row keeps the cashier, and the close is logged as `SHIFT_CLOSED` plus `SHIFT_FORCE_CLOSED` (Owner, cashier, reason); the closing slip and shift-close backup run as for a normal close. Not for the Owner's own shift or another counter's shift. Test fixtures that had two cashiers sharing one counter now hand over (the first shift closes before the next opens); the two-week seed has a morning and an evening shift.
+ - 2026-12 (EA-16, Batch B item 7): the off-site backup stays the synced folder (OneDrive / Google Drive for desktop); no cloud API, no paid service, no new network code or dependency (the unused `cloud_backup_enabled` / `cloud_credentials_enc` columns stay unused). Backup status gains `stale_folders`: the configured synced folder is reported when it has no good copy yet, its last copy failed while another destination worked, or its last good copy is older than 26 hours (a day plus one 2-hour slot); read from `backup_logs` rows inside that folder only. Shown in the top banner and Settings as a Deep Navy reminder (no amber). A failed copy now removes its `.tmp` file at once (a synced folder would upload it); a power-cut leftover is still removed by retention after an hour. Owner steps: `docs/BACKUP_SYNC_FOLDER.md`.
+ - 2026-12 (EA-12, Batch B item 8): batch HOLD / RELEASE and recall RELEASE, with the existing `batch_status` values (no enum renamed, no migration). The Owner puts an ACTIVE batch on hold (`QUARANTINE`; FEFO already skips it, so it is never sold) or releases a held batch (back to `ACTIVE`) from TM01 Write-off (TI04): Owner role, a reason (1-300 characters) and the Owner PIN (`OWNER_APPROVAL` `BATCH_HOLD` / `BATCH_RELEASE`, checked first so a wrong PIN counts); logged as `BATCH_HELD` / `BATCH_RELEASED` (reference `BATCH-<id>`) in the chained audit log, which is the hold document. A recalled batch cannot be held or released as a hold. The Owner releases a withdrawn DRAP recall from TM01 Recall (Owner, reason, Owner PIN, `OWNER_APPROVAL` `DRAP_RECALL_RELEASE`, logged as `DRAP_RECALL_RELEASED` with the recall ref): the `batch_recalls` row never changes; its batches go back to `ACTIVE` (or to `QUARANTINE` when the Owner had them on hold before the recall) unless another recall of the same batch still stands, and later GRNs of that batch arrive `ACTIVE` (this changes the Stage 3 line "later GRNs of that batch arrive RECALLED" for released recalls only). LAN: holds and releases sync as before; a recall release reaches other counters through the synced audit log, and sync now keeps a local RECALLED status only while a recall of that batch still stands there (before, RECALLED could never be changed by another counter), so the released batches follow on every counter (tested with two counters).
++- 2026-12 (EA-11 + reports, Batch B item 9): an SPV is matched to the supplier's open GRNs, oldest first (FIFO default; no manual choice yet), in the same posting transaction; the rows go to the existing `supplier_payment_allocations` table (no migration), so the TF06 known limit "a payment has no linked documents" is gone and the document flow links payment and GRNs. Ageing (read-only) uses one rule for both sides: a party's ledger rows that raise its balance are the bills; GRN bills first take their allocations (an excess, e.g. two counters paying one GRN before a sync, moves on); every other lowering row (credit notes, Customer Credit receipts and returns, any unallocated part) settles the oldest bills first; what is left is shown as "Not matched"; each row total equals the ledger and cached balance (tested). Buckets 0-30 / 31-60 / 61-90 / over 90 days from the bill's shop day. New read-only reports, each with its own T-code on the Reports screen: TF08 Supplier ageing (Owner), TF09 Customer Credit ageing (`tf_khata_recovery`), TI08 Stock value (Owner; totals equal `stock_movements`), TP05 Purchases (Owner; GRNs except the opening import, plus credit notes; totals equal the supplier ledger), TS05 Refills due (`pos_sale`; due within 0-60 days or up to 30 days late, dropped once the same phone buys the same medicine again; nothing is marked as reminded).
+diff --git a/src-tauri/core/src/ageing.rs b/src-tauri/core/src/ageing.rs
+new file mode 100644
+index 0000000..5761424
+--- /dev/null
++++ b/src-tauri/core/src/ageing.rs
+@@ -0,0 +1,353 @@
++//! EA-11 (enterprise audit): supplier payments are matched to GRNs (`supplier_payment_allocations`, oldest open GRN
++//! first) and the Owner sees supplier ageing; Customer Credit ageing applies receipts and returns to the oldest credit
++//! bills first. Read-only except `allocate_spv`, which runs inside the SPV posting transaction.
++use crate::app::CoreContext;
++use crate::audit::Env;
++use crate::auth::AuthUser;
++use crate::expiry;
++use crate::finance::tf_khata_recovery;
++use crate::ids::next_id;
++use crate::perms;
++use crate::{CoreError, Result};
++use chrono::NaiveDate;
++use rusqlite::{params, Connection};
++use serde::Serialize;
++use std::collections::{BTreeMap, HashMap};
++
++/// Age buckets in days since the bill's shop-local date: 0-30, 31-60, 61-90, over 90.
++pub const BUCKETS: [&str; 4] = ["0-30", "31-60", "61-90", "over 90"];
++
++#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct OpenBill {
++    pub ref_type: String,
++    pub ref_number: String,
++    pub local_date: String,
++    pub age_days: i64,
++    pub amount_paisa: i64,
++    pub open_paisa: i64,
++}
++
++#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct AgeingRow {
++    pub party_id: i64,
++    pub party_name: String,
++    pub buckets_paisa: [i64; 4],
++    pub unmatched_paisa: i64,
++    pub total_paisa: i64,
++    pub balance_paisa: i64,
++}
++
++#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct Ageing {
++    pub party_type: String,
++    pub as_of: String,
++    pub rows: Vec<AgeingRow>,
++    pub buckets_paisa: [i64; 4],
++    pub unmatched_paisa: i64,
++    pub total_paisa: i64,
++}
++
++#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct PartyBills {
++    pub party_type: String,
++    pub party_id: i64,
++    pub party_name: String,
++    pub as_of: String,
++    pub bills: Vec<OpenBill>,
++    pub unmatched_paisa: i64,
++    pub total_paisa: i64,
++    pub balance_paisa: i64,
++}
++
++/// FIFO matching: each bill is (amount, explicitly allocated); `pool` is what was paid or credited and not allocated.
++/// A bill allocated beyond its amount (two counters paying it before a sync) adds the excess to the pool. The pool
++/// then settles the oldest open bills first. Returns each bill's open amount and what is left unmatched: negative =
++/// paid or credited beyond the bills, positive = allocations seen before their payment (a sync in progress).
++/// Always: sum(open) + unmatched = sum(amounts) - sum(allocated) - pool.
++pub fn fifo(bills: &[(i64, i64)], pool: i64) -> (Vec<i64>, i64) {
++    let mut pool = pool;
++    let mut open: Vec<i64> = bills
++        .iter()
++        .map(|&(amount, allocated)| {
++            let o = amount.saturating_sub(allocated);
++            if o < 0 {
++                pool = pool.saturating_sub(o);
++                0
++            } else {
++                o
++            }
++        })
++        .collect();
++    for o in &mut open {
++        if pool <= 0 {
++            break;
++        }
++        let take = (*o).min(pool);
++        *o -= take;
++        pool -= take;
++    }
++    (open, pool.saturating_neg())
++}
++
++struct Entry {
++    party_id: i64,
++    ref_type: String,
++    ref_number: String,
++    created_at: String,
++    /// Raises the balance (supplier credit, customer debit).
++    raise: i64,
++    /// Lowers the balance (supplier debit, customer credit).
++    lower: i64,
++}
++
++struct Matched {
++    bills: Vec<OpenBill>,
++    unmatched: i64,
++}
++
++fn age_bucket(age_days: i64) -> usize {
++    match age_days {
++        ..=30 => 0,
++        31..=60 => 1,
++        61..=90 => 2,
++        _ => 3,
++    }
++}
++
++/// Ledger rows of one party type (or one party), in the ledger's own order (created_at, counter_id, id).
++fn entries(conn: &Connection, party_type: &str, party_id: Option<i64>) -> Result<Vec<Entry>> {
++    let mut st = conn.prepare(
++        "SELECT party_id, ref_type, ref_number, created_at, debit_paisa, credit_paisa FROM party_ledger_entries
++         WHERE party_type = ?1 AND (?2 IS NULL OR party_id = ?2) ORDER BY party_id, created_at, counter_id, id",
++    )?;
++    let supplier = party_type == "SUPPLIER";
++    let rows = st.query_map(params![party_type, party_id], |r| {
++        let (debit, credit): (i64, i64) = (r.get(4)?, r.get(5)?);
++        let (raise, lower) = if supplier { (credit, debit) } else { (debit, credit) };
++        Ok(Entry {
++            party_id: r.get(0)?,
++            ref_type: r.get(1)?,
++            ref_number: r.get(2)?,
++            created_at: r.get(3)?,
++            raise,
++            lower,
++        })
++    })?;
++    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
++}
++
++/// Allocated amount per GRN number (supplier payments matched to GRNs).
++fn grn_allocations(conn: &Connection, supplier_id: Option<i64>) -> Result<HashMap<String, i64>> {
++    let mut st = conn.prepare(
++        "SELECT g.grn_number, SUM(a.amount_paisa) FROM supplier_payment_allocations a JOIN grns g ON g.id = a.grn_id
++         WHERE ?1 IS NULL OR g.supplier_id = ?1 GROUP BY a.grn_id",
++    )?;
++    let rows = st.query_map(params![supplier_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
++    Ok(rows.collect::<std::result::Result<HashMap<_, _>, _>>()?)
++}
++
++/// Matches one party's ledger rows: bills are the rows that raise the balance; GRN bills first take their explicit
++/// allocations; every other lowering row (and any payment part not allocated) settles the oldest bills first.
++fn match_party(rows: &[&Entry], allocated: &HashMap<String, i64>, today: NaiveDate, tz: &str) -> Result<Matched> {
++    let mut bills = Vec::new();
++    let mut pool = 0i64;
++    let mut spent = 0i64;
++    for e in rows {
++        if e.raise > 0 {
++            let alloc = if e.ref_type == "GRN" {
++                allocated.get(&e.ref_number).copied().unwrap_or(0)
++            } else {
++                0
++            };
++            spent = spent.saturating_add(alloc);
++            bills.push((e, alloc));
++        }
++        pool = pool.saturating_add(e.lower);
++    }
++    let (open, unmatched) = fifo(
++        &bills.iter().map(|(e, a)| (e.raise, *a)).collect::<Vec<_>>(),
++        pool.saturating_sub(spent),
++    );
++    let mut out = Vec::with_capacity(bills.len());
++    for ((e, _), o) in bills.iter().zip(open) {
++        let local_date = expiry::local_date(&e.created_at, tz)?;
++        let d = NaiveDate::parse_from_str(&local_date, "%Y-%m-%d")
++            .map_err(|_| CoreError::Invalid(format!("bad ledger date: {}", e.created_at)))?;
++        out.push(OpenBill {
++            ref_type: e.ref_type.clone(),
++            ref_number: e.ref_number.clone(),
++            local_date,
++            age_days: (today - d).num_days().max(0),
++            amount_paisa: e.raise,
++            open_paisa: o,
++        });
++    }
++    Ok(Matched { bills: out, unmatched })
++}
++
++fn shop_today(conn: &Connection, now: &str) -> Result<(String, NaiveDate, String)> {
++    let tz: String = conn.query_row("SELECT timezone FROM app_settings WHERE id = 1", [], |r| r.get(0))?;
++    let today = expiry::local_date(now, &tz)?;
++    let d = NaiveDate::parse_from_str(&today, "%Y-%m-%d").map_err(|_| CoreError::Invalid("bad date".into()))?;
++    Ok((tz, d, today))
++}
++
++fn table_of(party_type: &str) -> Result<&'static str> {
++    match party_type {
++        "SUPPLIER" => Ok("suppliers"),
++        "CUSTOMER" => Ok("customers"),
++        _ => Err(CoreError::Invalid("party type must be CUSTOMER or SUPPLIER".into())),
++    }
++}
++
++/// Supplier ageing (Owner only: payables are cost data) and Customer Credit ageing (`tf_khata_recovery` or Owner).
++fn need(u: &AuthUser, party_type: &str) -> Result<()> {
++    match party_type {
++        "SUPPLIER" => perms::owner(u, "supplier ageing"),
++        _ => perms::has(u, tf_khata_recovery, "tf_khata_recovery"),
++    }
++}
++
++fn ageing(ctx: &CoreContext, u: &AuthUser, party_type: &str, now: &str) -> Result<Ageing> {
++    let table = table_of(party_type)?;
++    need(u, party_type)?;
++    let conn = &ctx.conn;
++    let (tz, today, as_of) = shop_today(conn, now)?;
++    let all = entries(conn, party_type, None)?;
++    let allocated = if party_type == "SUPPLIER" {
++        grn_allocations(conn, None)?
++    } else {
++        HashMap::new()
++    };
++    let mut by_party: BTreeMap<i64, Vec<&Entry>> = BTreeMap::new();
++    for e in &all {
++        by_party.entry(e.party_id).or_default().push(e);
++    }
++    let mut rows = Vec::new();
++    for (pid, list) in by_party {
++        let m = match_party(&list, &allocated, today, &tz)?;
++        let mut buckets = [0i64; 4];
++        for b in &m.bills {
++            let slot = &mut buckets[age_bucket(b.age_days)];
++            *slot = slot.saturating_add(b.open_paisa);
++        }
++        let total = buckets.iter().fold(m.unmatched, |a, b| a.saturating_add(*b));
++        if total == 0 && m.unmatched == 0 && buckets.iter().all(|b| *b == 0) {
++            continue;
++        }
++        let (name, balance): (String, i64) = conn.query_row(
++            &format!("SELECT name, current_balance_paisa FROM {table} WHERE id = ?1"),
++            params![pid],
++            |r| Ok((r.get(0)?, r.get(1)?)),
++        )?;
++        rows.push(AgeingRow {
++            party_id: pid,
++            party_name: name,
++            buckets_paisa: buckets,
++            unmatched_paisa: m.unmatched,
++            total_paisa: total,
++            balance_paisa: balance,
++        });
++    }
++    rows.sort_by(|a, b| {
++        a.party_name
++            .to_lowercase()
++            .cmp(&b.party_name.to_lowercase())
++            .then(a.party_id.cmp(&b.party_id))
++    });
++    let mut sums = [0i64; 4];
++    let (mut unmatched, mut total) = (0i64, 0i64);
++    for r in &rows {
++        for (s, b) in sums.iter_mut().zip(r.buckets_paisa) {
++            *s = s.saturating_add(b);
++        }
++        unmatched = unmatched.saturating_add(r.unmatched_paisa);
++        total = total.saturating_add(r.total_paisa);
++    }
++    Ok(Ageing {
++        party_type: party_type.to_string(),
++        as_of,
++        rows,
++        buckets_paisa: sums,
++        unmatched_paisa: unmatched,
++        total_paisa: total,
++    })
++}
++
++/// Supplier ageing: open GRNs by age, per supplier. Owner only.
++pub fn supplier_ageing(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<Ageing> {
++    ageing(ctx, u, "SUPPLIER", now)
++}
++
++/// Customer Credit ageing: open credit bills by age, per customer. Needs `tf_khata_recovery` (or Owner).
++pub fn customer_ageing(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<Ageing> {
++    ageing(ctx, u, "CUSTOMER", now)
++}
++
++/// The open bills of one party, oldest first, with what is unmatched; same rights as the ageing report.
++pub fn open_bills(ctx: &CoreContext, u: &AuthUser, party_type: &str, party_id: i64, now: &str) -> Result<PartyBills> {
++    let table = table_of(party_type)?;
++    need(u, party_type)?;
++    let conn = &ctx.conn;
++    let (name, balance): (String, i64) = conn
++        .query_row(
++            &format!("SELECT name, current_balance_paisa FROM {table} WHERE id = ?1"),
++            params![party_id],
++            |r| Ok((r.get(0)?, r.get(1)?)),
++        )
++        .map_err(|_| CoreError::Invalid("party not found".into()))?;
++    let (tz, today, as_of) = shop_today(conn, now)?;
++    let list = entries(conn, party_type, Some(party_id))?;
++    let allocated = if party_type == "SUPPLIER" {
++        grn_allocations(conn, Some(party_id))?
++    } else {
++        HashMap::new()
++    };
++    let m = match_party(&list.iter().collect::<Vec<_>>(), &allocated, today, &tz)?;
++    let total = m.bills.iter().fold(m.unmatched, |a, b| a.saturating_add(b.open_paisa));
++    Ok(PartyBills {
++        party_type: party_type.to_string(),
++        party_id,
++        party_name: name,
++        as_of,
++        bills: m.bills.into_iter().filter(|b| b.open_paisa > 0).collect(),
++        unmatched_paisa: m.unmatched,
++        total_paisa: total,
++        balance_paisa: balance,
++    })
++}
++
++/// Matches a new SPV to the supplier's open GRNs, oldest first (FIFO default; EA-11). Call inside the posting
++/// transaction BEFORE the voucher's own ledger row is appended, so the open amounts are those before this payment.
++/// What is left after every open GRN (none, while an SPV may not exceed the payable balance) stays unallocated.
++pub(crate) fn allocate_spv(conn: &Connection, env: &Env, voucher_id: i64, supplier_id: i64, amount: i64) -> Result<()> {
++    let list = entries(conn, "SUPPLIER", Some(supplier_id))?;
++    let allocated = grn_allocations(conn, Some(supplier_id))?;
++    // Ages are not needed here; any valid day works.
++    let day = NaiveDate::from_ymd_opt(2000, 1, 1).ok_or_else(|| CoreError::Invalid("bad date".into()))?;
++    let tz: String = conn.query_row("SELECT timezone FROM app_settings WHERE id = 1", [], |r| r.get(0))?;
++    let m = match_party(&list.iter().collect::<Vec<_>>(), &allocated, day, &tz)?;
++    let mut left = amount;
++    for b in m.bills.iter().filter(|b| b.ref_type == "GRN" && b.open_paisa > 0) {
++        if left <= 0 {
++            break;
++        }
++        let take = b.open_paisa.min(left);
++        let grn_id: i64 = conn.query_row(
++            "SELECT id FROM grns WHERE grn_number = ?1 AND supplier_id = ?2",
++            params![b.ref_number, supplier_id],
++            |r| r.get(0),
++        )?;
++        let id = next_id(conn, "supplier_payment_allocations", env.counter_id)?;
++        conn.execute(
++            "INSERT INTO supplier_payment_allocations(id, voucher_id, grn_id, amount_paisa) VALUES (?1, ?2, ?3, ?4)",
++            params![id, voucher_id, grn_id, take],
++        )?;
++        left -= take;
++    }
++    Ok(())
++}
+diff --git a/src-tauri/core/src/bookreports.rs b/src-tauri/core/src/bookreports.rs
+new file mode 100644
+index 0000000..f349866
+--- /dev/null
++++ b/src-tauri/core/src/bookreports.rs
+@@ -0,0 +1,279 @@
++//! EA-11 reports (read-only): stock value (Owner), purchases (Owner) and refills due (`pos_sale`).
++//! Each total reconciles to its ledger: stock to `stock_movements`, purchases to the supplier `party_ledger_entries`.
++use crate::app::CoreContext;
++use crate::auth::AuthUser;
++use crate::expiry::local_today;
++use crate::money;
++use crate::perms;
++use crate::reports::{local_day, range, resolve_days, tz, utc_window};
++use crate::{CoreError, Result};
++use chrono::{Duration, NaiveDate};
++use rusqlite::params;
++use serde::Serialize;
++use std::collections::BTreeMap;
++
++#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct StockValueRow {
++    pub medicine_id: i64,
++    pub product_code: String,
++    pub label: String,
++    pub sellable_ea: i64,
++    pub sellable_cost_paisa: i64,
++    pub sellable_mrp_paisa: i64,
++    pub blocked_ea: i64,
++    pub blocked_cost_paisa: i64,
++}
++
++#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct StockValue {
++    pub as_of: String,
++    pub rows: Vec<StockValueRow>,
++    pub total: StockValueRow,
++}
++
++#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct PurchaseRow {
++    pub grn_number: String,
++    pub local_date: String,
++    pub supplier_name: String,
++    pub supplier_invoice_no: String,
++    pub paid_ea: i64,
++    pub foc_ea: i64,
++    pub cost_paisa: i64,
++}
++
++#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct PurchaseSupplier {
++    pub supplier_id: i64,
++    pub supplier_name: String,
++    pub grns: i64,
++    pub cost_paisa: i64,
++    pub credit_notes_paisa: i64,
++}
++
++#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct PurchaseReport {
++    pub from: String,
++    pub to: String,
++    pub grns: Vec<PurchaseRow>,
++    pub suppliers: Vec<PurchaseSupplier>,
++    pub cost_paisa: i64,
++    pub credit_notes_paisa: i64,
++}
++
++#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct RefillRow {
++    pub next_refill_date: String,
++    pub days_left: i64,
++    pub patient_name: String,
++    pub patient_phone: String,
++    pub medicine_label: String,
++    pub invoice_number: String,
++    pub days_supply: i64,
++}
++
++/// Longest look-ahead of the refills-due list, and how long an overdue course stays listed.
++pub const MAX_REFILL_DAYS: i64 = 60;
++pub const REFILL_OVERDUE_DAYS: i64 = 30;
++/// Most rows the refills-due list returns.
++pub const MAX_REFILLS: i64 = 500;
++
++fn add(a: i64, b: i64) -> Result<i64> {
++    money::add(a, b, "report total")
++}
++
++/// Stock value per medicine (Owner only: cost data). Sellable = ACTIVE, not past the shop's today, and above 0 EA;
++/// everything else that is not 0 EA (held, recalled, blocked, expired, or a negative LAN-merge cache) is "blocked".
++/// FOC batches cost 0. The totals equal the stock movement ledger (`remaining_ea` is its cache).
++pub fn stock_value(ctx: &CoreContext, u: &AuthUser, now: &str) -> Result<StockValue> {
++    perms::owner(u, "the stock value report")?;
++    let conn = &ctx.conn;
++    let today = local_today(conn, now)?;
++    let mut st = conn.prepare(
++        "SELECT m.id, m.product_code, m.brand_name || CASE WHEN m.strength = '' THEN '' ELSE ' ' || m.strength END,
++                COALESCE(SUM(CASE WHEN s.ok THEN b.remaining_ea END), 0),
++                COALESCE(SUM(CASE WHEN s.ok THEN b.remaining_ea * b.cost_per_ea_paisa END), 0),
++                COALESCE(SUM(CASE WHEN s.ok THEN b.remaining_ea * b.mrp_per_ea_paisa END), 0),
++                COALESCE(SUM(CASE WHEN NOT s.ok THEN b.remaining_ea END), 0),
++                COALESCE(SUM(CASE WHEN NOT s.ok THEN b.remaining_ea * b.cost_per_ea_paisa END), 0)
++         FROM stock_batches b
++         JOIN medicines m ON m.id = b.medicine_id
++         JOIN (SELECT id, (batch_status = 'ACTIVE' AND expiry_date >= ?1 AND remaining_ea > 0) AS ok FROM stock_batches) s ON s.id = b.id
++         WHERE b.remaining_ea <> 0
++         GROUP BY m.id ORDER BY m.brand_name, m.id",
++    )?;
++    let rows = st.query_map(params![today], |r| {
++        Ok(StockValueRow {
++            medicine_id: r.get(0)?,
++            product_code: r.get(1)?,
++            label: r.get(2)?,
++            sellable_ea: r.get(3)?,
++            sellable_cost_paisa: r.get(4)?,
++            sellable_mrp_paisa: r.get(5)?,
++            blocked_ea: r.get(6)?,
++            blocked_cost_paisa: r.get(7)?,
++        })
++    })?;
++    let rows = rows.collect::<std::result::Result<Vec<_>, _>>()?;
++    let mut total = StockValueRow {
++        label: "TOTAL".into(),
++        ..Default::default()
++    };
++    for r in &rows {
++        total.sellable_ea = add(total.sellable_ea, r.sellable_ea)?;
++        total.sellable_cost_paisa = add(total.sellable_cost_paisa, r.sellable_cost_paisa)?;
++        total.sellable_mrp_paisa = add(total.sellable_mrp_paisa, r.sellable_mrp_paisa)?;
++        total.blocked_ea = add(total.blocked_ea, r.blocked_ea)?;
++        total.blocked_cost_paisa = add(total.blocked_cost_paisa, r.blocked_cost_paisa)?;
++    }
++    Ok(StockValue { as_of: today, rows, total })
++}
++
++/// Purchases in shop-local days (Owner only: cost data): every GRN except the opening-stock import, and the supplier
++/// credit notes of the same days. Blank From = the first day of To's month; blank To = the shop's today. The GRN
++/// total equals the supplier ledger's GRN credits and the credit notes its `RET_GP_CREDIT` debits for those days.
++pub fn purchase_report(ctx: &CoreContext, u: &AuthUser, from: &str, to: &str, now: &str) -> Result<PurchaseReport> {
++    perms::owner(u, "the purchase report")?;
++    let conn = &ctx.conn;
++    let (from, to) = resolve_days(conn, from, to, now, true)?;
++    let (f, t) = range(&from, &to)?;
++    let (_, off) = tz(conn)?;
++    let (start, end) = utc_window(f, t, off)?;
++    let mut st = conn.prepare(
++        "SELECT g.grn_number, g.created_at, s.id, s.name, g.supplier_invoice_no,
++                COALESCE((SELECT SUM(i.received_ea) FROM grn_items i WHERE i.grn_id = g.id), 0),
++                COALESCE((SELECT SUM(i.received_foc_ea) FROM grn_items i WHERE i.grn_id = g.id), 0),
++                g.total_cost_paisa
++         FROM grns g JOIN suppliers s ON s.id = g.supplier_id JOIN purchase_orders p ON p.id = g.po_id
++         WHERE g.created_at >= ?1 AND g.created_at < ?2 AND p.po_type <> 'OPENING_IMPORT'
++         ORDER BY g.created_at, g.counter_id, g.id",
++    )?;
++    let raw = st.query_map(params![start, end], |r| {
++        Ok((
++            r.get::<_, String>(0)?,
++            r.get::<_, String>(1)?,
++            r.get::<_, i64>(2)?,
++            r.get::<_, String>(3)?,
++            r.get::<_, String>(4)?,
++            [r.get::<_, i64>(5)?, r.get(6)?, r.get(7)?],
++        ))
++    })?;
++    let mut grns = Vec::new();
++    let mut by: BTreeMap<i64, PurchaseSupplier> = BTreeMap::new();
++    let (mut cost, mut notes) = (0i64, 0i64);
++    for row in raw {
++        let (number, created, sid, name, invoice, [paid, foc, c]) = row?;
++        let s = by.entry(sid).or_insert_with(|| PurchaseSupplier {
++            supplier_id: sid,
++            supplier_name: name.clone(),
++            grns: 0,
++            cost_paisa: 0,
++            credit_notes_paisa: 0,
++        });
++        s.grns += 1;
++        s.cost_paisa = add(s.cost_paisa, c)?;
++        cost = add(cost, c)?;
++        grns.push(PurchaseRow {
++            grn_number: number,
++            local_date: local_day(&created, off)?,
++            supplier_name: name,
++            supplier_invoice_no: invoice,
++            paid_ea: paid,
++            foc_ea: foc,
++            cost_paisa: c,
++        });
++    }
++    let mut st = conn.prepare(
++        "SELECT e.party_id, s.name, SUM(e.debit_paisa) FROM party_ledger_entries e JOIN suppliers s ON s.id = e.party_id
++         WHERE e.party_type = 'SUPPLIER' AND e.ref_type = 'RET_GP_CREDIT' AND e.created_at >= ?1 AND e.created_at < ?2
++         GROUP BY e.party_id",
++    )?;
++    let raw = st.query_map(params![start, end], |r| {
++        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
++    })?;
++    for row in raw {
++        let (sid, name, amount) = row?;
++        let s = by.entry(sid).or_insert_with(|| PurchaseSupplier {
++            supplier_id: sid,
++            supplier_name: name,
++            grns: 0,
++            cost_paisa: 0,
++            credit_notes_paisa: 0,
++        });
++        s.credit_notes_paisa = add(s.credit_notes_paisa, amount)?;
++        notes = add(notes, amount)?;
++    }
++    let mut suppliers: Vec<PurchaseSupplier> = by.into_values().collect();
++    suppliers.sort_by(|a, b| {
++        a.supplier_name
++            .to_lowercase()
++            .cmp(&b.supplier_name.to_lowercase())
++            .then(a.supplier_id.cmp(&b.supplier_id))
++    });
++    Ok(PurchaseReport {
++        from: f.to_string(),
++        to: t.to_string(),
++        grns,
++        suppliers,
++        cost_paisa: cost,
++        credit_notes_paisa: notes,
++    })
++}
++
++/// Refill reminders that are due: the next refill date is within `within_days` (0-60) of the shop's today or up to
++/// 30 days past it, and the patient has not bought the same medicine again since (on a later bill with the same
++/// phone). Needs `pos_sale` (or Owner): the counter calls the patient. Read-only; nothing is marked as reminded.
++pub fn refills_due(ctx: &CoreContext, u: &AuthUser, within_days: i64, now: &str) -> Result<Vec<RefillRow>> {
++    perms::has(u, |p| p.pos_sale, "pos_sale")?;
++    if !(0..=MAX_REFILL_DAYS).contains(&within_days) {
++        return Err(CoreError::Invalid(format!("look ahead 0 to {MAX_REFILL_DAYS} days")));
++    }
++    let conn = &ctx.conn;
++    let today_s = local_today(conn, now)?;
++    let today = NaiveDate::parse_from_str(&today_s, "%Y-%m-%d").map_err(|_| CoreError::Invalid("bad date".into()))?;
++    let lo = (today - Duration::days(REFILL_OVERDUE_DAYS)).format("%Y-%m-%d").to_string();
++    let hi = (today + Duration::days(within_days)).format("%Y-%m-%d").to_string();
++    let mut st = conn.prepare(
++        "SELECT r.next_refill_date, r.patient_name, r.patient_phone,
++                m.brand_name || CASE WHEN m.strength = '' THEN '' ELSE ' ' || m.strength END, i.invoice_number, r.days_supply
++         FROM patient_refill_schedules r
++         JOIN sales_invoices i ON i.id = r.invoice_id
++         JOIN medicines m ON m.id = r.medicine_id
++         WHERE r.next_refill_date >= ?1 AND r.next_refill_date <= ?2
++           AND NOT EXISTS (SELECT 1 FROM patient_refill_schedules r2 JOIN sales_invoices i2 ON i2.id = r2.invoice_id
++                           WHERE r2.patient_phone = r.patient_phone AND r2.medicine_id = r.medicine_id
++                             AND (i2.created_at > i.created_at OR (i2.created_at = i.created_at AND r2.id > r.id)))
++         ORDER BY r.next_refill_date, r.id LIMIT ?3",
++    )?;
++    let rows = st.query_map(params![lo, hi, MAX_REFILLS], |r| {
++        Ok((
++            r.get::<_, String>(0)?,
++            r.get::<_, String>(1)?,
++            r.get::<_, String>(2)?,
++            r.get::<_, String>(3)?,
++            r.get::<_, String>(4)?,
++            r.get::<_, i64>(5)?,
++        ))
++    })?;
++    let mut out = Vec::new();
++    for row in rows {
++        let (date, name, phone, label, invoice, days) = row?;
++        let d = NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|_| CoreError::Invalid(format!("bad refill date: {date}")))?;
++        out.push(RefillRow {
++            next_refill_date: date,
++            days_left: (d - today).num_days(),
++            patient_name: name,
++            patient_phone: phone,
++            medicine_label: label,
++            invoice_number: invoice,
++            days_supply: days,
++        });
++    }
++    Ok(out)
++}
+diff --git a/src-tauri/core/src/finance.rs b/src-tauri/core/src/finance.rs
+index 00d0fa4..7f02056 100644
+--- a/src-tauri/core/src/finance.rs
++++ b/src-tauri/core/src/finance.rs
+@@ -256,6 +256,8 @@ pub fn post_voucher(ctx: &CoreContext, u: &AuthUser, input: &VoucherInput, now:
+                     )?;
+                 }
+                 ("SPV_SUPPLIER_PAYMENT", Some(pid)) => {
++                    // EA-11: match the payment to the oldest open GRNs before its own ledger row exists.
++                    crate::ageing::allocate_spv(conn, env, id, pid, input.amount_paisa)?;
+                     ledger::append(
+                         conn,
+                         env,
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index 21b7518..fd2a5d9 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -2,12 +2,14 @@
+ //! Money is integer paisa, percentages basis points, timestamps UTC `YYYY-MM-DD HH:MM:SS`.
+ #![forbid(unsafe_code)]
+ 
++pub mod ageing;
+ pub mod anchor;
+ pub mod app;
+ pub mod audit;
+ pub mod auth;
+ pub mod backup;
+ pub mod backup_sched;
++pub mod bookreports;
+ pub mod chain;
+ pub mod clock;
+ pub mod crypto;
+@@ -89,6 +91,8 @@ mod tests_ea08_09_shift_control;
+ #[cfg(test)]
+ mod tests_ea10_supplier_invoice;
+ #[cfg(test)]
++mod tests_ea11_reports;
++#[cfg(test)]
+ mod tests_ea12_batch_hold;
+ #[cfg(test)]
+ mod tests_ea16_sync_folder;
+diff --git a/src-tauri/core/src/reports.rs b/src-tauri/core/src/reports.rs
+index 37bdcd7..0628b04 100644
+--- a/src-tauri/core/src/reports.rs
++++ b/src-tauri/core/src/reports.rs
+@@ -30,7 +30,7 @@ fn need_sales_view(u: &AuthUser) -> Result<()> {
+     }
+ }
+ 
+-fn tz(conn: &Connection) -> Result<(String, i64)> {
++pub(crate) fn tz(conn: &Connection) -> Result<(String, i64)> {
+     let tz: String = conn.query_row("SELECT timezone FROM app_settings WHERE id = 1", [], |r| r.get(0))?;
+     let off = expiry::tz_offset_secs(&tz)?;
+     Ok((tz, off))
+@@ -41,7 +41,7 @@ fn day(s: &str) -> Result<NaiveDate> {
+ }
+ 
+ /// UTC `[start, end)` text bounds for the local days `from..=to`.
+-fn utc_window(from: NaiveDate, to: NaiveDate, offset_secs: i64) -> Result<(String, String)> {
++pub(crate) fn utc_window(from: NaiveDate, to: NaiveDate, offset_secs: i64) -> Result<(String, String)> {
+     let start = from.and_hms_opt(0, 0, 0).ok_or_else(|| CoreError::Invalid("bad date".into()))? - Duration::seconds(offset_secs);
+     let end = (to + Duration::days(1))
+         .and_hms_opt(0, 0, 0)
+@@ -50,7 +50,7 @@ fn utc_window(from: NaiveDate, to: NaiveDate, offset_secs: i64) -> Result<(Strin
+     Ok((fmt_ts(start), fmt_ts(end)))
+ }
+ 
+-fn local_day(created_at: &str, offset_secs: i64) -> Result<String> {
++pub(crate) fn local_day(created_at: &str, offset_secs: i64) -> Result<String> {
+     Ok(fmt_ts(parse_ts(created_at)? + Duration::seconds(offset_secs))[..10].to_string())
+ }
+ 
+@@ -75,7 +75,7 @@ pub fn resolve_days(conn: &Connection, from: &str, to: &str, now: &str, month_st
+     Ok((from_d.to_string(), to_d.to_string()))
+ }
+ 
+-fn range(from: &str, to: &str) -> Result<(NaiveDate, NaiveDate)> {
++pub(crate) fn range(from: &str, to: &str) -> Result<(NaiveDate, NaiveDate)> {
+     let (f, t) = (day(from)?, day(to)?);
+     if f > t {
+         return Err(CoreError::Invalid("the start date is after the end date".into()));
+diff --git a/src-tauri/core/src/tests_docflow.rs b/src-tauri/core/src/tests_docflow.rs
+index 935e831..8375cd5 100644
+--- a/src-tauri/core/src/tests_docflow.rs
++++ b/src-tauri/core/src/tests_docflow.rs
+@@ -133,13 +133,16 @@ fn docflow_links_po_grn_return_invoice_and_return_for_the_owner() {
+         tags(&from_po),
+         vec![
+             format!("GRN:{}", d.grn),
++            format!("PAYMENT:{}", d.spv),
+             format!("PO:{}", d.po),
+             format!("SUPPLIER_RETURN:{}", d.gate_pass)
+         ]
+     );
++    // EA-11: the supplier payment is matched to the GRN it pays, so it is linked.
+     assert_eq!(
+         links(&from_po),
+         vec![
++            format!("GRN:{} -> PAYMENT:{}", d.grn, d.spv),
+             format!("GRN:{} -> SUPPLIER_RETURN:{}", d.grn, d.gate_pass),
+             format!("PO:{} -> GRN:{}", d.po, d.grn)
+         ]
+@@ -166,11 +169,13 @@ fn docflow_links_po_grn_return_invoice_and_return_for_the_owner() {
+         tags(&from_inv)
+     );
+ 
+-    // A supplier payment is posted against the supplier's account; with no allocation it stands alone.
++    // EA-11: a supplier payment is matched to the oldest open GRN, so from the payment the same flow is shown.
+     let pay = docflow::related(&f.ctx, &f.owner, "PAYMENT", &d.spv).unwrap();
+-    assert_eq!(tags(&pay), vec![format!("PAYMENT:{}", d.spv)]);
+-    assert_eq!(pay.nodes[0].detail, "SPV_SUPPLIER_PAYMENT");
+-    assert_eq!(pay.nodes[0].amount_paisa, Some(10_000));
++    assert_eq!(tags(&pay), tags(&from_po));
++    let node = pay.nodes.iter().find(|n| n.is_start).unwrap();
++    assert_eq!((node.kind.as_str(), node.number.as_str()), ("PAYMENT", d.spv.as_str()));
++    assert_eq!(node.detail, "SPV_SUPPLIER_PAYMENT");
++    assert_eq!(node.amount_paisa, Some(10_000));
+ 
+     // Read-only: nothing was written by any of the calls above.
+     assert_eq!(fingerprint(&f), before);
+diff --git a/src-tauri/core/src/tests_ea11_reports.rs b/src-tauri/core/src/tests_ea11_reports.rs
+new file mode 100644
+index 0000000..e1c85cf
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea11_reports.rs
+@@ -0,0 +1,432 @@
++//! EA-11 (enterprise audit): supplier payments are matched to GRNs and the Owner sees supplier ageing; Customer
++//! Credit ageing; stock value, purchase and refills-due reports. Every report total is checked against its ledger
++//! (party ledger, stock movements). All data is synthetic.
++use crate::ageing;
++use crate::bookreports;
++use crate::custret::{self, CustomerReturnInput, ReturnLine};
++use crate::finance::{self, VoucherInput};
++use crate::pos::{self, PaymentInput};
++use crate::returns::{self, ReturnLineInput, SettlementInput};
++use crate::tests_stage2::{fx, Fx, OWNER_PIN};
++use crate::tests_stage4::{hand_over, line, medicine, open, q, sale, sell, staff, stock};
++use crate::CoreError;
++
++fn dist(f: &Fx) -> i64 {
++    q(f, "SELECT id FROM suppliers WHERE name = 'Dist'")
++}
++
++fn last_grn(f: &Fx) -> (i64, String) {
++    f.ctx
++        .conn
++        .query_row("SELECT id, grn_number FROM grns ORDER BY id DESC LIMIT 1", [], |r| {
++            Ok((r.get(0)?, r.get(1)?))
++        })
++        .unwrap()
++}
++
++fn pay(f: &Fx, kind: &str, party: i64, amount: i64) -> finance::Voucher {
++    finance::post_voucher(
++        &f.ctx,
++        &f.owner,
++        &VoucherInput {
++            kind: kind.into(),
++            party_id: Some(party),
++            expense_category: String::new(),
++            payment_channel: "BANK_ONLINE".into(),
++            amount_paisa: amount,
++            notes: String::new(),
++            owner_pin: String::new(),
++        },
++        &f.now(),
++    )
++    .unwrap()
++}
++
++fn allocations(f: &Fx, voucher_id: i64) -> Vec<(i64, i64)> {
++    let mut st = f
++        .ctx
++        .conn
++        .prepare("SELECT grn_id, amount_paisa FROM supplier_payment_allocations WHERE voucher_id = ?1 ORDER BY grn_id")
++        .unwrap();
++    let r = st.query_map([voucher_id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
++    r.map(|x| x.unwrap()).collect()
++}
++
++fn ledger_balance(f: &Fx, party_type: &str, id: i64) -> i64 {
++    let sign = if party_type == "SUPPLIER" {
++        "credit_paisa - debit_paisa"
++    } else {
++        "debit_paisa - credit_paisa"
++    };
++    q(
++        f,
++        &format!("SELECT COALESCE(SUM({sign}), 0) FROM party_ledger_entries WHERE party_type = '{party_type}' AND party_id = {id}"),
++    )
++}
++
++/// Each row's buckets plus unmatched add up to its total, the total is the ledger balance and the cached balance,
++/// and the report totals are the sums of the rows.
++fn reconciles(f: &Fx, a: &ageing::Ageing) {
++    let mut sums = [0i64; 4];
++    let (mut unmatched, mut total) = (0, 0);
++    for r in &a.rows {
++        assert_eq!(r.buckets_paisa.iter().sum::<i64>() + r.unmatched_paisa, r.total_paisa, "{r:?}");
++        assert_eq!(r.total_paisa, ledger_balance(f, &a.party_type, r.party_id), "{r:?}");
++        assert_eq!(r.total_paisa, r.balance_paisa, "{r:?}");
++        for (s, b) in sums.iter_mut().zip(r.buckets_paisa) {
++            *s += b;
++        }
++        unmatched += r.unmatched_paisa;
++        total += r.total_paisa;
++    }
++    assert_eq!((a.buckets_paisa, a.unmatched_paisa, a.total_paisa), (sums, unmatched, total));
++    let table = if a.party_type == "SUPPLIER" { "suppliers" } else { "customers" };
++    assert_eq!(total, q(f, &format!("SELECT COALESCE(SUM(current_balance_paisa), 0) FROM {table}")));
++}
++
++#[test]
++fn fifo_matches_oldest_first_and_moves_over_allocation_to_the_next_bill() {
++    // Plain FIFO: 70 paid against bills of 50 and 40.
++    assert_eq!(ageing::fifo(&[(50, 0), (40, 0)], 70), (vec![0, 20], 0));
++    // A bill allocated beyond its amount (two counters paying the same GRN before a sync): the excess pays the next.
++    assert_eq!(ageing::fifo(&[(100, 120), (50, 0)], 0), (vec![0, 30], 0));
++    // Paid beyond every bill: the rest stays unmatched as a credit (negative).
++    assert_eq!(ageing::fifo(&[(100, 0)], 130), (vec![0], -30));
++    // Nothing paid.
++    assert_eq!(ageing::fifo(&[(10, 0), (20, 5)], 0), (vec![10, 15], 0));
++}
++
++#[test]
++fn supplier_payments_are_matched_to_the_oldest_open_grns_and_ageing_reconciles_to_the_ledger() {
++    let f = fx();
++    // Day 0, day 40 and day 65: three GRNs from the same supplier.
++    let a = medicine(&f, "Ageone", "TABLET", 0, false);
++    let b = medicine(&f, "Agetwo", "TABLET", 0, false);
++    let c = medicine(&f, "Agethree", "TABLET", 0, false);
++    stock(&f, a, &[("AG-1", "12/28", 100, 0, 500, 1_000)]);
++    let (g1, _) = last_grn(&f);
++    f.clock.set("2027-01-16 10:00:00");
++    stock(&f, b, &[("AG-2", "12/28", 100, 0, 700, 1_400)]);
++    let (g2, g2_number) = last_grn(&f);
++    f.clock.set("2027-02-10 10:00:00");
++    let g3_batch = stock(&f, c, &[("AG-3", "12/28", 100, 0, 300, 600)])[0];
++    let (g3, g3_number) = last_grn(&f);
++    let sup = dist(&f);
++
++    // A payment of 60,000 pays GRN 1 in full and 10,000 of GRN 2.
++    let p1 = pay(&f, "SPV", sup, 60_000);
++    assert_eq!(allocations(&f, p1.id), vec![(g1, 50_000), (g2, 10_000)]);
++
++    // A credit note of 6,000 (supplier return from GRN 3) is not linked to a GRN: it is applied to the oldest open GRN.
++    let r = returns::post_supplier_return(
++        &f.ctx,
++        &f.owner,
++        &g3_number,
++        &[ReturnLineInput {
++            batch_id: g3_batch,
++            returned_ea: 20,
++        }],
++        "",
++        &f.now(),
++    )
++    .unwrap();
++    returns::settle_claim(
++        &f.ctx,
++        &f.owner,
++        &SettlementInput {
++            return_id: r.return_id,
++            settlement_type: "CREDIT_NOTE".into(),
++            credit_amount_paisa: 6_000,
++            replacement_grn_id: None,
++            notes: "CN-1".into(),
++        },
++        &f.now(),
++    )
++    .unwrap();
++
++    // Day 103: GRN 2 is 63 days old (54,000 open), GRN 3 is 38 days old (30,000 open).
++    f.clock.set("2027-03-20 10:00:00");
++    let ag = ageing::supplier_ageing(&f.ctx, &f.owner, &f.now()).unwrap();
++    assert_eq!(ag.as_of, "2027-03-20");
++    assert_eq!(ag.rows.len(), 1);
++    assert_eq!(ag.rows[0].buckets_paisa, [0, 30_000, 54_000, 0]);
++    assert_eq!(ag.rows[0].unmatched_paisa, 0);
++    assert_eq!(ag.rows[0].total_paisa, 84_000);
++    reconciles(&f, &ag);
++
++    // The next payment goes to what is still open after the credit note: 54,000 to GRN 2 and 16,000 to GRN 3.
++    let p2 = pay(&f, "SPV", sup, 70_000);
++    assert_eq!(allocations(&f, p2.id), vec![(g2, 54_000), (g3, 16_000)]);
++    let ag = ageing::supplier_ageing(&f.ctx, &f.owner, &f.now()).unwrap();
++    assert_eq!(ag.rows[0].buckets_paisa, [0, 14_000, 0, 0]);
++    reconciles(&f, &ag);
++    let bills = ageing::open_bills(&f.ctx, &f.owner, "SUPPLIER", sup, &f.now()).unwrap();
++    let open: Vec<(String, i64, i64, i64)> = bills
++        .bills
++        .iter()
++        .map(|b| (b.ref_type.clone(), b.age_days, b.amount_paisa, b.open_paisa))
++        .collect();
++    assert_eq!(open, vec![("GRN".to_string(), 38, 30_000, 14_000)]);
++    assert_eq!((bills.total_paisa, bills.balance_paisa), (14_000, 14_000));
++
++    // The payment now shows its GRNs in the document flow (and, through GRN 2, the first payment and GRN 1).
++    let flow = crate::docflow::related(&f.ctx, &f.owner, "PAYMENT", &p2.voucher_number).unwrap();
++    let grns: Vec<&str> = flow.nodes.iter().filter(|n| n.kind == "GRN").map(|n| n.number.as_str()).collect();
++    assert!(grns.contains(&g2_number.as_str()) && grns.contains(&g3_number.as_str()), "{grns:?}");
++    assert!(flow.nodes.iter().any(|n| n.kind == "PAYMENT" && n.number == p1.voucher_number));
++
++    // Owner only.
++    let e = ageing::supplier_ageing(&f.ctx, &f.cashier, &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Forbidden(_)), "{e:?}");
++    let e = ageing::open_bills(&f.ctx, &f.cashier, "SUPPLIER", sup, &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Forbidden(_)), "{e:?}");
++}
++
++#[test]
++fn customer_credit_ageing_applies_receipts_and_returns_to_the_oldest_bills() {
++    let f = fx();
++    let m = medicine(&f, "Credfen", "TABLET", 0, false);
++    stock(&f, m, &[("CF-1", "12/28", 200, 0, 500, 1_000)]);
++    let cust = crate::customers::create(
++        &f.ctx,
++        &f.owner,
++        &crate::customers::CustomerInput {
++            name: "Bilal".into(),
++            phone: "0300 1112223".into(),
++            cnic: String::new(),
++            credit_limit_paisa: 1_000_000,
++        },
++        &f.now(),
++    )
++    .unwrap()
++    .id;
++    let credit_sale = |qty: i64, amount: i64| {
++        let mut s = sale(vec![line(m, qty)]);
++        s.customer_id = Some(cust);
++        s.payments = vec![PaymentInput {
++            channel: "CREDIT".into(),
++            amount_paisa: amount,
++        }];
++        pos::post_sale(&f.ctx, &f.owner, &s, &f.now()).unwrap()
++    };
++    open(&f, &f.owner);
++    credit_sale(20, 20_000);
++    hand_over(&f, &f.owner);
++    f.clock.set("2027-01-21 10:00:00");
++    open(&f, &f.owner);
++    let second = credit_sale(10, 10_000);
++    // A receipt of 5,000 pays the oldest bill first.
++    pay(&f, "CRV", cust, 5_000);
++    hand_over(&f, &f.owner);
++
++    // Day 70: bill 1 (70 days, 15,000 open), bill 2 (25 days, 10,000 open).
++    f.clock.set("2027-02-15 10:00:00");
++    let ag = ageing::customer_ageing(&f.ctx, &f.owner, &f.now()).unwrap();
++    assert_eq!(ag.rows.len(), 1);
++    assert_eq!(ag.rows[0].party_name, "Bilal");
++    assert_eq!(ag.rows[0].buckets_paisa, [10_000, 0, 15_000, 0]);
++    reconciles(&f, &ag);
++
++    // A return of 2 EA from bill 2 credits the account; it is also applied to the oldest bill.
++    open(&f, &f.owner);
++    let item = q(&f, &format!("SELECT id FROM sales_items WHERE invoice_id = {}", second.invoice_id));
++    custret::post(
++        &f.ctx,
++        &f.owner,
++        &CustomerReturnInput {
++            invoice_ref: second.invoice_number.clone(),
++            lines: vec![ReturnLine {
++                sales_item_id: item,
++                returned_ea: 2,
++            }],
++            refund_mode: "CREDIT_ADJUST".into(),
++            owner_pin: OWNER_PIN.into(),
++        },
++        &f.now(),
++    )
++    .unwrap();
++    let ag = ageing::customer_ageing(&f.ctx, &f.owner, &f.now()).unwrap();
++    assert_eq!(ag.rows[0].buckets_paisa, [10_000, 0, 13_000, 0]);
++    reconciles(&f, &ag);
++    let bills = ageing::open_bills(&f.ctx, &f.owner, "CUSTOMER", cust, &f.now()).unwrap();
++    assert_eq!(
++        bills.bills.iter().map(|b| (b.age_days, b.open_paisa)).collect::<Vec<_>>(),
++        vec![(70, 13_000), (25, 10_000)]
++    );
++
++    // Needs tf_khata_recovery (or the Owner); no cost is shown.
++    let e = ageing::customer_ageing(&f.ctx, &f.cashier, &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Forbidden(_)), "{e:?}");
++    let clerk = staff(&f, "clerk", r#"{"tf_khata_recovery":true}"#);
++    assert_eq!(ageing::customer_ageing(&f.ctx, &clerk, &f.now()).unwrap().total_paisa, 23_000);
++    let e = ageing::open_bills(&f.ctx, &clerk, "SUPPLIER", dist(&f), &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Forbidden(_)), "{e:?}");
++}
++
++#[test]
++fn stock_value_reconciles_to_the_stock_movement_ledger() {
++    let f = fx();
++    let m = medicine(&f, "Valufen", "TABLET", 0, false);
++    let first = stock(&f, m, &[("SV-1", "12/28", 100, 10, 500, 1_000)]);
++    stock(&f, m, &[("SV-2", "06/28", 50, 0, 400, 900)]);
++    open(&f, &f.owner);
++    sell(&f, &f.owner, sale(vec![line(m, 30)])).unwrap(); // FEFO: 30 EA from SV-2
++    returns::hold_batch(&f.ctx, &f.owner, OWNER_PIN, first[0], "damaged carton", &f.now()).unwrap();
++
++    let v = bookreports::stock_value(&f.ctx, &f.owner, &f.now()).unwrap();
++    let row = v.rows.iter().find(|r| r.medicine_id == m).unwrap();
++    // Sellable: 20 EA of SV-2 (cost 400, MRP 900) and 10 FOC EA of SV-1 (cost 0, MRP 1,000). Held: 100 EA of SV-1.
++    assert_eq!(
++        (
++            row.sellable_ea,
++            row.sellable_cost_paisa,
++            row.sellable_mrp_paisa,
++            row.blocked_ea,
++            row.blocked_cost_paisa
++        ),
++        (30, 8_000, 28_000, 100, 50_000)
++    );
++    // Totals reconcile with the stock movement ledger, batch by batch.
++    assert_eq!(
++        v.total.sellable_ea + v.total.blocked_ea,
++        q(&f, "SELECT COALESCE(SUM(qty_ea), 0) FROM stock_movements")
++    );
++    assert_eq!(
++        v.total.sellable_cost_paisa + v.total.blocked_cost_paisa,
++        q(
++            &f,
++            "SELECT COALESCE(SUM(m.qty_ea * b.cost_per_ea_paisa), 0) FROM stock_movements m JOIN stock_batches b ON b.id = m.batch_id"
++        )
++    );
++    assert_eq!(v.total.sellable_ea, v.rows.iter().map(|r| r.sellable_ea).sum::<i64>());
++    // Cost data: Owner only.
++    let e = bookreports::stock_value(&f.ctx, &f.cashier, &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Forbidden(_)), "{e:?}");
++}
++
++#[test]
++fn purchase_report_lists_the_days_grns_and_reconciles_to_the_supplier_ledger() {
++    let f = fx();
++    let m = medicine(&f, "Buyfen", "TABLET", 0, false);
++    stock(&f, m, &[("PB-1", "12/28", 100, 5, 500, 1_000)]);
++    f.clock.set("2026-12-09 10:00:00");
++    let batch = stock(&f, m, &[("PB-2", "12/28", 60, 0, 500, 1_000)])[0];
++    let (_, second) = last_grn(&f);
++    let r = returns::post_supplier_return(
++        &f.ctx,
++        &f.owner,
++        &second,
++        &[ReturnLineInput {
++            batch_id: batch,
++            returned_ea: 6,
++        }],
++        "",
++        &f.now(),
++    )
++    .unwrap();
++    returns::settle_claim(
++        &f.ctx,
++        &f.owner,
++        &SettlementInput {
++            return_id: r.return_id,
++            settlement_type: "CREDIT_NOTE".into(),
++            credit_amount_paisa: 3_000,
++            replacement_grn_id: None,
++            notes: "CN-2".into(),
++        },
++        &f.now(),
++    )
++    .unwrap();
++
++    let one = bookreports::purchase_report(&f.ctx, &f.owner, "2026-12-07", "2026-12-08", &f.now()).unwrap();
++    assert_eq!(one.grns.len(), 1);
++    assert_eq!((one.grns[0].paid_ea, one.grns[0].foc_ea, one.grns[0].cost_paisa), (100, 5, 50_000));
++    assert_eq!((one.cost_paisa, one.credit_notes_paisa), (50_000, 0));
++
++    let both = bookreports::purchase_report(&f.ctx, &f.owner, "2026-12-07", "2026-12-09", &f.now()).unwrap();
++    assert_eq!(both.grns.len(), 2);
++    assert_eq!((both.cost_paisa, both.credit_notes_paisa), (80_000, 3_000));
++    assert_eq!(both.suppliers.len(), 1);
++    assert_eq!(
++        (
++            both.suppliers[0].grns,
++            both.suppliers[0].cost_paisa,
++            both.suppliers[0].credit_notes_paisa
++        ),
++        (2, 80_000, 3_000)
++    );
++    // Reconciles with the supplier ledger: GRN credits and credit-note debits of the same days.
++    assert_eq!(
++        both.cost_paisa,
++        q(
++            &f,
++            "SELECT SUM(credit_paisa) FROM party_ledger_entries WHERE party_type = 'SUPPLIER' AND ref_type = 'GRN'"
++        )
++    );
++    assert_eq!(
++        both.credit_notes_paisa,
++        q(
++            &f,
++            "SELECT SUM(debit_paisa) FROM party_ledger_entries WHERE party_type = 'SUPPLIER' AND ref_type = 'RET_GP_CREDIT'"
++        )
++    );
++    let e = bookreports::purchase_report(&f.ctx, &f.cashier, "", "", &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Forbidden(_)), "{e:?}");
++}
++
++#[test]
++fn refills_due_lists_courses_that_are_due_and_not_yet_refilled() {
++    let f = fx();
++    let m = medicine(&f, "Refilfen", "TABLET", 0, false);
++    stock(&f, m, &[("RF-1", "12/28", 500, 0, 100, 200)]);
++    let course = |qty: i64| {
++        let mut l = line(m, qty);
++        l.dose_pattern = "1-0-1".into();
++        l.duration_code = "30D".into();
++        let mut s = sale(vec![l]);
++        s.refill_phone = "0300 7654321".into();
++        s
++    };
++    open(&f, &f.owner);
++    let r = sell(&f, &f.owner, course(60)).unwrap();
++    assert_eq!(r.refills_registered, 1);
++    hand_over(&f, &f.owner);
++    let next: String = f
++        .ctx
++        .conn
++        .query_row("SELECT next_refill_date FROM patient_refill_schedules", [], |r| r.get(0))
++        .unwrap();
++    assert_eq!(next, "2027-01-06");
++
++    // Five days before: listed within 7 days, not within 3.
++    f.clock.set("2027-01-01 10:00:00");
++    let due = bookreports::refills_due(&f.ctx, &f.owner, 7, &f.now()).unwrap();
++    assert_eq!(due.len(), 1);
++    assert_eq!(
++        (
++            due[0].days_left,
++            due[0].medicine_label.as_str(),
++            due[0].invoice_number.as_str(),
++            due[0].days_supply
++        ),
++        (5, "Refilfen 500mg", r.invoice_number.as_str(), 30)
++    );
++    assert!(bookreports::refills_due(&f.ctx, &f.owner, 3, &f.now()).unwrap().is_empty());
++
++    // Overdue courses stay listed (up to 30 days late) for a cashier with pos_sale.
++    f.clock.set("2027-01-20 10:00:00");
++    let cashier = staff(&f, "seller", r#"{"pos_sale":true}"#);
++    let due = bookreports::refills_due(&f.ctx, &cashier, 7, &f.now()).unwrap();
++    assert_eq!(due.iter().map(|d| d.days_left).collect::<Vec<_>>(), vec![-14]);
++
++    // Once the patient buys the medicine again, the old course is no longer due.
++    open(&f, &f.owner);
++    sell(&f, &f.owner, course(60)).unwrap();
++    assert!(bookreports::refills_due(&f.ctx, &f.owner, 7, &f.now()).unwrap().is_empty());
++
++    let nobody = staff(&f, "viewer", r#"{"ti_view_stock":true}"#);
++    let e = bookreports::refills_due(&f.ctx, &nobody, 7, &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Forbidden(_)), "{e:?}");
++    let e = bookreports::refills_due(&f.ctx, &f.owner, 61, &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Invalid(_)), "{e:?}");
++}
+diff --git a/src-tauri/src/commands.rs b/src-tauri/src/commands.rs
+index 90e88a5..24dd75c 100644
+--- a/src-tauri/src/commands.rs
++++ b/src-tauri/src/commands.rs
+@@ -1229,6 +1229,54 @@ pub async fn rpt_outside_closing(state: State<'_, AppState>, from: String, to: S
+     trezqora_core::reports::vouchers_outside_closing(ctx, &u, &from, &to, &now_of(&g)).map_err(err)
+ }
+ 
++/// EA-11: supplier ageing (Owner only, checked in core).
++#[tauri::command]
++pub async fn rpt_supplier_ageing(state: State<'_, AppState>) -> Cmd<trezqora_core::ageing::Ageing> {
++    let g = lock(&state)?;
++    let (ctx, u) = td_ctx(&g)?;
++    trezqora_core::ageing::supplier_ageing(ctx, &u, &now_of(&g)).map_err(err)
++}
++
++/// EA-11: Customer Credit ageing (tf_khata_recovery or Owner, checked in core).
++#[tauri::command]
++pub async fn rpt_customer_ageing(state: State<'_, AppState>) -> Cmd<trezqora_core::ageing::Ageing> {
++    let g = lock(&state)?;
++    let (ctx, u) = td_ctx(&g)?;
++    trezqora_core::ageing::customer_ageing(ctx, &u, &now_of(&g)).map_err(err)
++}
++
++/// EA-11: the open bills of one supplier (Owner) or customer (tf_khata_recovery), checked in core.
++#[tauri::command]
++pub async fn rpt_open_bills(state: State<'_, AppState>, party_type: String, party_id: i64) -> Cmd<trezqora_core::ageing::PartyBills> {
++    let g = lock(&state)?;
++    let (ctx, u) = td_ctx(&g)?;
++    trezqora_core::ageing::open_bills(ctx, &u, &party_type, party_id, &now_of(&g)).map_err(err)
++}
++
++/// EA-11: stock value per medicine (Owner only, checked in core).
++#[tauri::command]
++pub async fn rpt_stock_value(state: State<'_, AppState>) -> Cmd<trezqora_core::bookreports::StockValue> {
++    let g = lock(&state)?;
++    let (ctx, u) = td_ctx(&g)?;
++    trezqora_core::bookreports::stock_value(ctx, &u, &now_of(&g)).map_err(err)
++}
++
++/// EA-11: purchases (GRNs and credit notes) in shop days (Owner only, checked in core).
++#[tauri::command]
++pub async fn rpt_purchases(state: State<'_, AppState>, from: String, to: String) -> Cmd<trezqora_core::bookreports::PurchaseReport> {
++    let g = lock(&state)?;
++    let (ctx, u) = td_ctx(&g)?;
++    trezqora_core::bookreports::purchase_report(ctx, &u, &from, &to, &now_of(&g)).map_err(err)
++}
++
++/// EA-11: refill reminders that are due (pos_sale or Owner, checked in core).
++#[tauri::command]
++pub async fn rpt_refills_due(state: State<'_, AppState>, within_days: i64) -> Cmd<Vec<trezqora_core::bookreports::RefillRow>> {
++    let g = lock(&state)?;
++    let (ctx, u) = td_ctx(&g)?;
++    trezqora_core::bookreports::refills_due(ctx, &u, within_days, &now_of(&g)).map_err(err)
++}
++
+ #[tauri::command]
+ pub async fn rpt_dashboard(state: State<'_, AppState>) -> Cmd<trezqora_core::reports::Dashboard> {
+     let g = lock(&state)?;
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 9ec5ddc..bd0c55d 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -117,6 +117,12 @@ pub fn run() {
+             commands::rpt_invoices,
+             commands::rpt_sales,
+             commands::rpt_outside_closing,
++            commands::rpt_supplier_ageing,
++            commands::rpt_customer_ageing,
++            commands::rpt_open_bills,
++            commands::rpt_stock_value,
++            commands::rpt_purchases,
++            commands::rpt_refills_due,
+             commands::rpt_dashboard,
+             commands::pos_hold,
+             commands::pos_held_list,
+diff --git a/src/lib/ageing.build.test.ts b/src/lib/ageing.build.test.ts
+new file mode 100644
+index 0000000..caa650d
+--- /dev/null
++++ b/src/lib/ageing.build.test.ts
+@@ -0,0 +1,68 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++import { mockInvoke } from "./mock";
++import { ageFifo } from "./ageing";
++import { ALL_TCODES } from "./tcodes";
++
++// EA-11: supplier payments matched to GRNs and supplier ageing (Owner), Customer Credit ageing (tf_khata_recovery),
++// stock value and purchases (Owner, cost data) and refills due (pos_sale). Rust decides and checks every right; the
++// DEMO mock follows the same rules. Synthetic data only.
++type Ageing = { rows: { bucketsPaisa: number[]; unmatchedPaisa: number; totalPaisa: number; balancePaisa: number }[]; bucketsPaisa: number[]; totalPaisa: number };
++
++describe("FIFO matching used by the DEMO ageing (same rule as Rust ageing::fifo, EA-11)", () => {
++  it("matches oldest first, moves an over-allocation on, and keeps what is paid beyond the bills as unmatched", () => {
++    expect(ageFifo([[50, 0], [40, 0]], 70)).toEqual([[0, 20], 0]);
++    expect(ageFifo([[100, 120], [50, 0]], 0)).toEqual([[0, 30], 0]);
++    expect(ageFifo([[100, 0]], 130)).toEqual([[0], -30]);
++  });
++});
++
++describe("EA-11 reports in the DEMO mock", () => {
++  it("lets the Owner see ageing, stock value and purchases, and reconciles each ageing row to its balance", async () => {
++    await mockInvoke("login", { username: "demo.owner", pin: "111111" });
++    for (const cmd of ["rpt_supplier_ageing", "rpt_customer_ageing"]) {
++      const a = (await mockInvoke(cmd, {})) as Ageing;
++      for (const r of a.rows) {
++        expect(r.bucketsPaisa.reduce((x, y) => x + y, 0) + r.unmatchedPaisa).toBe(r.totalPaisa);
++        expect(r.totalPaisa).toBe(r.balancePaisa);
++      }
++      expect(a.totalPaisa).toBe(a.rows.reduce((x, r) => x + r.totalPaisa, 0));
++    }
++    await expect(mockInvoke("rpt_stock_value", {})).resolves.toBeTruthy();
++    await expect(mockInvoke("rpt_purchases", { from: "", to: "" })).resolves.toBeTruthy();
++    await expect(mockInvoke("rpt_refills_due", { withinDays: 61 })).rejects.toMatch(/0 to 60/);
++    await mockInvoke("logout", {});
++  });
++  it("refuses cost reports and supplier ageing to a cashier, but lists refills due", async () => {
++    await mockInvoke("login", { username: "demo.cashier", pin: "222222" });
++    for (const cmd of ["rpt_supplier_ageing", "rpt_stock_value", "rpt_purchases", "rpt_customer_ageing"]) await expect(mockInvoke(cmd, { from: "", to: "" })).rejects.toBeTruthy();
++    await expect(mockInvoke("rpt_refills_due", { withinDays: 7 })).resolves.toEqual([]);
++    await mockInvoke("logout", {});
++  });
++});
++
++const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8").replace(/\r\n/g, "\n");
++const lib = read("./reports.ts");
++const screen = read("../screens/Reports.tsx");
++describe.each([["LF", screen], ["CRLF", screen.replace(/\n/g, "\r\n")]])("Reports screen (%s)", (_eol, text) => {
++  const src = text.replace(/\r\n/g, "\n");
++  it("calls the EA-11 commands and offers the five report views", () => {
++    for (const c of ['"rpt_supplier_ageing"', '"rpt_customer_ageing"', '"rpt_open_bills", { partyType, partyId }', '"rpt_stock_value"', '"rpt_purchases", { from, to }', '"rpt_refills_due", { withinDays }']) expect(lib).toContain(c);
++    for (const t of ["Supplier ageing", "Customer Credit ageing", "Stock value", "Purchases", "Refills due"]) expect(src).toContain(`"${t}"`);
++    expect(src).toContain("reports.supplierAgeing(");
++    expect(src).toContain("reports.stockValue(");
++    expect(src).toContain("reports.refillsDue(");
++  });
++});
++
++describe("EA-11 T-Codes", () => {
++  it("opens each report by its own code with the right gate", () => {
++    const by = (c: string) => ALL_TCODES.find((t) => t.code === c);
++    expect(by("TF08")).toMatchObject({ screen: "RPT", tab: "Supplier ageing", need: [] });
++    expect(by("TF09")).toMatchObject({ screen: "RPT", tab: "Customer Credit ageing", need: ["tf_khata_recovery"] });
++    expect(by("TI08")).toMatchObject({ screen: "RPT", tab: "Stock value", need: [] });
++    expect(by("TP05")).toMatchObject({ screen: "RPT", tab: "Purchases", need: [] });
++    expect(by("TS05")).toMatchObject({ screen: "RPT", tab: "Refills due", need: ["pos_sale"] });
++  });
++});
+diff --git a/src/lib/ageing.ts b/src/lib/ageing.ts
+new file mode 100644
+index 0000000..654ad8f
+--- /dev/null
++++ b/src/lib/ageing.ts
+@@ -0,0 +1,26 @@
++/**
++ * EA-11 FIFO matching, the same rule as Rust `ageing::fifo` (used by the DEMO mock; the app gets ageing from Rust).
++ * Each bill is [amount, explicitly allocated]; `pool` is what was paid or credited and not allocated. A bill allocated
++ * beyond its amount adds the excess to the pool; the pool settles the oldest open bills first. Returns each bill's
++ * open amount and what is left unmatched (negative = paid or credited beyond the bills). Integer paisa only.
++ */
++export function ageFifo(bills: readonly (readonly [number, number])[], pool: number): [number[], number] {
++  let left = pool;
++  const open = bills.map(([amount, allocated]) => {
++    const o = amount - allocated;
++    if (o < 0) { left -= o; return 0; }
++    return o;
++  });
++  for (let i = 0; i < open.length && left > 0; i++) {
++    const take = Math.min(open[i], left);
++    open[i] -= take;
++    left -= take;
++  }
++  return [open, left === 0 ? 0 : -left];
++}
++
++/** Age buckets in days since the bill's shop day: 0-30, 31-60, 61-90, over 90 (same as Rust `ageing::BUCKETS`). */
++export const AGE_BUCKETS = ["0-30", "31-60", "61-90", "over 90"] as const;
++export function ageBucket(days: number): number {
++  return days <= 30 ? 0 : days <= 60 ? 1 : days <= 90 ? 2 : 3;
++}
+diff --git a/src/lib/mock.ts b/src/lib/mock.ts
+index f81a007..9101204 100644
+--- a/src/lib/mock.ts
++++ b/src/lib/mock.ts
+@@ -8,6 +8,7 @@
+  * Names, codes and numbers are invented: no real patient, licence, phone or CNIC data.
+  */
+ import { DEMO_ZONES, addDaysTo, resolveDays, shopDate, shopDateTime } from "./shopday";
++import { ageBucket, ageFifo } from "./ageing";
+ 
+ /** Marker checked by tests: must never appear in the Tauri production bundle. */
+ export const MOCK_MARKER = "TREZQORA_DEMO_MOCK_V1";
+@@ -881,6 +882,28 @@ function demoDay(date: string) {
+     netPaisa: sales - refunds, costPaisa: cost, focSalesPaisa: isOwner() ? 0 : null, marginPaisa: cost === null ? null : sales - refunds - cost,
+   };
+ }
++/** EA-11: one party's ledger bills (rows raising the balance) matched FIFO against the rows lowering it. */
++function demoBills(type: string, id: number) {
++  const rows = LEDGER.filter((l) => l.partyType === type && l.partyId === id);
++  const raise = (l: Ledger) => (type === "SUPPLIER" ? l.creditPaisa : l.debitPaisa);
++  const lower = (l: Ledger) => (type === "SUPPLIER" ? l.debitPaisa : l.creditPaisa);
++  const bills = rows.filter((l) => raise(l) > 0);
++  const [open, unmatched] = ageFifo(bills.map((l) => [raise(l), 0] as const), rows.reduce((x, l) => x + lower(l), 0));
++  const day = Date.parse(shopNow());
++  return { unmatched, bills: bills.map((l, i) => ({ refType: l.refType, refNumber: l.refNumber, localDate: shopDay(l.createdAt),
++    ageDays: Math.max(0, Math.round((day - Date.parse(shopDay(l.createdAt))) / 86_400_000)), amountPaisa: raise(l), openPaisa: open[i] })) };
++}
++function demoAgeing(type: string) {
++  const parties: { id: number; name: string; currentBalancePaisa: number }[] = type === "SUPPLIER" ? SUPPLIERS : CUSTOMERS;
++  const rows = parties.map((p) => {
++    const m = demoBills(type, p.id);
++    const buckets = [0, 0, 0, 0];
++    for (const b of m.bills) buckets[ageBucket(b.ageDays)] += b.openPaisa;
++    return { partyId: p.id, partyName: p.name, bucketsPaisa: buckets, unmatchedPaisa: m.unmatched, totalPaisa: buckets.reduce((x, y) => x + y, m.unmatched), balancePaisa: p.currentBalancePaisa };
++  }).filter((r) => r.totalPaisa !== 0 || r.unmatchedPaisa !== 0 || r.bucketsPaisa.some((b) => b !== 0));
++  const sum = (f: (r: (typeof rows)[number]) => number) => rows.reduce((x, r) => x + f(r), 0);
++  return { partyType: type, asOf: shopNow(), rows, bucketsPaisa: [0, 1, 2, 3].map((i) => sum((r) => r.bucketsPaisa[i])), unmatchedPaisa: sum((r) => r.unmatchedPaisa), totalPaisa: sum((r) => r.totalPaisa) };
++}
+ Object.assign(handlers, {
+   rpt_invoices: (a: Args) => {
+     need("pos_sale");
+@@ -922,6 +945,54 @@ Object.assign(handlers, {
+     const days = dates.map((date) => { const on = vouchers.filter((v) => v.localDate === date); return { date, count: on.length, totalPaisa: on.reduce((x, v) => x + v.amountPaisa, 0) }; });
+     return { from, to, days, vouchers, totalPaisa: vouchers.reduce((x, v) => x + v.amountPaisa, 0) };
+   },
++  // EA-11: the same FIFO ageing as Rust over the DEMO party ledger (the DEMO keeps no explicit allocations).
++  rpt_supplier_ageing: () => { ownerOnly(); return demoAgeing("SUPPLIER"); },
++  rpt_customer_ageing: () => { need("tf_khata_recovery"); return demoAgeing("CUSTOMER"); },
++  rpt_open_bills: (a: Args) => {
++    const type = String(a.partyType);
++    if (type === "SUPPLIER") ownerOnly(); else need("tf_khata_recovery");
++    const id = Number(a.partyId);
++    const party = type === "CUSTOMER" ? CUSTOMERS.find((c) => c.id === id) : SUPPLIERS.find((x) => x.id === id);
++    if (!party) fail("party not found");
++    const m = demoBills(type, id);
++    return { partyType: type, partyId: id, partyName: party?.name ?? "?", asOf: shopNow(), bills: m.bills.filter((b) => b.openPaisa > 0), unmatchedPaisa: m.unmatched,
++      totalPaisa: m.bills.reduce((x, b) => x + b.openPaisa, m.unmatched), balancePaisa: party?.currentBalancePaisa ?? 0 };
++  },
++  rpt_stock_value: () => {
++    ownerOnly();
++    const day = shopNow();
++    const rows = MEDS.map((m) => {
++      const list = BATCHES.filter((b) => b.medicineId === m.id && b.remainingEa !== 0);
++      const ok = list.filter((b) => b.status === "ACTIVE" && b.expiryDate >= day && b.remainingEa > 0);
++      const no = list.filter((b) => !ok.includes(b));
++      const sum = (l: Batch[], f: (b: Batch) => number) => l.reduce((x, b) => x + f(b), 0);
++      return { medicineId: m.id, productCode: m.productCode, label: label(m), sellableEa: sum(ok, (b) => b.remainingEa), sellableCostPaisa: sum(ok, (b) => b.remainingEa * b.costPerEaPaisa),
++        sellableMrpPaisa: sum(ok, (b) => b.remainingEa * b.mrpPerEaPaisa), blockedEa: sum(no, (b) => b.remainingEa), blockedCostPaisa: sum(no, (b) => b.remainingEa * b.costPerEaPaisa), n: list.length };
++    }).filter((r) => r.n > 0).map(({ n: _n, ...r }) => r);
++    const total = { medicineId: 0, productCode: "", label: "TOTAL", sellableEa: 0, sellableCostPaisa: 0, sellableMrpPaisa: 0, blockedEa: 0, blockedCostPaisa: 0 };
++    for (const r of rows) for (const k of ["sellableEa", "sellableCostPaisa", "sellableMrpPaisa", "blockedEa", "blockedCostPaisa"] as const) total[k] += r[k];
++    return { asOf: day, rows, total };
++  },
++  rpt_purchases: (a: Args) => {
++    ownerOnly();
++    const { from, to } = resolveDays(String(a.from ?? ""), String(a.to ?? ""), nowText(), demoSettings.timezone, true);
++    if (from > to) fail("the start date is after the end date");
++    const inDays = (utc: string) => { const d = shopDay(utc); return d >= from && d <= to; };
++    const grns = GRNS.filter((g) => inDays(g.createdAt)).map((g) => {
++      const bs = BATCHES.filter((b) => b.grnId === g.grnId);
++      return { grnNumber: g.grnNumber, localDate: shopDay(g.createdAt), supplierName: SUPPLIERS.find((x) => x.id === g.supplierId)?.name ?? "?", supplierInvoiceNo: g.supplierInvoiceNo ?? "",
++        paidEa: bs.filter((b) => !b.isFoc).reduce((x, b) => x + b.initialEa, 0), focEa: bs.filter((b) => b.isFoc).reduce((x, b) => x + b.initialEa, 0), costPaisa: g.totalCostPaisa, supplierId: g.supplierId };
++    });
++    const suppliers = SUPPLIERS.map((x) => ({ supplierId: x.id, supplierName: x.name, grns: grns.filter((g) => g.supplierId === x.id).length,
++      costPaisa: grns.filter((g) => g.supplierId === x.id).reduce((t, g) => t + g.costPaisa, 0), creditNotesPaisa: 0 })).filter((x) => x.grns > 0);
++    return { from, to, grns: grns.map(({ supplierId: _s, ...g }) => g), suppliers, costPaisa: grns.reduce((t, g) => t + g.costPaisa, 0), creditNotesPaisa: 0 };
++  },
++  rpt_refills_due: (a: Args) => {
++    need("pos_sale");
++    const n = Number(a.withinDays);
++    if (!Number.isInteger(n) || n < 0 || n > 60) fail("look ahead 0 to 60 days");
++    return []; // the DEMO registers no refill reminders
++  },
+   rpt_dashboard: () => {
+     if (!viewSales()) fail("not allowed: needs the view-sales permission (tx_view_sales)");
+     const day0 = shopNow();
+diff --git a/src/lib/nav.test.ts b/src/lib/nav.test.ts
+index 3d396c1..147810f 100644
+--- a/src/lib/nav.test.ts
++++ b/src/lib/nav.test.ts
+@@ -21,19 +21,19 @@ describe("T-Code directory", () => {
+     expect(BRANCHES.map((b) => b.no)).toEqual(["01", "02", "03", "04", "05", "06"]);
+     const all = ALL_TCODES.map((t) => t.code);
+     expect(new Set(all).size).toBe(all.length);
+-    expect(all).toHaveLength(43);
++    expect(all).toHaveLength(48); // 43 + EA-11 reports TS05, TP05, TI08, TF08, TF09
+     expect(all).not.toContain("TX01");
+     for (const c of ["TS04", "TF04"]) expect(all).toContain(c);
+   });
+   it("shows the Owner everything and each cashier only what their rights allow", () => {
+     expect(codes(user("OWNER"))).toHaveLength(ALL_TCODES.length);
+     expect(codes(user("CASHIER"))).toEqual(["TD02", "TD06", "TD07"]);
+-    expect(codes(user("CASHIER", { pos_sale: true }))).toEqual(["TS01", "TS02", "TS03", "TS04", "TD02", "TD06", "TD07", "TF01", "TF03"]);
++    expect(codes(user("CASHIER", { pos_sale: true }))).toEqual(["TS01", "TS02", "TS03", "TS04", "TS05", "TD02", "TD06", "TD07", "TF01", "TF03"]);
+     expect(codes(user("CASHIER", { tx_view_sales: true }))).toEqual(["TD02", "TD06", "TD07", "TF04"]);
+     expect(codes(user("CASHIER", { ti_view_stock: true }))).toEqual(["TD02", "TD03", "TD06", "TD07", "TI01", "TI02", "TI03", "TI05", "TI06", "TI07"]);
+     expect(codes(user("CASHIER", { tm_grn: true }))).toEqual(["TD02", "TD06", "TD07", "TM01", "TM03"]);
+     expect(codes(user("CASHIER", { tm_supplier_return: true }))).toEqual(["TD02", "TD06", "TD07", "TM04"]);
+-    expect(codes(user("CASHIER", { tf_khata_recovery: true }))).toEqual(["TD02", "TD06", "TD07", "TF02", "TF05"]);
++    expect(codes(user("CASHIER", { tf_khata_recovery: true }))).toEqual(["TD02", "TD06", "TD07", "TF02", "TF05", "TF09"]);
+     expect(findTcode(user("CASHIER", { pos_sale: true }), "tv01")).toBeNull();
+     expect(findTcode(null, "TS01")).toBeNull();
+   });
+@@ -46,7 +46,7 @@ describe("T-Code directory", () => {
+       TI01: ["Stock", "Expiry radar", "Blocked / recalled", "Dead stock", "Discrepancies", "Cycle count"],
+       TF01: ["Blind closing", "Customer Credit recovery", "Expense", "Supplier payment", "Statements", "Shift reports"],
+       TV01: ["Rights", "Compliance", "Reports", "Verifier", "Backup vault", "LAN sync", "Pharmacy profile", "Screen text", "Settings"],
+-      RPT: ["Invoices", "Sales report"],
++      RPT: ["Invoices", "Sales report", "Supplier ageing", "Customer Credit ageing", "Stock value", "Purchases", "Refills due"],
+     };
+     for (const [screen, list] of Object.entries(tabs)) for (const tab of list) expect(views).toContain(`${screen}:${tab}`);
+     for (const t of ALL_TCODES) expect(tabs[t.screen]).toContain(t.tab);
+diff --git a/src/lib/reports.ts b/src/lib/reports.ts
+index 37c1aaf..ac752f3 100644
+--- a/src/lib/reports.ts
++++ b/src/lib/reports.ts
+@@ -20,12 +20,32 @@ export interface DashboardKpis {
+   today: string; billsToday: number; salesTodayPaisa: number; paidTodayPaisa: number; creditTodayPaisa: number; returnsTodayPaisa: number; week: WeekDay[];
+ }
+ export interface Challenge { machineId: string; nonce: string }
++/** EA-11: ageing per supplier (Owner) or customer (tf_khata_recovery); buckets 0-30, 31-60, 61-90, over 90 days. */
++export interface AgeingRow { partyId: number; partyName: string; bucketsPaisa: number[]; unmatchedPaisa: number; totalPaisa: number; balancePaisa: number }
++export interface Ageing { partyType: string; asOf: string; rows: AgeingRow[]; bucketsPaisa: number[]; unmatchedPaisa: number; totalPaisa: number }
++export interface OpenBill { refType: string; refNumber: string; localDate: string; ageDays: number; amountPaisa: number; openPaisa: number }
++export interface PartyBills { partyType: string; partyId: number; partyName: string; asOf: string; bills: OpenBill[]; unmatchedPaisa: number; totalPaisa: number; balancePaisa: number }
++/** EA-11: stock value per medicine (Owner only: cost data). */
++export interface StockValueRow { medicineId: number; productCode: string; label: string; sellableEa: number; sellableCostPaisa: number; sellableMrpPaisa: number; blockedEa: number; blockedCostPaisa: number }
++export interface StockValue { asOf: string; rows: StockValueRow[]; total: StockValueRow }
++/** EA-11: purchases (GRNs and supplier credit notes) in shop days (Owner only). */
++export interface PurchaseRow { grnNumber: string; localDate: string; supplierName: string; supplierInvoiceNo: string; paidEa: number; focEa: number; costPaisa: number }
++export interface PurchaseSupplier { supplierId: number; supplierName: string; grns: number; costPaisa: number; creditNotesPaisa: number }
++export interface PurchaseReport { from: string; to: string; grns: PurchaseRow[]; suppliers: PurchaseSupplier[]; costPaisa: number; creditNotesPaisa: number }
++/** EA-11: refill reminders that are due (pos_sale). */
++export interface RefillRow { nextRefillDate: string; daysLeft: number; patientName: string; patientPhone: string; medicineLabel: string; invoiceNumber: string; daysSupply: number }
+ 
+ export const reports = {
+   invoices: (filter: InvoiceFilter) => invoke<InvoiceRow[]>("rpt_invoices", { filter }),
+   sales: (from: string, to: string) => invoke<SalesReport>("rpt_sales", { from, to }),
+   outsideClosing: (from: string, to: string) => invoke<OutsideClosing>("rpt_outside_closing", { from, to }),
+   dashboard: () => invoke<DashboardKpis>("rpt_dashboard"),
++  supplierAgeing: () => invoke<Ageing>("rpt_supplier_ageing"),
++  customerAgeing: () => invoke<Ageing>("rpt_customer_ageing"),
++  openBills: (partyType: "SUPPLIER" | "CUSTOMER", partyId: number) => invoke<PartyBills>("rpt_open_bills", { partyType, partyId }),
++  stockValue: () => invoke<StockValue>("rpt_stock_value"),
++  purchases: (from: string, to: string) => invoke<PurchaseReport>("rpt_purchases", { from, to }),
++  refillsDue: (withinDays: number) => invoke<RefillRow[]>("rpt_refills_due", { withinDays }),
+ };
+ 
+ /** Licence and recovery commands that had no screen before (CP-01..CP-04). */
+diff --git a/src/lib/tcodes.ts b/src/lib/tcodes.ts
+index 3adf892..3513ad6 100644
+--- a/src/lib/tcodes.ts
++++ b/src/lib/tcodes.ts
+@@ -3,7 +3,8 @@ import type { UserDto } from "./api";
+ /**
+  * The T-Code directory: each code opens exactly one view; a view has no tabs to its siblings. Visibility mirrors the permission
+  * checks the screens already make; Rust re-checks every command, so this is navigation only.
+- * TS04 (invoice list & reprint) and TF04 (sales / margin / tax report) open the Reports screen (Capsule Round).
++ * TS04 (invoice list & reprint) and TF04 (sales / margin / tax report) open the Reports screen (Capsule Round); so do the
++ * EA-11 reports TS05 (refills due), TP05 (purchases), TI08 (stock value), TF08 (supplier ageing), TF09 (Customer Credit ageing).
+  */
+ export type ScreenId = "TS01" | "TD01" | "TP01" | "TM01" | "TI01" | "TF01" | "TV01" | "RPT";
+ export interface TCode {
+@@ -21,6 +22,7 @@ export const BRANCHES: Branch[] = [
+     { code: "TS02", label: "Held / Parked Bills", screen: "TS01", tab: "Counter sale", intent: "held", need: ["pos_sale"], module: "POS" },
+     { code: "TS03", label: "Customer Return & Credit Reversal", screen: "TS01", tab: "Customer return", need: ["pos_sale", "pos_return"], module: "POS" },
+     { code: "TS04", label: "Invoice List & Reprint", screen: "RPT", tab: "Invoices", need: ["pos_sale"] },
++    { code: "TS05", label: "Refills Due", screen: "RPT", tab: "Refills due", need: ["pos_sale"] },
+   ] },
+   { no: "02", title: "DRUG MASTER", items: [
+     { code: "TD01", label: "Create / Edit Medicine", screen: "TD01", tab: "Medicines", intent: "new", need: [], module: "INVENTORY" },
+@@ -36,6 +38,7 @@ export const BRANCHES: Branch[] = [
+     { code: "TP02", label: "Purchase Orders List", screen: "TP01", tab: "Purchase Orders", need: ["tp_create_po"] },
+     { code: "TP03", label: "Suppliers", screen: "TP01", tab: "Suppliers", need: ["tp_create_po"], module: "PURCHASING" },
+     { code: "TP04", label: "PO Share Queue", screen: "TP01", tab: "Share queue", need: ["tp_create_po"] },
++    { code: "TP05", label: "Purchase Report", screen: "RPT", tab: "Purchases", need: [] },
+     { code: "TM01", label: "Post Supplier GRN (+ FOC)", screen: "TM01", tab: "Receive (GRN)", need: ["tm_grn"], module: "PURCHASING" },
+     { code: "TM02", label: "Supplier Ledger & GRN History", screen: "TF01", tab: "Statements", intent: "supplier", need: [] },
+     { code: "TM03", label: "Urgent Receive (no PO)", screen: "TM01", tab: "Urgent receive", need: ["tm_grn"], module: "PURCHASING" },
+@@ -50,6 +53,7 @@ export const BRANCHES: Branch[] = [
+     { code: "TI05", label: "Blocked / Recalled Stock", screen: "TI01", tab: "Blocked / recalled", need: ["ti_view_stock"] },
+     { code: "TI06", label: "Dead Stock", screen: "TI01", tab: "Dead stock", need: ["ti_view_stock"] },
+     { code: "TI07", label: "Stock Discrepancies", screen: "TI01", tab: "Discrepancies", need: ["ti_view_stock"] },
++    { code: "TI08", label: "Stock Value Report", screen: "RPT", tab: "Stock value", need: [] },
+   ] },
+   { no: "05", title: "FINANCE & CLOSING", items: [
+     { code: "TF01", label: "Blind 5-Channel Shift Closing", screen: "TF01", tab: "Blind closing", need: ["pos_sale", "pos_return"] },
+@@ -59,6 +63,8 @@ export const BRANCHES: Branch[] = [
+     { code: "TF05", label: "Customer Credit Recovery", screen: "TF01", tab: "Customer Credit recovery", need: ["tf_khata_recovery"], module: "FINANCE" },
+     { code: "TF06", label: "Supplier Payment", screen: "TF01", tab: "Supplier payment", need: [], module: "FINANCE" },
+     { code: "TF07", label: "Shift Reports", screen: "TF01", tab: "Shift reports", need: [] },
++    { code: "TF08", label: "Supplier Ageing", screen: "RPT", tab: "Supplier ageing", need: [] },
++    { code: "TF09", label: "Customer Credit Ageing", screen: "RPT", tab: "Customer Credit ageing", need: ["tf_khata_recovery"] },
+   ] },
+   { no: "06", title: "GOVERNANCE & SYNC", items: [
+     { code: "TV01", label: "Owner & User RBAC", screen: "TV01", tab: "Rights", need: [] },
+diff --git a/src/screens/Reports.tsx b/src/screens/Reports.tsx
+index 2cc501d..5810658 100644
+--- a/src/screens/Reports.tsx
++++ b/src/screens/Reports.tsx
+@@ -1,6 +1,7 @@
+ import { useCallback, useEffect, useState } from "react";
+ import { message } from "../lib/api";
+-import { reportCsv, reports, type InvoiceRow, type OutsideClosing, type SalesReport } from "../lib/reports";
++import { reportCsv, reports, type Ageing, type AgeingRow, type InvoiceRow, type OpenBill, type OutsideClosing, type PartyBills, type PurchaseReport, type PurchaseRow, type RefillRow, type SalesReport, type StockValue, type StockValueRow } from "../lib/reports";
++import { AGE_BUCKETS } from "../lib/ageing";
+ import { BLANK_DAYS_HINT, fmtShopTime } from "../lib/shopday";
+ import { formatPaisa, saveTextFile } from "../lib/td";
+ import { ts, type Receipt } from "../lib/ts";
+@@ -13,7 +14,7 @@ import DataTable from "./DataTable";
+ import type { Column } from "../lib/table";
+ import { ErrorBar, FKeyBar, ListState, NoRight, btn, btnLight, input, mono, pickTab, type EntryProps } from "./ui";
+ 
+-const TABS = ["Invoices", "Sales report"] as const;
++const TABS = ["Invoices", "Sales report", "Supplier ageing", "Customer Credit ageing", "Stock value", "Purchases", "Refills due"] as const;
+ 
+ const INVOICE_COLUMNS: Column<InvoiceRow>[] = [
+   { key: "inv", label: "Invoice", value: (r) => r.invoiceNumber },
+@@ -27,17 +28,35 @@ const INVOICE_COLUMNS: Column<InvoiceRow>[] = [
+   { key: "status", label: "Status", value: (r) => `${r.returnedEa > 0 ? (r.returnedEa >= r.itemsEa ? "Fully returned" : `Returned ${r.returnedEa} EA`) : "Sold"}${r.reprints > 0 ? ` · reprinted ${r.reprints}x` : ""}` },
+ ];
+ 
+-/** TS04 invoice list & reprint, TF04 sales / margin / tax report. Read-only; Rust checks every permission. */
++/**
++ * TS04 invoice list & reprint, TF04 sales / margin / tax report, and the EA-11 reports: TF08 supplier ageing, TF09
++ * Customer Credit ageing, TI08 stock value, TP05 purchases, TS05 refills due. Read-only; Rust checks every permission.
++ */
+ export default function Reports({ initialTab }: EntryProps = {}) {
+   const user = useApp((s) => s.status?.user);
+   const tab = pickTab(TABS, initialTab, "Invoices");
+   const [err, setErr] = useState("");
+-  if (tab === "Invoices" && !hasRight(user, "pos_sale")) return <NoRight />;
+-  if (tab === "Sales report" && !hasRight(user, "tx_view_sales")) return <NoRight />;
++  const owner = user?.role === "OWNER";
++  const allowed: Record<(typeof TABS)[number], boolean> = {
++    "Invoices": hasRight(user, "pos_sale"),
++    "Sales report": hasRight(user, "tx_view_sales"),
++    "Supplier ageing": owner,
++    "Customer Credit ageing": hasRight(user, "tf_khata_recovery"),
++    "Stock value": owner,
++    "Purchases": owner,
++    "Refills due": hasRight(user, "pos_sale"),
++  };
++  if (!allowed[tab]) return <NoRight />;
+   return (
+     <div className="flex min-h-0 flex-col gap-3">
+       <ErrorBar text={err} />
+-      {tab === "Invoices" ? <Invoices onError={setErr} /> : <Sales onError={setErr} />}
++      {tab === "Invoices" && <Invoices onError={setErr} />}
++      {tab === "Sales report" && <Sales onError={setErr} />}
++      {tab === "Supplier ageing" && <AgeingView kind="SUPPLIER" onError={setErr} />}
++      {tab === "Customer Credit ageing" && <AgeingView kind="CUSTOMER" onError={setErr} />}
++      {tab === "Stock value" && <StockValueView onError={setErr} />}
++      {tab === "Purchases" && <Purchases onError={setErr} />}
++      {tab === "Refills due" && <Refills onError={setErr} />}
+       <FKeyBar keys={[{ k: "Enter", label: "search" }, { k: "Esc", label: "front page", run: () => goHome() }]} />
+     </div>
+   );
+@@ -177,3 +196,194 @@ function Tile({ title, v, note }: { title: string; v: number; note: string }) {
+     </section>
+   );
+ }
++
++// ------------------------------------------------------------------ EA-11 reports
++
++const AGE_COLUMNS: Column<AgeingRow>[] = [
++  { key: "name", label: "Name", value: (r) => r.partyName },
++  ...AGE_BUCKETS.map((b, i): Column<AgeingRow> => ({ key: `b${i}`, label: `${b} days`, value: (r) => r.bucketsPaisa[i], kind: "paisa", total: true })),
++  { key: "unmatched", label: "Not matched", value: (r) => r.unmatchedPaisa, kind: "paisa", total: true },
++  { key: "total", label: "Total PKR", value: (r) => r.totalPaisa, kind: "paisa", total: true },
++];
++
++const BILL_COLUMNS: Column<OpenBill>[] = [
++  { key: "ref", label: "Bill", value: (r) => r.refNumber },
++  { key: "type", label: "Type", value: (r) => r.refType },
++  { key: "date", label: "Date", value: (r) => r.localDate },
++  { key: "age", label: "Age (days)", value: (r) => r.ageDays, kind: "int" },
++  { key: "amount", label: "Bill PKR", value: (r) => r.amountPaisa, kind: "paisa", total: true },
++  { key: "open", label: "Open PKR", value: (r) => r.openPaisa, kind: "paisa", total: true },
++];
++
++/** TF08 supplier ageing (Owner) / TF09 Customer Credit ageing: open bills by age; each total is the ledger balance. */
++function AgeingView({ kind, onError }: { kind: "SUPPLIER" | "CUSTOMER"; onError: (m: string) => void }) {
++  const [rep, setRep] = useState<Ageing | null | undefined>(undefined);
++  const [bills, setBills] = useState<PartyBills | null>(null);
++  const run = useCallback(() => {
++    setRep(null);
++    setBills(null);
++    (kind === "SUPPLIER" ? reports.supplierAgeing() : reports.customerAgeing()).then((r) => { setRep(r); onError(""); }).catch((e) => { setRep(undefined); onError(message(e)); });
++  }, [kind, onError]);
++  useEffect(() => { run(); }, [run]);
++  const open = (id: number) => reports.openBills(kind, id).then(setBills).catch((e) => onError(message(e)));
++  const who = kind === "SUPPLIER" ? "supplier" : "customer";
++  return (
++    <>
++      <div className="tz-section flex flex-wrap items-end gap-2">
++        <button className={btn} onClick={run}>Refresh</button>
++        {rep && <span className="text-xs text-muted">As of {rep.asOf} (shop day). Total Rs {formatPaisa(rep.totalPaisa)}.</span>}
++      </div>
++      <section className="tz-card tz-scroll px-4 py-2">
++        <ListState rows={rep === undefined ? [] : rep === null ? null : rep.rows} empty={`No ${who} has an open balance.`}>
++          {(list) => (
++            <DataTable name={kind === "SUPPLIER" ? "supplier_ageing" : "customer_credit_ageing"} rows={list} rowKey={(r) => r.partyId} columns={AGE_COLUMNS}
++              actions={(r) => <button className={btnLight} onClick={() => void open(r.partyId)}>Open bills</button>} />
++          )}
++        </ListState>
++      </section>
++      <p className="text-xs text-muted">
++        {kind === "SUPPLIER" ? "Each supplier payment is matched to the oldest open GRNs when it is posted; credit notes go to the oldest open GRN." : "Receipts and returns are applied to the oldest credit bills first."}
++        {" "}Not matched: paid or credited beyond the bills (minus). Each total equals the {who}&apos;s ledger balance.
++      </p>
++      {bills && (
++        <section className="tz-card tz-scroll px-4 py-2">
++          <h2 className="text-sm font-bold text-ink">{bills.partyName}: open bills, Rs {formatPaisa(bills.totalPaisa)}</h2>
++          {bills.unmatchedPaisa !== 0 && <p className="text-xs text-muted">Not matched to a bill: Rs {formatPaisa(bills.unmatchedPaisa)}</p>}
++          {bills.bills.length === 0 ? <p className="tz-empty">No open bills.</p> : (
++            <DataTable name={`open_bills_${bills.partyId}`} rows={bills.bills} rowKey={(r) => `${r.refType}:${r.refNumber}`} columns={BILL_COLUMNS} />
++          )}
++        </section>
++      )}
++    </>
++  );
++}
++
++const STOCK_COLUMNS: Column<StockValueRow>[] = [
++  { key: "code", label: "Code", value: (r) => r.productCode },
++  { key: "label", label: "Medicine", value: (r) => r.label },
++  { key: "sea", label: "Sellable EA", value: (r) => r.sellableEa, kind: "int", total: true },
++  { key: "scost", label: "Sellable cost PKR", value: (r) => r.sellableCostPaisa, kind: "paisa", total: true },
++  { key: "smrp", label: "Sellable MRP PKR", value: (r) => r.sellableMrpPaisa, kind: "paisa", total: true },
++  { key: "bea", label: "Blocked EA", value: (r) => r.blockedEa, kind: "int", total: true },
++  { key: "bcost", label: "Blocked cost PKR", value: (r) => r.blockedCostPaisa, kind: "paisa", total: true },
++];
++
++/** TI08 stock value (Owner only: cost data). The totals equal the stock movement ledger. */
++function StockValueView({ onError }: { onError: (m: string) => void }) {
++  const [rep, setRep] = useState<StockValue | null | undefined>(undefined);
++  const run = useCallback(() => {
++    setRep(null);
++    reports.stockValue().then((r) => { setRep(r); onError(""); }).catch((e) => { setRep(undefined); onError(message(e)); });
++  }, [onError]);
++  useEffect(() => { run(); }, [run]);
++  return (
++    <>
++      <div className="tz-section flex flex-wrap items-end gap-2">
++        <button className={btn} onClick={run}>Refresh</button>
++        {rep && <span className="text-xs text-muted">As of {rep.asOf}. Sellable at cost Rs {formatPaisa(rep.total.sellableCostPaisa)}; blocked at cost Rs {formatPaisa(rep.total.blockedCostPaisa)}.</span>}
++      </div>
++      <section className="tz-card tz-scroll px-4 py-2">
++        <ListState rows={rep === undefined ? [] : rep === null ? null : rep.rows} empty="No stock.">
++          {(list) => <DataTable name="stock_value" rows={list} rowKey={(r) => r.medicineId} columns={STOCK_COLUMNS} />}
++        </ListState>
++      </section>
++      <p className="text-xs text-muted">Sellable: active batches not past expiry. Blocked: held, recalled, blocked or expired stock. FOC stock costs 0.</p>
++    </>
++  );
++}
++
++const PURCHASE_COLUMNS: Column<PurchaseRow>[] = [
++  { key: "date", label: "Date", value: (r) => r.localDate },
++  { key: "grn", label: "GRN", value: (r) => r.grnNumber },
++  { key: "sup", label: "Supplier", value: (r) => r.supplierName },
++  { key: "inv", label: "Supplier invoice", value: (r) => r.supplierInvoiceNo },
++  { key: "paid", label: "Paid EA", value: (r) => r.paidEa, kind: "int", total: true },
++  { key: "foc", label: "FOC EA", value: (r) => r.focEa, kind: "int", total: true },
++  { key: "cost", label: "Cost PKR", value: (r) => r.costPaisa, kind: "paisa", total: true },
++];
++
++/** TP05 purchases in shop days (Owner only): GRNs and supplier credit notes; totals equal the supplier ledger. */
++function Purchases({ onError }: { onError: (m: string) => void }) {
++  const [from, setFrom] = useState("");
++  const [to, setTo] = useState("");
++  const [rep, setRep] = useState<PurchaseReport | null | undefined>(undefined);
++  const run = useCallback(() => {
++    setRep(null);
++    reports.purchases(from, to).then((r) => { setRep(r); onError(""); }).catch((e) => { setRep(undefined); onError(message(e)); });
++  }, [from, to, onError]);
++  useEffect(() => { run(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
++  return (
++    <>
++      <form className="tz-section flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); run(); }}>
++        <label className="flex flex-col text-xs font-semibold text-muted">From<input type="date" className={`${input} text-sm text-ink`} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
++        <label className="flex flex-col text-xs font-semibold text-muted">To<input type="date" className={`${input} text-sm text-ink`} value={to} onChange={(e) => setTo(e.target.value)} /></label>
++        <button className={btn}>Show report</button>
++      </form>
++      <p className="text-xs text-muted">Blank dates: this month to today (shop days).{rep ? ` Showing ${rep.from} to ${rep.to}.` : ""}</p>
++      {rep === null && <p className="tz-empty">Loading…</p>}
++      {rep && (
++        <>
++          <div className="dash-kpis">
++            <Tile title="Purchases" v={rep.costPaisa} note={`${rep.grns.length} GRN(s), at cost`} />
++            <Tile title="Credit notes" v={rep.creditNotesPaisa} note="Supplier claims settled" />
++            <Tile title="Net" v={rep.costPaisa - rep.creditNotesPaisa} note="Purchases minus credit notes" />
++          </div>
++          <section className="tz-card tz-scroll px-4 py-2">
++            {rep.suppliers.length > 0 && (
++              <table className="tz-table">
++                <thead><tr><th>Supplier</th><th className="text-right">GRNs</th><th className="text-right">Cost</th><th className="text-right">Credit notes</th></tr></thead>
++                <tbody>
++                  {rep.suppliers.map((x) => (
++                    <tr key={x.supplierId}><td>{x.supplierName}</td><td className="num">{x.grns}</td><td className="num">{formatPaisa(x.costPaisa)}</td><td className="num">{formatPaisa(x.creditNotesPaisa)}</td></tr>
++                  ))}
++                </tbody>
++              </table>
++            )}
++            {rep.grns.length === 0 ? <p className="tz-empty">No GRNs in these days.</p> : (
++              <DataTable name={`purchases_${rep.from}_${rep.to}`} rows={rep.grns} rowKey={(r) => r.grnNumber} columns={PURCHASE_COLUMNS}
++                actions={(r) => <FlowButton kind="GRN" number={r.grnNumber} />} />
++            )}
++          </section>
++          <p className="text-xs text-muted">Opening stock from the importer is not a purchase and is not listed.</p>
++        </>
++      )}
++    </>
++  );
++}
++
++const REFILL_COLUMNS: Column<RefillRow>[] = [
++  { key: "date", label: "Refill date", value: (r) => r.nextRefillDate },
++  { key: "left", label: "Due", value: (r) => (r.daysLeft < 0 ? `${-r.daysLeft} day(s) late` : r.daysLeft === 0 ? "today" : `in ${r.daysLeft} day(s)`) },
++  { key: "patient", label: "Patient", value: (r) => r.patientName },
++  { key: "phone", label: "Phone", value: (r) => r.patientPhone },
++  { key: "med", label: "Medicine", value: (r) => r.medicineLabel },
++  { key: "days", label: "Course (days)", value: (r) => r.daysSupply, kind: "int" },
++  { key: "inv", label: "Invoice", value: (r) => r.invoiceNumber },
++];
++
++/** TS05 refills due (pos_sale): courses of 15+ days whose refill date is near or up to 30 days past. Read-only. */
++function Refills({ onError }: { onError: (m: string) => void }) {
++  const [days, setDays] = useState(7);
++  const [rows, setRows] = useState<RefillRow[] | null>(null);
++  useEffect(() => {
++    setRows(null);
++    reports.refillsDue(days).then((r) => { setRows(r); onError(""); }).catch((e) => { setRows([]); onError(message(e)); });
++  }, [days, onError]);
++  return (
++    <>
++      <div className="tz-section flex flex-wrap items-end gap-2">
++        <label className="flex flex-col text-xs font-semibold text-muted">Due within
++          <select className={`${input} text-sm text-ink`} value={days} onChange={(e) => setDays(Number(e.target.value))}>
++            {[0, 3, 7, 15, 30].map((d) => <option key={d} value={d}>{d === 0 ? "today" : `${d} days`}</option>)}
++          </select>
++        </label>
++      </div>
++      <section className="tz-card tz-scroll px-4 py-2">
++        <ListState rows={rows} empty="No refills due.">
++          {(list) => <DataTable name="refills_due" rows={list} rowKey={(r) => `${r.invoiceNumber}:${r.medicineLabel}:${r.nextRefillDate}`} columns={REFILL_COLUMNS} />}
++        </ListState>
++      </section>
++      <p className="text-xs text-muted">Late refills stay listed for 30 days. A course drops off when the patient buys the same medicine again with the same phone.</p>
++    </>
++  );
++}
+-- 
+2.43.0
+
