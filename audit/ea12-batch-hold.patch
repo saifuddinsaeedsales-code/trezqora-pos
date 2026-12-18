@@ -1,0 +1,728 @@
+From c5a7370bfaabcbc146bc6624e1afc7d094666ff1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 12:23:22 +0000
+Subject: [PATCH] EA-12: batch hold / release and DRAP recall release
+
+The Owner can put an ACTIVE batch on hold (QUARANTINE, never sold by
+FEFO) and release it, and can release a withdrawn DRAP recall; each needs
+the Owner role, a reason and the Owner PIN and is logged in the chained
+audit log (BATCH_HELD / BATCH_RELEASED / DRAP_RECALL_RELEASED). Existing
+batch_status values; no migration; recall rows never change. A released
+recall no longer marks new GRNs RECALLED, a batch held before the recall
+goes back on hold, and LAN sync keeps RECALLED only while a recall of
+that batch still stands.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqhRmXadRa6SqcMWpS
+---
+ DECISIONS.md                                |   1 +
+ src-tauri/core/src/grn.rs                   |  10 +-
+ src-tauri/core/src/lib.rs                   |   2 +
+ src-tauri/core/src/returns.rs               | 190 ++++++++++++++++++
+ src-tauri/core/src/sync.rs                  |  10 +-
+ src-tauri/core/src/tests_ea12_batch_hold.rs | 208 ++++++++++++++++++++
+ src-tauri/src/commands.rs                   |  21 ++
+ src-tauri/src/lib.rs                        |   2 +
+ src/lib/batchHold.build.test.ts             |  46 +++++
+ src/lib/mock.ts                             |  16 ++
+ src/lib/tp.ts                               |   4 +
+ src/screens/Tm01.tsx                        |  38 +++-
+ 12 files changed, 537 insertions(+), 11 deletions(-)
+ create mode 100644 src-tauri/core/src/tests_ea12_batch_hold.rs
+ create mode 100644 src/lib/batchHold.build.test.ts
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 4493abb..c87205d 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -201,3 +201,4 @@
+ - 2026-12 (EA-10, Batch B item 5): the supplier invoice number is required on every GRN posted from TM01 (PO receive and urgent receive). A number already on a GRN of the same supplier (spaces and letter case ignored, blank numbers ignored) is refused and the earlier GRN is named; the Owner PIN can accept the repeat (`OWNER_APPROVAL` `GRN_DUPLICATE_INVOICE`, then `GRN_DUPLICATE_INVOICE_ACCEPTED` on the new GRN). The PIN is asked even when the Owner posts. No migration and no unique index: older GRNs with blank or repeated numbers stay valid; opening-stock GRNs from the importer are unchanged.
+ - 2026-12 (EA-08 + EA-09, Batch B item 6): one drawer, one shift. A shift can be opened only when no other shift is OPEN on this counter (any cashier, the Owner included); the refusal names the open shift and its cashier. The schema index (one OPEN shift per cashier per counter) is unchanged and no migration is added, so an older install that already has two open shifts on one counter can still close both. The Owner can close a cashier's abandoned shift on this counter from TF01 Shift reports ("Close for cashier"): Owner role, a reason (up to 200 characters) and the Owner PIN (`OWNER_APPROVAL` `SHIFT_FORCE_CLOSE`, checked before the close so a wrong PIN counts); the Owner counts the drawer and declares it without seeing expected totals (blind closing kept), the chained row keeps the cashier, and the close is logged as `SHIFT_CLOSED` plus `SHIFT_FORCE_CLOSED` (Owner, cashier, reason); the closing slip and shift-close backup run as for a normal close. Not for the Owner's own shift or another counter's shift. Test fixtures that had two cashiers sharing one counter now hand over (the first shift closes before the next opens); the two-week seed has a morning and an evening shift.
+ - 2026-12 (EA-16, Batch B item 7): the off-site backup stays the synced folder (OneDrive / Google Drive for desktop); no cloud API, no paid service, no new network code or dependency (the unused `cloud_backup_enabled` / `cloud_credentials_enc` columns stay unused). Backup status gains `stale_folders`: the configured synced folder is reported when it has no good copy yet, its last copy failed while another destination worked, or its last good copy is older than 26 hours (a day plus one 2-hour slot); read from `backup_logs` rows inside that folder only. Shown in the top banner and Settings as a Deep Navy reminder (no amber). A failed copy now removes its `.tmp` file at once (a synced folder would upload it); a power-cut leftover is still removed by retention after an hour. Owner steps: `docs/BACKUP_SYNC_FOLDER.md`.
++- 2026-12 (EA-12, Batch B item 8): batch HOLD / RELEASE and recall RELEASE, with the existing `batch_status` values (no enum renamed, no migration). The Owner puts an ACTIVE batch on hold (`QUARANTINE`; FEFO already skips it, so it is never sold) or releases a held batch (back to `ACTIVE`) from TM01 Write-off (TI04): Owner role, a reason (1-300 characters) and the Owner PIN (`OWNER_APPROVAL` `BATCH_HOLD` / `BATCH_RELEASE`, checked first so a wrong PIN counts); logged as `BATCH_HELD` / `BATCH_RELEASED` (reference `BATCH-<id>`) in the chained audit log, which is the hold document. A recalled batch cannot be held or released as a hold. The Owner releases a withdrawn DRAP recall from TM01 Recall (Owner, reason, Owner PIN, `OWNER_APPROVAL` `DRAP_RECALL_RELEASE`, logged as `DRAP_RECALL_RELEASED` with the recall ref): the `batch_recalls` row never changes; its batches go back to `ACTIVE` (or to `QUARANTINE` when the Owner had them on hold before the recall) unless another recall of the same batch still stands, and later GRNs of that batch arrive `ACTIVE` (this changes the Stage 3 line "later GRNs of that batch arrive RECALLED" for released recalls only). LAN: holds and releases sync as before; a recall release reaches other counters through the synced audit log, and sync now keeps a local RECALLED status only while a recall of that batch still stands there (before, RECALLED could never be changed by another counter), so the released batches follow on every counter (tested with two counters).
+diff --git a/src-tauri/core/src/grn.rs b/src-tauri/core/src/grn.rs
+index 0cc5f9b..a63a5cf 100644
+--- a/src-tauri/core/src/grn.rs
++++ b/src-tauri/core/src/grn.rs
+@@ -140,14 +140,8 @@ pub fn write_doc(conn: &Connection, env: &Env, doc: &Doc<'_>, lines: &[DocLine],
+                 l.mrp_per_ea_paisa
+             ],
+         )?;
+-        let recalled: bool = conn
+-            .query_row(
+-                "SELECT 1 FROM batch_recalls WHERE medicine_id = ?1 AND batch_number = ?2",
+-                params![l.medicine_id, l.batch_number],
+-                |r| r.get::<_, i64>(0),
+-            )
+-            .optional()?
+-            .is_some();
++        // EA-12: a released recall no longer marks new stock of that batch.
++        let recalled = crate::returns::recall_stands(conn, l.medicine_id, &l.batch_number)?;
+         let status = if recalled { "RECALLED" } else { "ACTIVE" };
+         let controlled = is_controlled(conn, l.medicine_id)?;
+         // (is_foc, qty, cost): FOC stock is free, so its batch cost is 0.
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index e0e88f2..21b7518 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -89,6 +89,8 @@ mod tests_ea08_09_shift_control;
+ #[cfg(test)]
+ mod tests_ea10_supplier_invoice;
+ #[cfg(test)]
++mod tests_ea12_batch_hold;
++#[cfg(test)]
+ mod tests_ea16_sync_folder;
+ #[cfg(test)]
+ mod tests_ea18_ct_eq;
+diff --git a/src-tauri/core/src/returns.rs b/src-tauri/core/src/returns.rs
+index b382f9f..13106bb 100644
+--- a/src-tauri/core/src/returns.rs
++++ b/src-tauri/core/src/returns.rs
+@@ -705,3 +705,193 @@ pub fn batches_with_stock(ctx: &CoreContext, u: &AuthUser, medicine_id: i64) ->
+     })?;
+     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+ }
++
++// ------------------------------------------------------------------ EA-12: batch hold / release, recall release
++
++/// EA-12: a reason of 1 to 300 characters.
++fn required_reason(reason: &str) -> Result<&str> {
++    let r = reason.trim();
++    if r.is_empty() || r.chars().count() > 300 {
++        return Err(CoreError::Invalid("a reason is required (up to 300 characters)".into()));
++    }
++    Ok(r)
++}
++
++/// EA-12: puts one batch ON HOLD (`QUARANTINE`): FEFO never picks it, so it is never sold, until the Owner releases it.
++/// Owner, reason and Owner PIN (`OWNER_APPROVAL` `BATCH_HOLD`, checked first so a wrong PIN counts); logged as
++/// `BATCH_HELD` (reference `BATCH-<id>`) in the chained audit log. Only an `ACTIVE` batch can be held.
++pub fn hold_batch(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, batch_id: i64, reason: &str, now: &str) -> Result<()> {
++    set_hold(ctx, u, owner_pin, batch_id, reason, true, now)
++}
++
++/// EA-12: RELEASES a held batch (`QUARANTINE` -> `ACTIVE`), same rules as `hold_batch`; logged as `BATCH_RELEASED`.
++pub fn release_batch(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, batch_id: i64, reason: &str, now: &str) -> Result<()> {
++    set_hold(ctx, u, owner_pin, batch_id, reason, false, now)
++}
++
++fn set_hold(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, batch_id: i64, reason: &str, hold: bool, now: &str) -> Result<()> {
++    perms::owner_write_in(ctx, u, crate::entitlement::Module::Inventory, "batch hold and release")?;
++    let reason = required_reason(reason)?;
++    let conn = &ctx.conn;
++    let env = &ctx.env;
++    let (from, to, action, event) = if hold {
++        ("ACTIVE", "QUARANTINE", "BATCH_HOLD", "BATCH_HELD")
++    } else {
++        ("QUARANTINE", "ACTIVE", "BATCH_RELEASE", "BATCH_RELEASED")
++    };
++    let check = |conn: &Connection| -> Result<BatchRow> {
++        let b = batch(conn, batch_id)?;
++        let st: String = conn.query_row("SELECT batch_status FROM stock_batches WHERE id = ?1", params![batch_id], |r| {
++            r.get(0)
++        })?;
++        if st != from {
++            return Err(CoreError::Invalid(match (hold, st.as_str()) {
++                (true, "QUARANTINE") => format!("batch {} is already on hold", b.batch_number),
++                (true, "RECALLED") => format!("batch {} is recalled; it cannot be sold already", b.batch_number),
++                (true, _) => format!("batch {} cannot be put on hold ({st})", b.batch_number),
++                (false, _) => format!("batch {} is not on hold", b.batch_number),
++            }));
++        }
++        Ok(b)
++    };
++    let b = check(conn)?;
++    let reference = format!("BATCH-{batch_id}");
++    // Fail fast before the PIN step; db::posting re-checks inside the transaction.
++    crate::guard::check(conn, now)?;
++    auth::approve_with_owner_pin(conn, env, u.id, owner_pin, action, &reference, now)?;
++    crate::db::posting(
++        conn,
++        env,
++        now,
++        |_| false,
++        || {
++            check(conn)?;
++            conn.execute(
++                "UPDATE stock_batches SET batch_status = ?1 WHERE id = ?2 AND batch_status = ?3",
++                params![to, batch_id, from],
++            )?;
++            audit::log(
++                conn,
++                env,
++                event,
++                Some(u.id),
++                &reference,
++                &format!("batch {} ({} EA): {from} -> {to}. Reason: {reason}", b.batch_number, b.remaining_ea),
++                now,
++            )?;
++            Ok(())
++        },
++    )
++}
++
++/// EA-12: a recall is released once its `DRAP_RECALL_RELEASED` row is in the chained audit log (synced to every
++/// counter). The `batch_recalls` row itself never changes.
++fn recall_released(conn: &Connection, recall_ref: &str) -> Result<bool> {
++    Ok(conn
++        .query_row(
++            "SELECT 1 FROM audit_log WHERE event_type = 'DRAP_RECALL_RELEASED' AND reference_code = ?1 LIMIT 1",
++            params![recall_ref],
++            |r| r.get::<_, i64>(0),
++        )
++        .optional()?
++        .is_some())
++}
++
++/// EA-12: a recall that is not released covers this medicine + batch number (new GRNs of it arrive `RECALLED`).
++pub(crate) fn recall_stands(conn: &Connection, medicine_id: i64, batch_number: &str) -> Result<bool> {
++    Ok(conn
++        .query_row(
++            "SELECT 1 FROM batch_recalls r WHERE r.medicine_id = ?1 AND r.batch_number = ?2 AND NOT EXISTS (
++                 SELECT 1 FROM audit_log a WHERE a.event_type = 'DRAP_RECALL_RELEASED' AND a.reference_code = r.recall_ref)
++             LIMIT 1",
++            params![medicine_id, batch_number],
++            |r| r.get::<_, i64>(0),
++        )
++        .optional()?
++        .is_some())
++}
++
++/// EA-12: releases a DRAP recall that DRAP has withdrawn. Owner, reason and Owner PIN (`OWNER_APPROVAL`
++/// `DRAP_RECALL_RELEASE`); logged as `DRAP_RECALL_RELEASED`. Batches of that medicine + batch number go back to
++/// `ACTIVE`, or to `QUARANTINE` when the Owner had them on hold before the recall, unless another recall of the same
++/// batch still stands. Later GRNs of that batch arrive `ACTIVE`.
++pub fn release_recall(
++    ctx: &CoreContext,
++    u: &AuthUser,
++    owner_pin: &str,
++    recall_ref: &str,
++    reason: &str,
++    now: &str,
++) -> Result<Vec<RecalledBatch>> {
++    perms::owner_write_in(ctx, u, crate::entitlement::Module::Inventory, "DRAP recalls")?;
++    let reason = required_reason(reason)?;
++    let rref = recall_ref.trim();
++    let conn = &ctx.conn;
++    let env = &ctx.env;
++    let check = |conn: &Connection| -> Result<(i64, String)> {
++        let row: (i64, String) = conn
++            .query_row(
++                "SELECT medicine_id, batch_number FROM batch_recalls WHERE recall_ref = ?1",
++                params![rref],
++                |r| Ok((r.get(0)?, r.get(1)?)),
++            )
++            .optional()?
++            .ok_or_else(|| CoreError::Invalid(format!("recall {rref} not found")))?;
++        if recall_released(conn, rref)? {
++            return Err(CoreError::Invalid(format!("recall {rref} is already released")));
++        }
++        Ok(row)
++    };
++    check(conn)?;
++    crate::guard::check(conn, now)?;
++    auth::approve_with_owner_pin(conn, env, u.id, owner_pin, "DRAP_RECALL_RELEASE", rref, now)?;
++    crate::db::posting(
++        conn,
++        env,
++        now,
++        |_| false,
++        || {
++            let (med, batch_no) = check(conn)?;
++            audit::log(
++                conn,
++                env,
++                "DRAP_RECALL_RELEASED",
++                Some(u.id),
++                rref,
++                &format!("batch {batch_no}. Reason: {reason}"),
++                now,
++            )?;
++            if recall_stands(conn, med, &batch_no)? {
++                return Ok(()); // another recall of the same batch still stands
++            }
++            let ids: Vec<i64> = {
++                let mut st = conn
++                    .prepare("SELECT id FROM stock_batches WHERE medicine_id = ?1 AND batch_number = ?2 AND batch_status = 'RECALLED'")?;
++                let rows = st.query_map(params![med, batch_no], |r| r.get(0))?;
++                rows.collect::<std::result::Result<Vec<_>, _>>()?
++            };
++            for id in ids {
++                // A batch the Owner held before the recall goes back on hold, not on sale.
++                let last: Option<String> = conn
++                    .query_row(
++                        "SELECT event_type FROM audit_log WHERE event_type IN ('BATCH_HELD', 'BATCH_RELEASED') AND reference_code = ?1
++                         ORDER BY created_at DESC, id DESC LIMIT 1",
++                        params![format!("BATCH-{id}")],
++                        |r| r.get(0),
++                    )
++                    .optional()?;
++                let to = if last.as_deref() == Some("BATCH_HELD") {
++                    "QUARANTINE"
++                } else {
++                    "ACTIVE"
++                };
++                conn.execute(
++                    "UPDATE stock_batches SET batch_status = ?1 WHERE id = ?2 AND batch_status = 'RECALLED'",
++                    params![to, id],
++                )?;
++            }
++            Ok(())
++        },
++    )?;
++    recall_radar(ctx, u)
++}
+diff --git a/src-tauri/core/src/sync.rs b/src-tauri/core/src/sync.rs
+index a37a212..95f6d81 100644
+--- a/src-tauri/core/src/sync.rs
++++ b/src-tauri/core/src/sync.rs
+@@ -511,8 +511,14 @@ fn apply_one(conn: &Connection, meta: &mut Meta, row: &OutRow, from_secondary: b
+     let update_cols: Vec<&String> = match table {
+         "sales_invoices" => present.iter().copied().filter(|c| c.starts_with("fbr_")).collect(),
+         "stock_batches" => {
+-            let local: String = conn.query_row("SELECT batch_status FROM stock_batches WHERE id = ?1", params![id], |r| r.get(0))?;
+-            if local == "RECALLED" {
++            let (local, med, batch_no): (String, i64, String) = conn.query_row(
++                "SELECT batch_status, medicine_id, batch_number FROM stock_batches WHERE id = ?1",
++                params![id],
++                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
++            )?;
++            // A recall here is never undone by another counter, unless that recall was released (EA-12: the
++            // release reaches this counter in the synced audit log before the batch update).
++            if local == "RECALLED" && crate::returns::recall_stands(conn, med, &batch_no)? {
+                 return Ok(false);
+             }
+             present.iter().copied().filter(|c| *c == "batch_status").collect()
+diff --git a/src-tauri/core/src/tests_ea12_batch_hold.rs b/src-tauri/core/src/tests_ea12_batch_hold.rs
+new file mode 100644
+index 0000000..9ec2e6e
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea12_batch_hold.rs
+@@ -0,0 +1,208 @@
++//! EA-12 (enterprise audit): the Owner can put a batch on HOLD (`QUARANTINE`, never sold) and RELEASE it, and can
++//! release a DRAP recall when the recall is withdrawn. Each step needs the Owner PIN and a reason and is in the chained
++//! audit log. The existing `batch_status` values are used; no enum is renamed. All data is synthetic.
++use crate::returns::{self, RecallInput};
++use crate::tests_stage2::{fx, Fx, OWNER_PIN};
++use crate::tests_stage4::{line, medicine, open, q, sale, sell, staff, stock};
++use crate::CoreError;
++
++fn status(f: &Fx, id: i64) -> String {
++    f.ctx
++        .conn
++        .query_row("SELECT batch_status FROM stock_batches WHERE id = ?1", [id], |r| r.get(0))
++        .unwrap()
++}
++
++fn sold_from(f: &Fx, invoice_id: i64) -> Vec<i64> {
++    let mut st = f
++        .ctx
++        .conn
++        .prepare("SELECT batch_id FROM sales_items WHERE invoice_id = ?1 ORDER BY id")
++        .unwrap();
++    let r = st.query_map([invoice_id], |r| r.get(0)).unwrap();
++    r.map(|x| x.unwrap()).collect()
++}
++
++fn audit(f: &Fx, event: &str, reference: &str) -> i64 {
++    q(
++        f,
++        &format!("SELECT count(*) FROM audit_log WHERE event_type = '{event}' AND reference_code = '{reference}'"),
++    )
++}
++
++fn recall(f: &Fx, rref: &str, med: i64, batch: &str) {
++    returns::record_recall(
++        &f.ctx,
++        &f.owner,
++        &RecallInput {
++            recall_ref: rref.into(),
++            medicine_id: med,
++            batch_number: batch.into(),
++            reason: "DRAP notice".into(),
++        },
++        &f.now(),
++    )
++    .unwrap();
++}
++
++#[test]
++fn a_held_batch_is_never_sold_and_a_release_makes_it_sellable_again() {
++    let f = fx();
++    let m = medicine(&f, "Holdol", "TABLET", 0, false);
++    let ids = stock(
++        &f,
++        m,
++        &[
++            ("HD-EARLY", "2027-03-31", 5, 0, 100, 200),
++            ("HD-LATE", "2027-09-30", 5, 0, 100, 200),
++        ],
++    );
++    let (early, late) = (ids[0], ids[1]);
++    let reason = "broken seals on the shelf";
++
++    // Owner only; a reason and the right Owner PIN are needed; a wrong PIN is counted and changes nothing.
++    let cashier = staff(&f, "holder", r#"{"pos_sale":true,"ti_view_stock":true}"#);
++    let e = returns::hold_batch(&f.ctx, &cashier, OWNER_PIN, early, reason, &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Forbidden(_)), "{e:?}");
++    let e = returns::hold_batch(&f.ctx, &f.owner, OWNER_PIN, early, "  ", &f.now()).unwrap_err();
++    assert!(e.to_string().contains("reason"), "{e}");
++    let e = returns::hold_batch(&f.ctx, &f.owner, "000000", early, reason, &f.now()).unwrap_err();
++    assert!(matches!(e, CoreError::Auth(_)), "{e:?}");
++    assert_eq!(q(&f, "SELECT failed_attempts FROM users WHERE id = 1"), 1);
++    assert_eq!(status(&f, early), "ACTIVE");
++
++    // On hold: QUARANTINE, audit-logged, and FEFO skips it.
++    returns::hold_batch(&f.ctx, &f.owner, OWNER_PIN, early, reason, &f.now()).unwrap();
++    assert_eq!(status(&f, early), "QUARANTINE");
++    let r = format!("BATCH-{early}");
++    assert_eq!(audit(&f, "OWNER_APPROVAL", &r), 1);
++    let details: String = f
++        .ctx
++        .conn
++        .query_row("SELECT details FROM audit_log WHERE event_type = 'BATCH_HELD'", [], |r| r.get(0))
++        .unwrap();
++    assert!(details.contains("HD-EARLY") && details.contains(reason), "{details}");
++    assert!(returns::hold_batch(&f.ctx, &f.owner, OWNER_PIN, early, reason, &f.now())
++        .unwrap_err()
++        .to_string()
++        .contains("already on hold"));
++    open(&f, &f.owner);
++    let inv = sell(&f, &f.owner, sale(vec![line(m, 3)])).unwrap();
++    assert_eq!(sold_from(&f, inv.invoice_id), vec![late]);
++    let e = sell(&f, &f.owner, sale(vec![line(m, 3)])).unwrap_err();
++    assert!(e.to_string().contains("only 2 EA"), "{e}");
++
++    // Release: back to ACTIVE, audit-logged, sold first again (FEFO unchanged).
++    let e = returns::release_batch(&f.ctx, &f.owner, OWNER_PIN, late, "not held", &f.now()).unwrap_err();
++    assert!(e.to_string().contains("not on hold"), "{e}");
++    returns::release_batch(&f.ctx, &f.owner, OWNER_PIN, early, "seals checked, stock is fine", &f.now()).unwrap();
++    assert_eq!(status(&f, early), "ACTIVE");
++    assert_eq!(audit(&f, "BATCH_RELEASED", &r), 1);
++    let inv = sell(&f, &f.owner, sale(vec![line(m, 1)])).unwrap();
++    assert_eq!(sold_from(&f, inv.invoice_id), vec![early]);
++}
++
++#[test]
++fn a_recalled_batch_is_not_held_or_released_as_a_hold() {
++    let f = fx();
++    let m = medicine(&f, "Recalon", "TABLET", 0, false);
++    let ids = stock(&f, m, &[("RC-1", "2027-03-31", 5, 0, 100, 200)]);
++    recall(&f, "DRAP-R1", m, "RC-1");
++    let e = returns::hold_batch(&f.ctx, &f.owner, OWNER_PIN, ids[0], "check", &f.now()).unwrap_err();
++    assert!(e.to_string().contains("recalled"), "{e}");
++    let e = returns::release_batch(&f.ctx, &f.owner, OWNER_PIN, ids[0], "check", &f.now()).unwrap_err();
++    assert!(e.to_string().contains("not on hold"), "{e}");
++    assert_eq!(status(&f, ids[0]), "RECALLED");
++    assert_eq!(
++        q(
++            &f,
++            "SELECT count(*) FROM audit_log WHERE event_type = 'OWNER_APPROVAL' AND details IN ('BATCH_HOLD', 'BATCH_RELEASE')"
++        ),
++        0,
++        "refused before the PIN step"
++    );
++}
++
++#[test]
++fn a_withdrawn_recall_is_released_with_the_owner_pin() {
++    let f = fx();
++    let m = medicine(&f, "Recalon", "TABLET", 0, false);
++    let ids = stock(
++        &f,
++        m,
++        &[("RC-1", "2027-03-31", 5, 0, 100, 200), ("RC-2", "2027-03-31", 5, 0, 100, 200)],
++    );
++    let (b1, held) = (ids[0], ids[1]);
++    // RC-2 was on hold before the recall: after the recall is released it goes back on hold, not on sale.
++    returns::hold_batch(&f.ctx, &f.owner, OWNER_PIN, held, "seal check", &f.now()).unwrap();
++    recall(&f, "DRAP-1", m, "RC-1");
++    recall(&f, "DRAP-2", m, "RC-2");
++    // While the recall stands, a new GRN of that batch arrives recalled (unchanged rule).
++    let again = stock(&f, m, &[("RC-1", "2027-03-31", 2, 0, 100, 200)])[0];
++    assert_eq!(status(&f, again), "RECALLED");
++
++    let cashier = staff(&f, "rel", r#"{"pos_sale":true,"ti_view_stock":true}"#);
++    let release = |u, pin: &str, rref: &str, why: &str| returns::release_recall(&f.ctx, u, pin, rref, why, &f.now());
++    assert!(matches!(
++        release(&cashier, OWNER_PIN, "DRAP-1", "withdrawn"),
++        Err(CoreError::Forbidden(_))
++    ));
++    assert!(release(&f.owner, OWNER_PIN, "DRAP-404", "withdrawn")
++        .unwrap_err()
++        .to_string()
++        .contains("not found"));
++    assert!(release(&f.owner, OWNER_PIN, "DRAP-1", " ")
++        .unwrap_err()
++        .to_string()
++        .contains("reason"));
++    assert!(matches!(
++        release(&f.owner, "000000", "DRAP-1", "withdrawn"),
++        Err(CoreError::Auth(_))
++    ));
++    assert_eq!(status(&f, b1), "RECALLED");
++
++    release(&f.owner, OWNER_PIN, "DRAP-1", "DRAP withdrew the recall").unwrap();
++    assert_eq!((status(&f, b1), status(&f, again)), ("ACTIVE".into(), "ACTIVE".into()));
++    assert_eq!(audit(&f, "OWNER_APPROVAL", "DRAP-1"), 1);
++    assert_eq!(audit(&f, "DRAP_RECALL_RELEASED", "DRAP-1"), 1);
++    assert!(release(&f.owner, OWNER_PIN, "DRAP-1", "again")
++        .unwrap_err()
++        .to_string()
++        .contains("already released"));
++    // Later GRNs of that batch arrive ACTIVE; the other recall still stands.
++    let later = stock(&f, m, &[("RC-1", "2027-03-31", 2, 0, 100, 200)])[0];
++    assert_eq!(status(&f, later), "ACTIVE");
++    assert_eq!(status(&f, held), "RECALLED");
++    release(&f.owner, OWNER_PIN, "DRAP-2", "withdrawn").unwrap();
++    assert_eq!(status(&f, held), "QUARANTINE", "the earlier hold is kept");
++
++    // The recall records themselves never change.
++    assert_eq!(q(&f, "SELECT count(*) FROM batch_recalls"), 2);
++    open(&f, &f.owner);
++    let inv = sell(&f, &f.owner, sale(vec![line(m, 1)])).unwrap();
++    assert_eq!(sold_from(&f, inv.invoice_id), vec![b1]);
++}
++
++#[test]
++fn holds_and_recall_releases_reach_the_other_counter() {
++    let s = crate::tests_stage6::shop(2);
++    let f = &s.f;
++    let m = medicine(f, "Lanol", "TABLET", 0, false);
++    let ids = stock(
++        f,
++        m,
++        &[("LN-R", "2027-03-31", 5, 0, 100, 200), ("LN-H", "2027-03-31", 5, 0, 100, 200)],
++    );
++    let mut c = crate::tests_stage6::secondary(&s, "SEC2");
++    recall(f, "DRAP-L1", m, "LN-R");
++    returns::hold_batch(&f.ctx, &f.owner, OWNER_PIN, ids[1], "seal check", &f.now()).unwrap();
++    crate::tests_stage6::round(&s, &mut c);
++    assert_eq!((status(&c, ids[0]), status(&c, ids[1])), ("RECALLED".into(), "QUARANTINE".into()));
++
++    // Releases on the main counter reach the secondary: the released recall no longer keeps its batch RECALLED.
++    returns::release_recall(&f.ctx, &f.owner, OWNER_PIN, "DRAP-L1", "withdrawn", &f.now()).unwrap();
++    returns::release_batch(&f.ctx, &f.owner, OWNER_PIN, ids[1], "checked", &f.now()).unwrap();
++    crate::tests_stage6::round(&s, &mut c);
++    assert_eq!((status(&c, ids[0]), status(&c, ids[1])), ("ACTIVE".into(), "ACTIVE".into()));
++    assert_eq!(q(&c, "SELECT count(*) FROM audit_log WHERE event_type = 'DRAP_RECALL_RELEASED'"), 1);
++}
+diff --git a/src-tauri/src/commands.rs b/src-tauri/src/commands.rs
+index 8173cbc..90e88a5 100644
+--- a/src-tauri/src/commands.rs
++++ b/src-tauri/src/commands.rs
+@@ -800,6 +800,27 @@ pub async fn recall_record(state: State<'_, AppState>, input: RecallInput) -> Cm
+     returns::record_recall(ctx, &u, &input, &now_of(&g)).map_err(err)
+ }
+ 
++/// EA-12: Owner puts a batch on hold (never sold) or releases it; Owner PIN and reason checked in Rust.
++#[tauri::command]
++pub async fn batch_hold(state: State<'_, AppState>, owner_pin: String, batch_id: i64, reason: String, hold: bool) -> Cmd<()> {
++    let g = lock(&state)?;
++    let (ctx, u) = td_ctx(&g)?;
++    let now = now_of(&g);
++    if hold {
++        returns::hold_batch(ctx, &u, &owner_pin, batch_id, &reason, &now).map_err(err)
++    } else {
++        returns::release_batch(ctx, &u, &owner_pin, batch_id, &reason, &now).map_err(err)
++    }
++}
++
++/// EA-12: Owner releases a DRAP recall that was withdrawn; Owner PIN and reason checked in Rust.
++#[tauri::command]
++pub async fn recall_release(state: State<'_, AppState>, owner_pin: String, recall_ref: String, reason: String) -> Cmd<Vec<RecalledBatch>> {
++    let g = lock(&state)?;
++    let (ctx, u) = td_ctx(&g)?;
++    returns::release_recall(ctx, &u, &owner_pin, &recall_ref, &reason, &now_of(&g)).map_err(err)
++}
++
+ #[tauri::command]
+ pub async fn recall_radar(state: State<'_, AppState>) -> Cmd<Vec<RecalledBatch>> {
+     let g = lock(&state)?;
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 80a58f2..9ec5ddc 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -105,6 +105,8 @@ pub fn run() {
+             commands::stock_write_off,
+             commands::recall_record,
+             commands::recall_radar,
++            commands::batch_hold,
++            commands::recall_release,
+             commands::shift_current,
+             commands::shift_open,
+             commands::pos_scan,
+diff --git a/src/lib/batchHold.build.test.ts b/src/lib/batchHold.build.test.ts
+new file mode 100644
+index 0000000..fa8a521
+--- /dev/null
++++ b/src/lib/batchHold.build.test.ts
+@@ -0,0 +1,46 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++import { mockInvoke } from "./mock";
++
++// EA-12: the Owner puts a batch on hold (never sold) and releases it, and releases a withdrawn DRAP recall; Owner PIN
++// and reason each time (Rust checks and audit-logs; the DEMO mock follows the rule). Synthetic data only.
++type B = { batchId: number; batchNumber: string; batchStatus: string };
++const batches = async () => (await mockInvoke("stock_batches", { medicineId: 1 })) as B[];
++const hold = (batchId: number, reason: string, ownerPin: string, on: boolean) => mockInvoke("batch_hold", { ownerPin, batchId, reason, hold: on });
++
++describe("batch hold in the DEMO mock (EA-12)", () => {
++  it("holds and releases a batch with the Owner PIN and a reason; a held batch is not sold", async () => {
++    await mockInvoke("login", { username: "demo.owner", pin: "111111" });
++    const b1 = (await batches()).find((b) => b.batchNumber === "DEMO-B1") as B;
++    await expect(hold(b1.batchId, " ", "111111", true)).rejects.toMatch(/reason/);
++    await expect(hold(b1.batchId, "seal broken", "000000", true)).rejects.toBeTruthy();
++    await hold(b1.batchId, "seal broken", "111111", true);
++    expect((await batches()).find((b) => b.batchId === b1.batchId)?.batchStatus).toBe("QUARANTINE");
++    await expect(hold(b1.batchId, "seal broken", "111111", true)).rejects.toMatch(/already on hold/);
++    // DEMO-B1 (30 EA) + DEMO-B2 (100 EA): while B1 is held only 100 EA can be sold.
++    const all = () => mockInvoke("pos_quote", { input: { customerId: null, lines: [{ medicineId: 1, qtyEa: 130, dosePattern: "", durationCode: "" }] } });
++    await expect(all()).rejects.toMatch(/only 100 EA/);
++    await hold(b1.batchId, "checked", "111111", false);
++    expect((await batches()).find((b) => b.batchId === b1.batchId)?.batchStatus).toBe("ACTIVE");
++    await expect(all()).resolves.toBeTruthy();
++    await expect(mockInvoke("recall_release", { ownerPin: "111111", recallRef: "DRAP-X", reason: "withdrawn" })).rejects.toMatch(/not found/);
++    await mockInvoke("logout", {});
++  });
++});
++
++const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8").replace(/\r\n/g, "\n");
++const tp = read("./tp.ts");
++const tm01 = read("../screens/Tm01.tsx");
++describe.each([["LF", tm01], ["CRLF", tm01.replace(/\n/g, "\r\n")]])("TM01 hold and recall release (%s)", (_eol, text) => {
++  const src = text.replace(/\r\n/g, "\n");
++  it("offers hold / release on the batch and release of a withdrawn recall, each with reason and Owner PIN", () => {
++    expect(tp).toContain('invoke<void>("batch_hold", { ownerPin, batchId, reason, hold })');
++    expect(tp).toContain('invoke<RecalledBatch[]>("recall_release", { ownerPin, recallRef, reason })');
++    expect(src).toContain("tm.holdBatch(");
++    expect(src).toContain("tm.releaseRecall(");
++    expect(src).toContain("Hold batch (never sold)");
++    expect(src).toContain("Release hold");
++    expect(src).toContain("Release a withdrawn recall");
++  });
++});
+diff --git a/src/lib/mock.ts b/src/lib/mock.ts
+index 5187a95..f81a007 100644
+--- a/src/lib/mock.ts
++++ b/src/lib/mock.ts
+@@ -601,6 +601,22 @@ const handlers: Record<string, (a: Args) => unknown> = {
+   grn_get: (a) => grnView(GRNS.find((g) => g.grnNumber === String(a.number ?? "").trim().toUpperCase()) ?? fail(`GRN ${String(a.number)} not found`)),
+   claims_list: () => [],
+   recall_radar: () => [],
++  // EA-12: like Rust `returns::hold_batch` / `release_batch` / `release_recall` (Owner, reason, Owner PIN).
++  batch_hold: (a) => {
++    ownerOnly();
++    if (String(a.reason ?? "").trim() === "") fail("a reason is required (up to 300 characters)");
++    const b = BATCHES.find((x) => x.id === Number(a.batchId)) ?? fail("batch not found");
++    const [from, to] = a.hold ? ["ACTIVE", "QUARANTINE"] : ["QUARANTINE", "ACTIVE"];
++    if (b.status !== from) fail(a.hold ? (b.status === "QUARANTINE" ? `batch ${b.batchNumber} is already on hold` : `batch ${b.batchNumber} cannot be put on hold (${b.status})`) : `batch ${b.batchNumber} is not on hold`);
++    checkPin(a.ownerPin);
++    b.status = to;
++    return null;
++  },
++  recall_release: (a) => {
++    ownerOnly();
++    if (String(a.reason ?? "").trim() === "") fail("a reason is required (up to 300 characters)");
++    fail(`recall ${String(a.recallRef ?? "").trim()} not found (the DEMO has no recalls)`);
++  },
+   stock_batches: (a) => BATCHES.filter((b) => b.medicineId === Number(a.medicineId) && b.remainingEa > 0).map((b) => ({ batchId: b.id, batchNumber: b.batchNumber, expiryDate: b.expiryDate, isFoc: b.isFoc, batchStatus: b.status, remainingEa: b.remainingEa, costPerEaPaisa: b.costPerEaPaisa, grnNumber: b.grnNumber })),
+ 
+   // TS01
+diff --git a/src/lib/tp.ts b/src/lib/tp.ts
+index 0559ba1..6d8d4f3 100644
+--- a/src/lib/tp.ts
++++ b/src/lib/tp.ts
+@@ -91,6 +91,10 @@ export const tm = {
+   writeOff: (ownerPin: string, input: { batchId: number; qtyEa: number; reason: string }) => invoke<WriteOffResult>("stock_write_off", { ownerPin, input }),
+   recordRecall: (input: RecallInput) => invoke<RecalledBatch[]>("recall_record", { input }),
+   radar: () => invoke<RecalledBatch[]>("recall_radar"),
++  /** EA-12: Owner puts a batch on hold (QUARANTINE, never sold) or releases it; Owner PIN + reason, audit-logged in Rust. */
++  holdBatch: (ownerPin: string, batchId: number, reason: string, hold: boolean) => invoke<void>("batch_hold", { ownerPin, batchId, reason, hold }),
++  /** EA-12: Owner releases a DRAP recall that was withdrawn; Owner PIN + reason, audit-logged in Rust. */
++  releaseRecall: (ownerPin: string, recallRef: string, reason: string) => invoke<RecalledBatch[]>("recall_release", { ownerPin, recallRef, reason }),
+ };
+ 
+ /**
+diff --git a/src/screens/Tm01.tsx b/src/screens/Tm01.tsx
+index f8beeb8..ce6c675 100644
+--- a/src/screens/Tm01.tsx
++++ b/src/screens/Tm01.tsx
+@@ -423,6 +423,17 @@ function WriteOff({ onError }: ErrProps) {
+     [reason.trim() === "", "Enter a reason."],
+     [pin === "", "Enter the Owner PIN."],
+   ]);
++  // EA-12: hold (never sold) or release the chosen batch; reason and Owner PIN as for a write-off.
++  const holdOk = !!b && (b.batchStatus === "ACTIVE" || b.batchStatus === "QUARANTINE") && reason.trim() !== "" && pin !== "";
++  async function setHold(hold: boolean) {
++    if (!b) return;
++    try {
++      await tm.holdBatch(pin, b.batchId, reason.trim(), hold);
++      setNote(hold ? `Batch ${b.batchNumber} is on hold: it is not sold until you release it.` : `Batch ${b.batchNumber} is released and can be sold again.`);
++      setPin(""); setReason(""); onError("");
++      if (med) setBatches(await tm.batches(med.id));
++    } catch (e) { setPin(""); onError(message(e)); }
++  }
+   async function post() {
+     try {
+       const r = await tm.writeOff(pin, { batchId, qtyEa: n, reason });
+@@ -450,6 +461,9 @@ function WriteOff({ onError }: ErrProps) {
+             <button className={btn} disabled={!ok} onClick={() => void post()}>Write off</button>
+             <Why text={why} />
+           </div>
++          {b && b.batchStatus === "ACTIVE" && <button className={btnLight} disabled={!holdOk} onClick={() => void setHold(true)}>Hold batch (never sold)</button>}
++          {b && b.batchStatus === "QUARANTINE" && <button className={btnLight} disabled={!holdOk} onClick={() => void setHold(false)}>Release hold</button>}
++          {b && (b.batchStatus === "ACTIVE" || b.batchStatus === "QUARANTINE") && <p className="text-xs text-muted">Hold or release uses the reason and Owner PIN above; no quantity is needed. A held batch stays in stock and in reports.</p>}
+         </>
+       )}
+       {note && <p className="tz-alert tz-alert-ok">{note}</p>}
+@@ -463,7 +477,11 @@ function Recall({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
+   const [ref, setRef] = useState("");
+   const [batch, setBatch] = useState("");
+   const [reason, setReason] = useState("");
+-  useUnsaved("recall", med !== null || [ref, batch, reason].some((v) => v.trim() !== ""));
++  // EA-12: release of a withdrawn recall.
++  const [relRef, setRelRef] = useState("");
++  const [relReason, setRelReason] = useState("");
++  const [relPin, setRelPin] = useState("");
++  useUnsaved("recall", med !== null || [ref, batch, reason, relRef, relReason].some((v) => v.trim() !== ""));
+   const load = useCallback(() => tm.radar().then(setRadar).catch((e) => onError(message(e))), [onError]);
+   useEffect(() => { void load(); }, [load]);
+   async function record() {
+@@ -473,6 +491,12 @@ function Recall({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
+       setRef(""); setBatch(""); setReason(""); setMed(null); onError(""); await load();
+     } catch (e) { onError(message(e)); }
+   }
++  async function release() {
++    try {
++      setRadar(await tm.releaseRecall(relPin, relRef.trim(), relReason.trim()));
++      setRelRef(""); setRelReason(""); setRelPin(""); onError("");
++    } catch (e) { setRelPin(""); onError(message(e)); }
++  }
+   return (
+     <div className="space-y-3 text-sm">
+       {isOwner && (
+@@ -489,6 +513,18 @@ function Recall({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
+           <p className="text-xs text-muted">Matching batches in stock are blocked from sale now. Future GRNs of that batch arrive blocked too.</p>
+         </div>
+       )}
++      {isOwner && (
++        <div className="space-y-2 tz-section">
++          <b>Release a withdrawn recall</b>
++          <div className="flex flex-wrap gap-2">
++            <input className={`${input} w-40`} value={relRef} onChange={(e) => setRelRef(e.target.value)} placeholder="DRAP recall ref" aria-label="Recall ref to release" />
++            <input className={`${input} flex-1`} value={relReason} onChange={(e) => setRelReason(e.target.value)} placeholder="Reason (e.g. DRAP letter withdrawing the recall)" aria-label="Reason for the release" />
++            <PinBox pin={relPin} setPin={setRelPin} />
++            <button className={btnLight} disabled={!relRef.trim() || !relReason.trim() || relPin === ""} onClick={() => void release()}>Release recall</button>
++          </div>
++          <p className="text-xs text-muted">Only when DRAP has withdrawn the recall. Its batches can be sold again (a batch you had on hold stays on hold), and new GRNs of that batch arrive normal. The recall record stays.</p>
++        </div>
++      )}
+       <div className="tz-section">
+         <b>Recall radar</b> <span className="text-xs text-muted">(recalled batches still holding stock: return or write off)</span>
+         <table className="tz-table mt-2">
+-- 
+2.43.0
+

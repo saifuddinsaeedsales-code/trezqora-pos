@@ -91,6 +91,10 @@ export const tm = {
   writeOff: (ownerPin: string, input: { batchId: number; qtyEa: number; reason: string }) => invoke<WriteOffResult>("stock_write_off", { ownerPin, input }),
   recordRecall: (input: RecallInput) => invoke<RecalledBatch[]>("recall_record", { input }),
   radar: () => invoke<RecalledBatch[]>("recall_radar"),
+  /** EA-12: Owner puts a batch on hold (QUARANTINE, never sold) or releases it; Owner PIN + reason, audit-logged in Rust. */
+  holdBatch: (ownerPin: string, batchId: number, reason: string, hold: boolean) => invoke<void>("batch_hold", { ownerPin, batchId, reason, hold }),
+  /** EA-12: Owner releases a DRAP recall that was withdrawn; Owner PIN + reason, audit-logged in Rust. */
+  releaseRecall: (ownerPin: string, recallRef: string, reason: string) => invoke<RecalledBatch[]>("recall_release", { ownerPin, recallRef, reason }),
 };
 
 /**

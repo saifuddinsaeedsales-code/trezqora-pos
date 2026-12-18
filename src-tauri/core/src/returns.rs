@@ -705,3 +705,193 @@ pub fn batches_with_stock(ctx: &CoreContext, u: &AuthUser, medicine_id: i64) -> 
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
+
+// ------------------------------------------------------------------ EA-12: batch hold / release, recall release
+
+/// EA-12: a reason of 1 to 300 characters.
+fn required_reason(reason: &str) -> Result<&str> {
+    let r = reason.trim();
+    if r.is_empty() || r.chars().count() > 300 {
+        return Err(CoreError::Invalid("a reason is required (up to 300 characters)".into()));
+    }
+    Ok(r)
+}
+
+/// EA-12: puts one batch ON HOLD (`QUARANTINE`): FEFO never picks it, so it is never sold, until the Owner releases it.
+/// Owner, reason and Owner PIN (`OWNER_APPROVAL` `BATCH_HOLD`, checked first so a wrong PIN counts); logged as
+/// `BATCH_HELD` (reference `BATCH-<id>`) in the chained audit log. Only an `ACTIVE` batch can be held.
+pub fn hold_batch(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, batch_id: i64, reason: &str, now: &str) -> Result<()> {
+    set_hold(ctx, u, owner_pin, batch_id, reason, true, now)
+}
+
+/// EA-12: RELEASES a held batch (`QUARANTINE` -> `ACTIVE`), same rules as `hold_batch`; logged as `BATCH_RELEASED`.
+pub fn release_batch(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, batch_id: i64, reason: &str, now: &str) -> Result<()> {
+    set_hold(ctx, u, owner_pin, batch_id, reason, false, now)
+}
+
+fn set_hold(ctx: &CoreContext, u: &AuthUser, owner_pin: &str, batch_id: i64, reason: &str, hold: bool, now: &str) -> Result<()> {
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::Inventory, "batch hold and release")?;
+    let reason = required_reason(reason)?;
+    let conn = &ctx.conn;
+    let env = &ctx.env;
+    let (from, to, action, event) = if hold {
+        ("ACTIVE", "QUARANTINE", "BATCH_HOLD", "BATCH_HELD")
+    } else {
+        ("QUARANTINE", "ACTIVE", "BATCH_RELEASE", "BATCH_RELEASED")
+    };
+    let check = |conn: &Connection| -> Result<BatchRow> {
+        let b = batch(conn, batch_id)?;
+        let st: String = conn.query_row("SELECT batch_status FROM stock_batches WHERE id = ?1", params![batch_id], |r| {
+            r.get(0)
+        })?;
+        if st != from {
+            return Err(CoreError::Invalid(match (hold, st.as_str()) {
+                (true, "QUARANTINE") => format!("batch {} is already on hold", b.batch_number),
+                (true, "RECALLED") => format!("batch {} is recalled; it cannot be sold already", b.batch_number),
+                (true, _) => format!("batch {} cannot be put on hold ({st})", b.batch_number),
+                (false, _) => format!("batch {} is not on hold", b.batch_number),
+            }));
+        }
+        Ok(b)
+    };
+    let b = check(conn)?;
+    let reference = format!("BATCH-{batch_id}");
+    // Fail fast before the PIN step; db::posting re-checks inside the transaction.
+    crate::guard::check(conn, now)?;
+    auth::approve_with_owner_pin(conn, env, u.id, owner_pin, action, &reference, now)?;
+    crate::db::posting(
+        conn,
+        env,
+        now,
+        |_| false,
+        || {
+            check(conn)?;
+            conn.execute(
+                "UPDATE stock_batches SET batch_status = ?1 WHERE id = ?2 AND batch_status = ?3",
+                params![to, batch_id, from],
+            )?;
+            audit::log(
+                conn,
+                env,
+                event,
+                Some(u.id),
+                &reference,
+                &format!("batch {} ({} EA): {from} -> {to}. Reason: {reason}", b.batch_number, b.remaining_ea),
+                now,
+            )?;
+            Ok(())
+        },
+    )
+}
+
+/// EA-12: a recall is released once its `DRAP_RECALL_RELEASED` row is in the chained audit log (synced to every
+/// counter). The `batch_recalls` row itself never changes.
+fn recall_released(conn: &Connection, recall_ref: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM audit_log WHERE event_type = 'DRAP_RECALL_RELEASED' AND reference_code = ?1 LIMIT 1",
+            params![recall_ref],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// EA-12: a recall that is not released covers this medicine + batch number (new GRNs of it arrive `RECALLED`).
+pub(crate) fn recall_stands(conn: &Connection, medicine_id: i64, batch_number: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM batch_recalls r WHERE r.medicine_id = ?1 AND r.batch_number = ?2 AND NOT EXISTS (
+                 SELECT 1 FROM audit_log a WHERE a.event_type = 'DRAP_RECALL_RELEASED' AND a.reference_code = r.recall_ref)
+             LIMIT 1",
+            params![medicine_id, batch_number],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// EA-12: releases a DRAP recall that DRAP has withdrawn. Owner, reason and Owner PIN (`OWNER_APPROVAL`
+/// `DRAP_RECALL_RELEASE`); logged as `DRAP_RECALL_RELEASED`. Batches of that medicine + batch number go back to
+/// `ACTIVE`, or to `QUARANTINE` when the Owner had them on hold before the recall, unless another recall of the same
+/// batch still stands. Later GRNs of that batch arrive `ACTIVE`.
+pub fn release_recall(
+    ctx: &CoreContext,
+    u: &AuthUser,
+    owner_pin: &str,
+    recall_ref: &str,
+    reason: &str,
+    now: &str,
+) -> Result<Vec<RecalledBatch>> {
+    perms::owner_write_in(ctx, u, crate::entitlement::Module::Inventory, "DRAP recalls")?;
+    let reason = required_reason(reason)?;
+    let rref = recall_ref.trim();
+    let conn = &ctx.conn;
+    let env = &ctx.env;
+    let check = |conn: &Connection| -> Result<(i64, String)> {
+        let row: (i64, String) = conn
+            .query_row(
+                "SELECT medicine_id, batch_number FROM batch_recalls WHERE recall_ref = ?1",
+                params![rref],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::Invalid(format!("recall {rref} not found")))?;
+        if recall_released(conn, rref)? {
+            return Err(CoreError::Invalid(format!("recall {rref} is already released")));
+        }
+        Ok(row)
+    };
+    check(conn)?;
+    crate::guard::check(conn, now)?;
+    auth::approve_with_owner_pin(conn, env, u.id, owner_pin, "DRAP_RECALL_RELEASE", rref, now)?;
+    crate::db::posting(
+        conn,
+        env,
+        now,
+        |_| false,
+        || {
+            let (med, batch_no) = check(conn)?;
+            audit::log(
+                conn,
+                env,
+                "DRAP_RECALL_RELEASED",
+                Some(u.id),
+                rref,
+                &format!("batch {batch_no}. Reason: {reason}"),
+                now,
+            )?;
+            if recall_stands(conn, med, &batch_no)? {
+                return Ok(()); // another recall of the same batch still stands
+            }
+            let ids: Vec<i64> = {
+                let mut st = conn
+                    .prepare("SELECT id FROM stock_batches WHERE medicine_id = ?1 AND batch_number = ?2 AND batch_status = 'RECALLED'")?;
+                let rows = st.query_map(params![med, batch_no], |r| r.get(0))?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            for id in ids {
+                // A batch the Owner held before the recall goes back on hold, not on sale.
+                let last: Option<String> = conn
+                    .query_row(
+                        "SELECT event_type FROM audit_log WHERE event_type IN ('BATCH_HELD', 'BATCH_RELEASED') AND reference_code = ?1
+                         ORDER BY created_at DESC, id DESC LIMIT 1",
+                        params![format!("BATCH-{id}")],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let to = if last.as_deref() == Some("BATCH_HELD") {
+                    "QUARANTINE"
+                } else {
+                    "ACTIVE"
+                };
+                conn.execute(
+                    "UPDATE stock_batches SET batch_status = ?1 WHERE id = ?2 AND batch_status = 'RECALLED'",
+                    params![to, id],
+                )?;
+            }
+            Ok(())
+        },
+    )?;
+    recall_radar(ctx, u)
+}

@@ -89,6 +89,8 @@ mod tests_ea08_09_shift_control;
 #[cfg(test)]
 mod tests_ea10_supplier_invoice;
 #[cfg(test)]
+mod tests_ea12_batch_hold;
+#[cfg(test)]
 mod tests_ea16_sync_folder;
 #[cfg(test)]
 mod tests_ea18_ct_eq;

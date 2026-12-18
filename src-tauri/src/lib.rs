@@ -105,6 +105,8 @@ pub fn run() {
             commands::stock_write_off,
             commands::recall_record,
             commands::recall_radar,
+            commands::batch_hold,
+            commands::recall_release,
             commands::shift_current,
             commands::shift_open,
             commands::pos_scan,

@@ -511,8 +511,14 @@ fn apply_one(conn: &Connection, meta: &mut Meta, row: &OutRow, from_secondary: b
     let update_cols: Vec<&String> = match table {
         "sales_invoices" => present.iter().copied().filter(|c| c.starts_with("fbr_")).collect(),
         "stock_batches" => {
-            let local: String = conn.query_row("SELECT batch_status FROM stock_batches WHERE id = ?1", params![id], |r| r.get(0))?;
-            if local == "RECALLED" {
+            let (local, med, batch_no): (String, i64, String) = conn.query_row(
+                "SELECT batch_status, medicine_id, batch_number FROM stock_batches WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            // A recall here is never undone by another counter, unless that recall was released (EA-12: the
+            // release reaches this counter in the synced audit log before the batch update).
+            if local == "RECALLED" && crate::returns::recall_stands(conn, med, &batch_no)? {
                 return Ok(false);
             }
             present.iter().copied().filter(|c| *c == "batch_status").collect()

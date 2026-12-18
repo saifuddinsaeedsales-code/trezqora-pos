@@ -423,6 +423,17 @@ function WriteOff({ onError }: ErrProps) {
     [reason.trim() === "", "Enter a reason."],
     [pin === "", "Enter the Owner PIN."],
   ]);
+  // EA-12: hold (never sold) or release the chosen batch; reason and Owner PIN as for a write-off.
+  const holdOk = !!b && (b.batchStatus === "ACTIVE" || b.batchStatus === "QUARANTINE") && reason.trim() !== "" && pin !== "";
+  async function setHold(hold: boolean) {
+    if (!b) return;
+    try {
+      await tm.holdBatch(pin, b.batchId, reason.trim(), hold);
+      setNote(hold ? `Batch ${b.batchNumber} is on hold: it is not sold until you release it.` : `Batch ${b.batchNumber} is released and can be sold again.`);
+      setPin(""); setReason(""); onError("");
+      if (med) setBatches(await tm.batches(med.id));
+    } catch (e) { setPin(""); onError(message(e)); }
+  }
   async function post() {
     try {
       const r = await tm.writeOff(pin, { batchId, qtyEa: n, reason });
@@ -450,6 +461,9 @@ function WriteOff({ onError }: ErrProps) {
             <button className={btn} disabled={!ok} onClick={() => void post()}>Write off</button>
             <Why text={why} />
           </div>
+          {b && b.batchStatus === "ACTIVE" && <button className={btnLight} disabled={!holdOk} onClick={() => void setHold(true)}>Hold batch (never sold)</button>}
+          {b && b.batchStatus === "QUARANTINE" && <button className={btnLight} disabled={!holdOk} onClick={() => void setHold(false)}>Release hold</button>}
+          {b && (b.batchStatus === "ACTIVE" || b.batchStatus === "QUARANTINE") && <p className="text-xs text-muted">Hold or release uses the reason and Owner PIN above; no quantity is needed. A held batch stays in stock and in reports.</p>}
         </>
       )}
       {note && <p className="tz-alert tz-alert-ok">{note}</p>}
@@ -463,7 +477,11 @@ function Recall({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
   const [ref, setRef] = useState("");
   const [batch, setBatch] = useState("");
   const [reason, setReason] = useState("");
-  useUnsaved("recall", med !== null || [ref, batch, reason].some((v) => v.trim() !== ""));
+  // EA-12: release of a withdrawn recall.
+  const [relRef, setRelRef] = useState("");
+  const [relReason, setRelReason] = useState("");
+  const [relPin, setRelPin] = useState("");
+  useUnsaved("recall", med !== null || [ref, batch, reason, relRef, relReason].some((v) => v.trim() !== ""));
   const load = useCallback(() => tm.radar().then(setRadar).catch((e) => onError(message(e))), [onError]);
   useEffect(() => { void load(); }, [load]);
   async function record() {
@@ -472,6 +490,12 @@ function Recall({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
       await tm.recordRecall({ recallRef: ref.trim(), medicineId: med.id, batchNumber: batch.trim(), reason: reason.trim() });
       setRef(""); setBatch(""); setReason(""); setMed(null); onError(""); await load();
     } catch (e) { onError(message(e)); }
+  }
+  async function release() {
+    try {
+      setRadar(await tm.releaseRecall(relPin, relRef.trim(), relReason.trim()));
+      setRelRef(""); setRelReason(""); setRelPin(""); onError("");
+    } catch (e) { setRelPin(""); onError(message(e)); }
   }
   return (
     <div className="space-y-3 text-sm">
@@ -487,6 +511,18 @@ function Recall({ isOwner, onError }: { isOwner: boolean } & ErrProps) {
             <button className={btn} disabled={!med || !ref.trim() || !batch.trim() || !reason.trim()} onClick={() => void record()}>Record recall</button>
           </div>
           <p className="text-xs text-muted">Matching batches in stock are blocked from sale now. Future GRNs of that batch arrive blocked too.</p>
+        </div>
+      )}
+      {isOwner && (
+        <div className="space-y-2 tz-section">
+          <b>Release a withdrawn recall</b>
+          <div className="flex flex-wrap gap-2">
+            <input className={`${input} w-40`} value={relRef} onChange={(e) => setRelRef(e.target.value)} placeholder="DRAP recall ref" aria-label="Recall ref to release" />
+            <input className={`${input} flex-1`} value={relReason} onChange={(e) => setRelReason(e.target.value)} placeholder="Reason (e.g. DRAP letter withdrawing the recall)" aria-label="Reason for the release" />
+            <PinBox pin={relPin} setPin={setRelPin} />
+            <button className={btnLight} disabled={!relRef.trim() || !relReason.trim() || relPin === ""} onClick={() => void release()}>Release recall</button>
+          </div>
+          <p className="text-xs text-muted">Only when DRAP has withdrawn the recall. Its batches can be sold again (a batch you had on hold stays on hold), and new GRNs of that batch arrive normal. The recall record stays.</p>
         </div>
       )}
       <div className="tz-section">

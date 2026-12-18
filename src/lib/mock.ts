@@ -601,6 +601,22 @@ const handlers: Record<string, (a: Args) => unknown> = {
   grn_get: (a) => grnView(GRNS.find((g) => g.grnNumber === String(a.number ?? "").trim().toUpperCase()) ?? fail(`GRN ${String(a.number)} not found`)),
   claims_list: () => [],
   recall_radar: () => [],
+  // EA-12: like Rust `returns::hold_batch` / `release_batch` / `release_recall` (Owner, reason, Owner PIN).
+  batch_hold: (a) => {
+    ownerOnly();
+    if (String(a.reason ?? "").trim() === "") fail("a reason is required (up to 300 characters)");
+    const b = BATCHES.find((x) => x.id === Number(a.batchId)) ?? fail("batch not found");
+    const [from, to] = a.hold ? ["ACTIVE", "QUARANTINE"] : ["QUARANTINE", "ACTIVE"];
+    if (b.status !== from) fail(a.hold ? (b.status === "QUARANTINE" ? `batch ${b.batchNumber} is already on hold` : `batch ${b.batchNumber} cannot be put on hold (${b.status})`) : `batch ${b.batchNumber} is not on hold`);
+    checkPin(a.ownerPin);
+    b.status = to;
+    return null;
+  },
+  recall_release: (a) => {
+    ownerOnly();
+    if (String(a.reason ?? "").trim() === "") fail("a reason is required (up to 300 characters)");
+    fail(`recall ${String(a.recallRef ?? "").trim()} not found (the DEMO has no recalls)`);
+  },
   stock_batches: (a) => BATCHES.filter((b) => b.medicineId === Number(a.medicineId) && b.remainingEa > 0).map((b) => ({ batchId: b.id, batchNumber: b.batchNumber, expiryDate: b.expiryDate, isFoc: b.isFoc, batchStatus: b.status, remainingEa: b.remainingEa, costPerEaPaisa: b.costPerEaPaisa, grnNumber: b.grnNumber })),
 
   // TS01
