@@ -1,7 +1,12 @@
-# EA-01 plan: Windows DPAPI protection for the database key (PLAN ONLY, no code yet)
+# EA-01 plan: Windows DPAPI protection for the database key
 
-Batch B item 10. The Owner must approve this plan before any code is written.
-Status: waiting for the Owner. Nothing in the app changes with this document.
+Batch B item 10. Status: APPROVED by the Owner (26 Dec 2026) and implemented on branch `claude/ea01-dpapi`.
+Owner answers to section 10:
+1. DPAPI scope: the current Windows user only.
+2. A Windows sign-in password is required on every shop PC (Windows test checklist); BitLocker is recommended, not required.
+3. The `KEY_LOCKED` start-up screen "Enter your recovery code" is approved (same PC, no licence key needed).
+4. Rollback: the previous app version + the recovery code + the existing licence key is enough; no extra Owner-PIN action.
+5. The feature flag `Win32_Security_Cryptography` on the already-approved `windows` crate is approved. No new crate.
 
 ## 1. What is wrong today (EA-01, HIGH)
 

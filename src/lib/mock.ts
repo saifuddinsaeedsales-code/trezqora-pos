@@ -532,6 +532,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     licenseDaysLeft: 99, clockState: "OK", postingAllowed: true, user: current ? pub(current) : null, locked: current ? locked : false, counterCode: "C1",
     entitlements: previewEntitlements(),
     shopTimezone: demoSettings.timezone,
+    keyProtection: "WINDOWS_USER",
   }),
   login: (a) => {
     const u = USERS.find((x) => x.username === String(a.username ?? "").trim().toLowerCase());
@@ -1008,6 +1009,7 @@ Object.assign(handlers, {
   unlock_clock: () => fail("DEMO DATA preview: the clock is never locked here."),
   reset_owner_pin: () => fail("DEMO DATA preview: a vendor token is needed; none exists here."),
   rehost_installation: () => fail("rehosting is only available when this computer does not match the installation"),
+  unlock_key_with_recovery_code: () => fail("the recovery code is only asked for here when this Windows user cannot open the database key"),
   cust_set_limit: (a: Args) => {
     ownerOnly();
     const c = CUSTOMERS.find((x) => x.id === Number(a.id)) ?? fail("customer not found");
