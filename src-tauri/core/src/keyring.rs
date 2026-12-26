@@ -3,6 +3,7 @@
 //! Hardware wraps exist per usable part PAIR, so any 2 matching parts (of board/CPU/disk) unwrap the key.
 use crate::crypto::{hkdf32, open, random_bytes, seal};
 use crate::db::DbKey;
+use crate::keyprotect::KeyProtector;
 use crate::machine::MachineId;
 use crate::{CoreError, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -22,9 +23,17 @@ struct Wrap {
 pub struct Keyring {
     v: u8,
     salt: String,
+    /// v1: the hardware wraps. v2 (EA-01): always empty; the wraps are inside `hw_dpapi`.
     hw: Vec<Wrap>,
     recovery: String,
+    /// EA-01 (v2): the hardware wraps, locked for the current Windows user (DPAPI). Older versions ignore this field,
+    /// find no hardware wrap and send the Owner to their rehost screen (recovery code + licence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hw_dpapi: Option<String>,
 }
+
+/// EA-01: the Windows lock's entropy: a fixed label plus this keyring's random salt.
+const DPAPI_LABEL: &[u8] = b"TREZQORA_KEY_V2";
 
 /// EA-05: the previous good keyring, next to `keyring.json`.
 pub fn bak_path(path: &Path) -> std::path::PathBuf {
@@ -89,6 +98,7 @@ impl Keyring {
             salt: STANDARD.encode(salt),
             hw: Vec::new(),
             recovery: String::new(),
+            hw_dpapi: None,
         };
         let rk = recovery_key(&code, &salt)?;
         kr.recovery = STANDARD.encode(seal(&rk, b"TZ-RECOVERY", master.as_slice())?);
@@ -102,8 +112,7 @@ impl Keyring {
             .map_err(|_| CoreError::Crypto("keyring is damaged".into()))
     }
 
-    /// Replaces the hardware wraps with ones for the current machine (rehost or part replacement).
-    pub fn rewrap_hw(&mut self, machine: &MachineId, master: &[u8; 32]) -> Result<()> {
+    fn wraps_for(&self, machine: &MachineId, master: &[u8; 32]) -> Result<Vec<Wrap>> {
         let salt = self.salt_bytes()?;
         let mut wraps = Vec::new();
         for pair in machine.usable_pairs() {
@@ -118,20 +127,92 @@ impl Keyring {
                 "this computer exposes fewer than 2 usable hardware identifiers".into(),
             ));
         }
-        self.hw = wraps;
+        Ok(wraps)
+    }
+
+    fn entropy(&self) -> Result<Vec<u8>> {
+        let mut e = DPAPI_LABEL.to_vec();
+        e.extend_from_slice(&self.salt_bytes()?);
+        Ok(e)
+    }
+
+    /// Replaces the hardware wraps with ones for the current machine (rehost or part replacement). The result is
+    /// hardware-only (`v: 1`); `seal_hw` / `try_seal` lock it for the Windows user.
+    pub fn rewrap_hw(&mut self, machine: &MachineId, master: &[u8; 32]) -> Result<()> {
+        self.hw = self.wraps_for(machine, master)?;
+        self.hw_dpapi = None;
+        self.v = 1;
         Ok(())
     }
 
+    /// EA-01: fresh hardware wraps for this machine, locked for the Windows user by `p` (`v: 2`, no hardware-only
+    /// wrap is kept). With a protector that has no lock (`NoProtector`) this is `rewrap_hw`.
+    pub fn seal_hw(&mut self, machine: &MachineId, master: &[u8; 32], p: &dyn KeyProtector) -> Result<()> {
+        if p.scheme().is_none() {
+            return self.rewrap_hw(machine, master);
+        }
+        let wraps = Zeroizing::new(serde_json::to_vec(&self.wraps_for(machine, master)?)?);
+        let locked = p.protect(&wraps, &self.entropy()?)?;
+        self.hw = Vec::new();
+        self.hw_dpapi = Some(STANDARD.encode(locked));
+        self.v = 2;
+        Ok(())
+    }
+
+    /// EA-01: locks the key for the Windows user only after a round trip in memory opened the same key with this
+    /// machine; otherwise leaves the keyring as it was (hardware-only, the next start tries again). True when locked.
+    pub fn try_seal(&mut self, machine: &MachineId, master: &[u8; 32], p: &dyn KeyProtector) -> bool {
+        if p.scheme().is_none() {
+            return false;
+        }
+        let mut candidate = self.clone();
+        let ok = candidate.seal_hw(machine, master, p).is_ok()
+            && candidate
+                .unwrap_hw_with(machine, p)
+                .is_ok_and(|(k, _)| k.as_slice() == master.as_slice());
+        if ok {
+            *self = candidate;
+        }
+        ok
+    }
+
+    /// True when the hardware wraps are locked for a Windows user (v2).
+    pub fn is_protected(&self) -> bool {
+        self.hw_dpapi.is_some()
+    }
+
     /// Returns (master key, fully_matched). `fully_matched` is false when some usable pairs failed, meaning a
-    /// part changed and the wraps should be refreshed with `rewrap_hw`.
+    /// part changed and the wraps should be refreshed with `rewrap_hw`. Reads only the hardware-only wraps (v1);
+    /// a v2 keyring has none here, so this gives `HardwareMismatch` (what older versions see).
     pub fn unwrap_hw(&self, machine: &MachineId) -> Result<(DbKey, bool)> {
+        self.unwrap_wraps(&self.hw, machine)
+    }
+
+    /// EA-01: like `unwrap_hw`, but a v2 keyring is first unlocked for the Windows user by `p`. When that fails
+    /// (another Windows user, Windows reinstalled, a build without the lock) the answer is `KeyLocked`.
+    pub fn unwrap_hw_with(&self, machine: &MachineId, p: &dyn KeyProtector) -> Result<(DbKey, bool)> {
+        let Some(locked) = &self.hw_dpapi else {
+            return self.unwrap_hw(machine);
+        };
+        if p.scheme().is_none() {
+            return Err(CoreError::KeyLocked);
+        }
+        let locked = STANDARD
+            .decode(locked)
+            .map_err(|_| CoreError::Crypto("keyring is damaged".into()))?;
+        let wraps = Zeroizing::new(p.unprotect(&locked, &self.entropy()?).map_err(|_| CoreError::KeyLocked)?);
+        let wraps: Vec<Wrap> = serde_json::from_slice(&wraps).map_err(|_| CoreError::Crypto("keyring is damaged".into()))?;
+        self.unwrap_wraps(&wraps, machine)
+    }
+
+    fn unwrap_wraps(&self, wraps: &[Wrap], machine: &MachineId) -> Result<(DbKey, bool)> {
         let salt = self.salt_bytes()?;
         let pairs = machine.usable_pairs();
         let mut found: Option<DbKey> = None;
         let mut ok = 0;
         for pair in &pairs {
             let name = format!("{}{}", pair.0, pair.1);
-            if let Some(w) = self.hw.iter().find(|w| w.pair == name) {
+            if let Some(w) = wraps.iter().find(|w| w.pair == name) {
                 let sealed = STANDARD
                     .decode(&w.sealed)
                     .map_err(|_| CoreError::Crypto("keyring is damaged".into()))?;
@@ -144,9 +225,16 @@ impl Keyring {
             }
         }
         match found {
-            Some(k) => Ok((k, ok == pairs.len() && pairs.len() == self.hw.len())),
+            Some(k) => Ok((k, ok == pairs.len() && pairs.len() == wraps.len())),
             None => Err(CoreError::HardwareMismatch),
         }
+    }
+
+    /// EA-01: `create`, then locked for the Windows user by `p` when the in-memory round trip works (else v1).
+    pub fn create_with(machine: &MachineId, p: &dyn KeyProtector) -> Result<(Keyring, DbKey, String)> {
+        let (mut kr, master, code) = Keyring::create(machine)?;
+        kr.try_seal(machine, &master, p);
+        Ok((kr, master, code))
     }
 
     pub fn unwrap_recovery(&self, code: &str) -> Result<DbKey> {
@@ -161,12 +249,14 @@ impl Keyring {
     }
 
     /// Copy without hardware wraps: this is what travels inside `.trezbackup` files.
+    /// EA-01: always the v1 format with no Windows lock, so backup files keep the same layout for every version.
     pub fn recovery_only(&self) -> Keyring {
         Keyring {
-            v: self.v,
+            v: 1,
             salt: self.salt.clone(),
             hw: Vec::new(),
             recovery: self.recovery.clone(),
+            hw_dpapi: None,
         }
     }
 
@@ -186,6 +276,21 @@ impl Keyring {
             None => {}
         }
         crate::util::write_durable(path, &path.with_extension("json.tmp"), &bytes)
+    }
+
+    /// EA-01 (plan section 4, steps 3 and 4): writes only `keyring.json` (flushed before the rename); the `.bak`
+    /// is left as it is.
+    pub fn write_main(&self, path: &Path) -> Result<()> {
+        crate::util::write_durable(path, &path.with_extension("json.tmp"), &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// EA-01: writes only `keyring.json.bak`, as a copy of this keyring.
+    pub fn write_bak(&self, path: &Path) -> Result<()> {
+        crate::util::write_durable(
+            &bak_path(path),
+            &path.with_extension("json.bak.tmp"),
+            &serde_json::to_vec_pretty(self)?,
+        )
     }
 
     /// Reads `keyring.json`; when it is missing or damaged, the `keyring.json.bak` copy (EA-05).

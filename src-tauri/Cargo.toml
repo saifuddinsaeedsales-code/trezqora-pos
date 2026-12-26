@@ -26,9 +26,10 @@ trezqora-core = { path = "core" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
 
-# Blueprint 1.10 approved crate; here only to bring the already-open window forward (single instance).
+# Blueprint 1.10 approved crate: brings the already-open window forward (single instance) and, EA-01 (Owner
+# approved 26 Dec 2026), locks the database key for the current Windows user (DPAPI, Win32_Security_Cryptography).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Security_Cryptography"] }
 
 [profile.release]
 lto = "thin"

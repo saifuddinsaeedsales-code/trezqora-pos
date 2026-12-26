@@ -28,6 +28,7 @@ export default function SettingsTab({ onError, onOk }: P) {
   const [probes, setProbes] = useState<Probe[]>([]);
   const [busy, setBusy] = useState("");
   const ent = useApp((x) => x.status?.entitlements ?? null);
+  const keyProtection = useApp((x) => x.status?.keyProtection ?? null);
 
   const load = useCallback(() => {
     settingsApi.get().then((v) => { setView(v); setHw(v.hardware); setBk(v.backup); setFbr(v.fbrPosId); setTzv(v.timezone); setRetLimit(formatPaisa(v.supplierReturnPinAbovePaisa)); }).catch((e) => onError(message(e)));
@@ -181,8 +182,9 @@ export default function SettingsTab({ onError, onOk }: P) {
 
       <div className="tz-section text-xs">
         <b className="text-sm">How your data is protected</b>
-        <p className="mt-1">The database is encrypted (AES-256). Its key is kept on this PC, locked to this PC's hardware identity, so the files do not open on another computer and a copied backup is useless without your recovery code.</p>
-        <p className="mt-1">This protects against theft of files and backups, not against someone who can use this PC while you are signed in or who has administrator access to it. The hardware identity is an identifier, not a secret password. Keep the recovery code in a safe place, lock the counter (Ctrl+L) when you step away, and keep an off-site backup.</p>
+        <p className="mt-1">The database is encrypted (AES-256). Its key is kept on this PC, locked to this PC's hardware identity and to this Windows user (Windows data protection), so the files do not open on another computer or for another Windows user, and a copied backup is useless without your recovery code.</p>
+        {keyProtection === "HARDWARE_ONLY" && <p role="status" className="mt-1 text-danger">The key is locked to this PC's hardware only for now. TREZQORA will lock it to this Windows user at the next start.</p>}
+        <p className="mt-1">This protects against theft of files and backups, not against someone who can use this PC while you are signed in or who has administrator access to it. Give this Windows user a sign-in password (required); BitLocker drive encryption is recommended. If Windows is reinstalled, TREZQORA asks once for your recovery code. Keep the recovery code in a safe place, lock the counter (Ctrl+L) when you step away, and keep an off-site backup.</p>
       </div>
     </div>
   );

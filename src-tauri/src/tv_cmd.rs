@@ -242,7 +242,15 @@ pub async fn tv_restore_check(state: State<'_, AppState>, path: String, recovery
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     let sha = restore::recorded_sha(&ctx.conn, &name).map_err(err)?;
-    restore::check_backup(&ctx.paths, Path::new(&path), &recovery_code, sha.as_deref(), &SystemProbe).map_err(err)
+    restore::check_backup_with(
+        &ctx.paths,
+        Path::new(&path),
+        &recovery_code,
+        sha.as_deref(),
+        &SystemProbe,
+        crate::dpapi::protector(),
+    )
+    .map_err(err)
 }
 
 /// 1-Click Disaster Recovery from TV01: Owner PIN, full check, then switch and reopen. A backup that would remove
@@ -267,7 +275,15 @@ pub async fn tv_restore(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         let sha = restore::recorded_sha(&ctx.conn, &name).map_err(err)?;
-        let dry = restore::check_backup(&ctx.paths, Path::new(&path), &recovery_code, sha.as_deref(), &SystemProbe).map_err(err)?;
+        let dry = restore::check_backup_with(
+            &ctx.paths,
+            Path::new(&path),
+            &recovery_code,
+            sha.as_deref(),
+            &SystemProbe,
+            crate::dpapi::protector(),
+        )
+        .map_err(err)?;
         // Only the rollback check may be overridden, and only with the explicit flag.
         let blocking = dry
             .checks
@@ -285,12 +301,13 @@ pub async fn tv_restore(
     g.session.logout();
     g.ctx = None; // close the database before its file is switched
     let paths = g.paths.clone();
-    let r = restore::restore(
+    let r = restore::restore_with(
         &paths,
         Path::new(&path),
         &recovery_code,
         sha.as_deref(),
         &SystemProbe,
+        crate::dpapi::protector(),
         &g.clock,
         accept_rollback.then_some(&approval),
     );
@@ -309,7 +326,15 @@ pub async fn restore_from_backup(state: State<'_, AppState>, path: String, recov
     }
     g.ctx = None;
     let paths = g.paths.clone();
-    let r = restore::restore_from_backup(&paths, Path::new(&path), &recovery_code, &SystemProbe, &g.clock).map_err(err)?;
+    let r = restore::restore_from_backup_with(
+        &paths,
+        Path::new(&path),
+        &recovery_code,
+        &SystemProbe,
+        crate::dpapi::protector(),
+        &g.clock,
+    )
+    .map_err(err)?;
     g.boot = Boot::NotBooted;
     ensure_boot(&mut g);
     Ok(r)
@@ -516,7 +541,7 @@ pub async fn join_shop(app: AppHandle, state: State<'_, AppState>, input: JoinSh
     let (recovery_code, machine_id, counter_code) = {
         let mut g = lock(&state)?;
         let pk = license::vendor_public_key().map_err(|e| e.to_string())?;
-        let (ctx, res) = app::join_setup(
+        let (ctx, res) = app::join_setup_with(
             &g.paths,
             &JoinInput {
                 license_key: input.license_key.clone(),
@@ -524,6 +549,7 @@ pub async fn join_shop(app: AppHandle, state: State<'_, AppState>, input: JoinSh
             },
             &grant,
             &SystemProbe,
+            crate::dpapi::protector(),
             &pk,
             &g.clock,
         )

@@ -15,6 +15,8 @@ pub enum Boot {
     NotSetup,
     Ready,
     HardwareMismatch,
+    /// EA-01: this Windows user cannot open the database key; the recovery code opens it (`unlock_key`).
+    KeyLocked,
     Failed(String),
 }
 
@@ -120,7 +122,8 @@ fn ensure_boot_with(g: &mut Inner, probe: &dyn HardwareProbe) {
             return;
         }
     };
-    let (ctx, boot) = boot_result(app::open_app(&g.paths, &probe, &pk, &g.clock));
+    // EA-01: the key is locked for the current Windows user (DPAPI); an older hardware-only keyring is upgraded here.
+    let (ctx, boot) = boot_result(app::open_app_with(&g.paths, &probe, crate::dpapi::protector(), &pk, &g.clock));
     g.ctx = ctx;
     g.boot = boot;
 }
@@ -133,6 +136,7 @@ fn boot_result(r: Result<CoreContext, CoreError>) -> (Option<CoreContext>, Boot)
     match r {
         Ok(ctx) => (Some(ctx), Boot::Ready),
         Err(CoreError::HardwareMismatch) | Err(CoreError::License(LicenseError::WrongMachine)) => (None, Boot::HardwareMismatch),
+        Err(CoreError::KeyLocked) => (None, Boot::KeyLocked),
         Err(e) => (None, Boot::Failed(e.to_string())),
     }
 }
@@ -201,6 +205,12 @@ mod tests {
             assert!(ctx.is_none());
             assert!(matches!(boot, Boot::Failed(_)), "{boot:?}");
         }
+    }
+
+    /// EA-01: a key this Windows user cannot open goes to the recovery-code screen, not to rehost or a dead end.
+    #[test]
+    fn a_locked_key_goes_to_the_recovery_code_screen() {
+        assert_eq!(boot_result(Err(CoreError::KeyLocked)).1, Boot::KeyLocked);
     }
 
     #[test]

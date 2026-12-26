@@ -2,6 +2,7 @@
 //! Every command re-checks the session on the Rust side; the UI is never trusted.
 mod backup_worker;
 mod commands;
+mod dpapi;
 mod lan_net;
 mod os;
 mod settings_cmd;
@@ -9,6 +10,8 @@ mod single_instance;
 mod state;
 mod tv_cmd;
 
+#[cfg(test)]
+mod tests_ea01_wiring;
 #[cfg(test)]
 mod tests_ea17_perm;
 
@@ -63,6 +66,7 @@ pub fn run() {
             commands::pin_lock_alerts_ack,
             commands::apply_renewal,
             commands::rehost_installation,
+            commands::unlock_key_with_recovery_code,
             commands::td_search,
             commands::td_get_medicine,
             commands::td_create_medicine,

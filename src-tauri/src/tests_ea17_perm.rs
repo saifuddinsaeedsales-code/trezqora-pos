@@ -21,7 +21,7 @@ const SOURCES: [(&str, &str); 3] = [
 const GUARDS: [&str; 3] = ["td_ctx(", "require_user(", "require_owner("];
 
 /// Commands that run before sign-in or outside a session, each gated another way (reviewed for EA-17).
-const PRE_LOGIN: [(&str, &str); 13] = [
+const PRE_LOGIN: [(&str, &str); 14] = [
     ("app_status", "read-only boot status, no records"),
     (
         "run_wizard",
@@ -37,6 +37,10 @@ const PRE_LOGIN: [(&str, &str); 13] = [
     (
         "rehost_installation",
         "only when boot is HardwareMismatch; needs a vendor-signed token",
+    ),
+    (
+        "unlock_key_with_recovery_code",
+        "only when boot is KeyLocked; needs the Owner recovery code",
     ),
     (
         "restore_from_backup",

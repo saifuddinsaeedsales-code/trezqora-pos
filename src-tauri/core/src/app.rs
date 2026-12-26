@@ -9,6 +9,7 @@ use crate::crypto::{hkdf32, open, random_bytes, seal};
 use crate::db::{self, DbKey};
 use crate::entitlement::{self, Module};
 use crate::index::MedicineIndex;
+use crate::keyprotect::{KeyProtector, NoProtector};
 use crate::keyring::Keyring;
 use crate::license::{self, LicenseInfo, LicenseState};
 use crate::machine::{HardwareProbe, MachineId};
@@ -131,6 +132,8 @@ pub struct AppStatus {
     pub entitlements: entitlement::EntitlementView,
     /// The shop timezone (Settings, Owner-PIN controlled): every time shown to the user is cut in it.
     pub shop_timezone: String,
+    /// EA-01: `WINDOWS_USER` when the key is also locked with DPAPI for this Windows user, else `HARDWARE_ONLY`.
+    pub key_protection: String,
 }
 
 /// Everything the running app needs. Holds secrets in memory only as long as the process runs.
@@ -217,11 +220,24 @@ fn require(cond: bool, msg: &str) -> Result<()> {
     }
 }
 
-/// First-Time Wizard (30 s): license, pharmacy, counter C1, chain secret, Owner account, printer, backup paths.
+/// First-Time Wizard with no Windows lock on the key (tests and non-Windows builds); see `first_time_setup_with`.
 pub fn first_time_setup(
     paths: &AppPaths,
     input: &SetupInput,
     probe: &dyn HardwareProbe,
+    pk: &VerifyingKey,
+    clock: &dyn Clock,
+) -> Result<(CoreContext, SetupResult)> {
+    first_time_setup_with(paths, input, probe, &NoProtector, pk, clock)
+}
+
+/// First-Time Wizard (30 s): license, pharmacy, counter C1, chain secret, Owner account, printer, backup paths.
+/// EA-01: the key is locked for the current Windows user by `protector` (no hardware-only copy is written).
+pub fn first_time_setup_with(
+    paths: &AppPaths,
+    input: &SetupInput,
+    probe: &dyn HardwareProbe,
+    protector: &dyn KeyProtector,
     pk: &VerifyingKey,
     clock: &dyn Clock,
 ) -> Result<(CoreContext, SetupResult)> {
@@ -256,7 +272,7 @@ pub fn first_time_setup(
     }
 
     std::fs::create_dir_all(&paths.data_dir)?;
-    let (keyring, master, recovery_code) = Keyring::create(&machine)?;
+    let (keyring, master, recovery_code) = Keyring::create_with(&machine, protector)?;
     let chain_secret = Zeroizing::new(random_bytes::<32>());
 
     let result = (|| -> Result<Connection> {
@@ -376,13 +392,27 @@ pub struct JoinInput {
     pub counter_name: String,
 }
 
-/// Sets up this computer as a secondary counter from a pairing grant (Blueprint 1.7). The DB gets its own random
-/// master key and recovery code; users, medicines and settings arrive with the first sync.
+/// `join_setup_with` with no Windows lock on the key (tests and non-Windows builds).
 pub fn join_setup(
     paths: &AppPaths,
     input: &JoinInput,
     grant: &crate::lan::JoinGrant,
     probe: &dyn HardwareProbe,
+    pk: &VerifyingKey,
+    clock: &dyn Clock,
+) -> Result<(CoreContext, SetupResult)> {
+    join_setup_with(paths, input, grant, probe, &NoProtector, pk, clock)
+}
+
+/// Sets up this computer as a secondary counter from a pairing grant (Blueprint 1.7). The DB gets its own random
+/// master key and recovery code; users, medicines and settings arrive with the first sync. EA-01: the key is locked
+/// for the current Windows user by `protector`.
+pub fn join_setup_with(
+    paths: &AppPaths,
+    input: &JoinInput,
+    grant: &crate::lan::JoinGrant,
+    probe: &dyn HardwareProbe,
+    protector: &dyn KeyProtector,
     pk: &VerifyingKey,
     clock: &dyn Clock,
 ) -> Result<(CoreContext, SetupResult)> {
@@ -409,7 +439,7 @@ pub fn join_setup(
     let chain_secret = grant.chain_master_secret()?;
     let lan_secret = grant.lan_shared_secret()?;
     std::fs::create_dir_all(&paths.data_dir)?;
-    let (keyring, master, recovery_code) = Keyring::create(&machine)?;
+    let (keyring, master, recovery_code) = Keyring::create_with(&machine, protector)?;
     let env = || Env {
         chain_key: ChainKey::derive(&chain_secret),
         counter_id: grant.counter_id,
@@ -513,16 +543,104 @@ pub fn join_setup(
     ))
 }
 
-/// Normal boot. `Err(HardwareMismatch)` means this is a different computer: use `rehost` with the recovery code.
+/// `open_app_with` with no Windows lock (tests and non-Windows builds): a locked keyring gives `KeyLocked`.
 pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, clock: &dyn Clock) -> Result<CoreContext> {
+    open_app_with(paths, probe, &NoProtector, pk, clock)
+}
+
+/// EA-01 audit event: an existing installation's key was locked for the current Windows user (no key data logged).
+pub const KEY_PROTECTION_UPGRADED_EVENT: &str = "KEY_PROTECTION_UPGRADED";
+/// EA-01 audit event: a key this Windows user could not open was opened with the recovery code and locked again.
+pub const KEY_UNLOCKED_EVENT: &str = "KEY_UNLOCKED_WITH_RECOVERY_CODE";
+
+/// EA-01 (plan section 4, steps 2 to 4): locks `kr` (which holds this PC's hardware-only wraps) for the Windows user.
+/// Built and tested in memory; written to `keyring.json` only; read back from disk, where it must open the same key
+/// with this machine and Windows user; only then `keyring.json.bak` is replaced. Any failure before the read-back
+/// passes puts `keyring.json` back to the bytes it had before and leaves `kr` unchanged; the caller decides what to
+/// keep, and the next start tries again. A failed `.bak` write after a good read-back is repaired at the next start.
+/// Returns the protection's name when the key is now locked.
+fn lock_for_windows_user(
+    path: &Path,
+    kr: &mut Keyring,
+    machine: &MachineId,
+    master: &[u8; 32],
+    protector: &dyn KeyProtector,
+) -> Option<&'static str> {
+    let scheme = protector.scheme()?;
+    let mut candidate = kr.clone();
+    if !candidate.try_seal(machine, master, protector) {
+        return None; // step 2 failed: nothing was written
+    }
+    let before = std::fs::read(path).ok();
+    if candidate.write_main(path).is_err() {
+        // step 3 failed: `write_durable` replaces the file only after a complete, flushed write
+        return None;
+    }
+    let read_back = Keyring::from_bytes(&std::fs::read(path).unwrap_or_default())
+        .and_then(|k| k.unwrap_hw_with(machine, protector))
+        .is_ok_and(|(k, _)| k.as_slice() == master.as_slice());
+    if !read_back {
+        // step 4 failed: keyring.json goes back to what it was; the `.bak` was never touched
+        let _ = match &before {
+            Some(b) => crate::util::write_durable(path, &path.with_extension("json.tmp"), b),
+            None => std::fs::remove_file(path).map_err(CoreError::from),
+        };
+        return None;
+    }
+    let _ = candidate.write_bak(path);
+    *kr = candidate;
+    Some(scheme)
+}
+
+/// EA-01: a locked `keyring.json` with a hardware-only `.bak` (its replacement failed last time) gets the `.bak`
+/// replaced now. Best effort: the next start tries again.
+fn repair_bak(path: &Path, kr: &Keyring) {
+    let bak = crate::keyring::bak_path(path);
+    if let Ok(b) = std::fs::read(&bak) {
+        if Keyring::from_bytes(&b).is_ok_and(|old| !old.is_protected()) {
+            let _ = kr.write_bak(path);
+        }
+    }
+}
+
+/// Normal boot. `Err(HardwareMismatch)` means this is a different computer: use `rehost` with the recovery code.
+/// EA-01: `Err(KeyLocked)` means this Windows user cannot open the key: use `unlock_key` with the recovery code.
+/// A hardware-only keyring (an installation from before EA-01) is locked for this Windows user here, once.
+pub fn open_app_with(
+    paths: &AppPaths,
+    probe: &dyn HardwareProbe,
+    protector: &dyn KeyProtector,
+    pk: &VerifyingKey,
+    clock: &dyn Clock,
+) -> Result<CoreContext> {
     require(is_initialized(paths), "TREZQORA is not set up on this computer")?;
     let now = clock.now_utc();
     let machine = MachineId::from_parts(&probe.probe());
-    let mut keyring = Keyring::load(&paths.keyring_path())?;
-    let (master, fully_matched) = keyring.unwrap_hw(&machine)?;
-    if !fully_matched {
-        keyring.rewrap_hw(&machine, &master)?; // a hardware part changed: refresh wraps so future boots stay fast
-        keyring.save(&paths.keyring_path())?;
+    let kr_path = paths.keyring_path();
+    let mut keyring = Keyring::load(&kr_path)?;
+    let (master, fully_matched) = keyring.unwrap_hw_with(&machine, protector)?;
+    let was_locked = keyring.is_protected();
+    let mut upgraded = None;
+    if !fully_matched || !was_locked {
+        let mut fresh = keyring.clone();
+        if !fully_matched {
+            fresh.rewrap_hw(&machine, &master)?; // a hardware part changed: refresh wraps so future boots stay fast
+        }
+        match lock_for_windows_user(&kr_path, &mut fresh, &machine, &master, protector) {
+            Some(scheme) => {
+                keyring = fresh;
+                upgraded = (!was_locked).then_some(scheme);
+            }
+            // Hardware-only before and the Windows lock failed: refresh the wraps as before EA-01; retried next start.
+            None if !was_locked && !fully_matched => {
+                fresh.save(&kr_path)?;
+                keyring = fresh;
+            }
+            // A locked keyring is never written back hardware-only here: it still opens with 2 of 3 parts.
+            None => {}
+        }
+    } else {
+        repair_bak(&kr_path, &keyring);
     }
     let mut conn = db::open(&paths.db_path(), &master)?;
     let db_path = paths.db_path();
@@ -534,6 +652,10 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, 
         counter_id,
         counter_code,
     };
+    // EA-01: recorded before any later start-up check can stop the start, so the upgrade is never unlogged.
+    if let Some(scheme) = upgraded {
+        audit::log(&conn, &env, KEY_PROTECTION_UPGRADED_EVENT, None, "", scheme, &now)?;
+    }
 
     let (key_b64, expiry): (String, String) =
         conn.query_row("SELECT license_key_b64, expiry_date FROM license_state WHERE id = 1", [], |r| {
@@ -666,12 +788,26 @@ fn note_issued(paths: &AppPaths, issued_at: &str) {
     }
 }
 
-/// Moves an installation to a new computer: needs the Owner recovery code and a license issued for the NEW machine.
+/// `rehost_with` with no Windows lock (tests, non-Windows builds, and what older versions do).
 pub fn rehost(
     paths: &AppPaths,
     recovery_code: &str,
     new_license_key: &str,
     probe: &dyn HardwareProbe,
+    pk: &VerifyingKey,
+    clock: &dyn Clock,
+) -> Result<()> {
+    rehost_with(paths, recovery_code, new_license_key, probe, &NoProtector, pk, clock)
+}
+
+/// Moves an installation to a new computer: needs the Owner recovery code and a license issued for the NEW machine.
+/// EA-01: the key is then locked for the current Windows user (hardware-only if that fails; retried next start).
+pub fn rehost_with(
+    paths: &AppPaths,
+    recovery_code: &str,
+    new_license_key: &str,
+    probe: &dyn HardwareProbe,
+    protector: &dyn KeyProtector,
     pk: &VerifyingKey,
     clock: &dyn Clock,
 ) -> Result<()> {
@@ -709,7 +845,60 @@ pub fn rehost(
     tx.commit()?;
     note_issued(paths, &info.payload.issued_at);
     keyring.rewrap_hw(&machine, &master)?;
-    keyring.save(&paths.keyring_path())?;
+    if lock_for_windows_user(&paths.keyring_path(), &mut keyring, &machine, &master, protector).is_none() {
+        keyring.save(&paths.keyring_path())?;
+    }
+    Ok(())
+}
+
+/// EA-01 (plan section 5): this Windows user cannot open the key (Windows reinstalled, profile reset) on the SAME
+/// computer. The Owner's recovery code opens it and it is locked again for this Windows user; no licence key is
+/// needed because the licence still names this PC. A wrong code changes nothing. When the hardware changed too,
+/// nothing changes and the answer says to use rehost (recovery code + a licence for this machine).
+pub fn unlock_key(
+    paths: &AppPaths,
+    recovery_code: &str,
+    probe: &dyn HardwareProbe,
+    protector: &dyn KeyProtector,
+    clock: &dyn Clock,
+) -> Result<()> {
+    require(is_initialized(paths), "TREZQORA is not set up on this computer")?;
+    let now = clock.now_utc();
+    let machine = MachineId::from_parts(&probe.probe());
+    let kr_path = paths.keyring_path();
+    let mut keyring = Keyring::load(&kr_path)?;
+    require(keyring.is_protected(), "the database key is not locked; this screen is not needed")?;
+    if keyring.unwrap_hw_with(&machine, protector).is_ok() {
+        return Err(CoreError::Invalid(
+            "this Windows user can already open the database key; restart TREZQORA".into(),
+        ));
+    }
+    let master = keyring.unwrap_recovery(recovery_code)?;
+    let mut conn = db::open(&paths.db_path(), &master)?;
+    let (counter_id, counter_code) = self_counter(&conn)?;
+    let bound: String = conn.query_row("SELECT machine_id FROM counters WHERE id = ?1", [counter_id], |r| r.get(0))?;
+    if !MachineId::parse(&bound).is_some_and(|b| b.matches(&machine)) {
+        return Err(CoreError::Invalid(
+            "this computer's hardware changed too: use the rehost screen (recovery code and a licence for this machine)".into(),
+        ));
+    }
+    let secret = load_chain_secret(&conn, &master)?;
+    let env = Env {
+        chain_key: ChainKey::derive(&secret),
+        counter_id,
+        counter_code: counter_code.clone(),
+    };
+    keyring.rewrap_hw(&machine, &master)?;
+    let scheme = match lock_for_windows_user(&kr_path, &mut keyring, &machine, &master, protector) {
+        Some(s) => s,
+        None => {
+            keyring.save(&kr_path)?; // hardware-only for now; the next start locks it again
+            "HARDWARE_ONLY"
+        }
+    };
+    let tx = conn.transaction()?;
+    audit::log(&tx, &env, KEY_UNLOCKED_EVENT, None, &counter_code, scheme, &now)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -777,6 +966,12 @@ impl CoreContext {
             posting_allowed: self.ensure_posting_allowed().is_ok(),
             entitlements: self.license.ent.view(),
             shop_timezone: String::new(),
+            key_protection: if self.keyring.is_protected() {
+                "WINDOWS_USER"
+            } else {
+                "HARDWARE_ONLY"
+            }
+            .into(),
         }
     }
 

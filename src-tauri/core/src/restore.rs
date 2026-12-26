@@ -14,6 +14,7 @@ use crate::backup::{self, parse_container};
 use crate::chain::{self, ChainKey};
 use crate::db::{self, DbKey};
 use crate::ids::next_id;
+use crate::keyprotect::{KeyProtector, NoProtector};
 use crate::keyring::Keyring;
 use crate::machine::{HardwareProbe, MachineId};
 use crate::util::{hex_encode, Clock};
@@ -217,13 +218,25 @@ fn verify_into(
     }))
 }
 
-/// Dry run: every check, nothing switched.
+/// `check_backup_with` with no Windows lock (tests and non-Windows builds).
 pub fn check_backup(
     paths: &AppPaths,
     backup_path: &Path,
     recovery_code: &str,
     expected_sha: Option<&str>,
     probe: &dyn HardwareProbe,
+) -> Result<RestoreReport> {
+    check_backup_with(paths, backup_path, recovery_code, expected_sha, probe, &NoProtector)
+}
+
+/// Dry run: every check, nothing switched.
+pub fn check_backup_with(
+    paths: &AppPaths,
+    backup_path: &Path,
+    recovery_code: &str,
+    expected_sha: Option<&str>,
+    probe: &dyn HardwareProbe,
+    protector: &dyn KeyProtector,
 ) -> Result<RestoreReport> {
     std::fs::create_dir_all(paths.tmp_dir())?;
     let scratch = paths.tmp_dir().join("restore-check.db");
@@ -232,7 +245,7 @@ pub fn check_backup(
     let mut ok = v.is_some();
     let mut loss = Loss::default();
     if let Some(v) = &v {
-        let r = compare_with_live(paths, probe, recovery_code, v, Mode::Tv01, &mut checks);
+        let r = compare_with_live(paths, probe, protector, recovery_code, v, Mode::Tv01, &mut checks);
         match r {
             Ok((true, l)) => loss = l,
             Ok((false, l)) => {
@@ -256,8 +269,7 @@ pub fn check_backup(
     })
 }
 
-/// Verifies, then switches the live database. The app must have closed its connection first. The restored key is
-/// re-wrapped for this computer's hardware; the next boot opens the restored data.
+/// `restore_with` with no Windows lock (tests and non-Windows builds).
 pub fn restore(
     paths: &AppPaths,
     backup_path: &Path,
@@ -267,7 +279,43 @@ pub fn restore(
     clock: &dyn Clock,
     rollback: Option<&RollbackApproval>,
 ) -> Result<RestoreReport> {
-    run(paths, backup_path, recovery_code, expected_sha, probe, clock, rollback, Mode::Tv01)
+    restore_with(
+        paths,
+        backup_path,
+        recovery_code,
+        expected_sha,
+        probe,
+        &NoProtector,
+        clock,
+        rollback,
+    )
+}
+
+/// Verifies, then switches the live database. The app must have closed its connection first. The restored key is
+/// re-wrapped for this computer's hardware and (EA-01) locked for the current Windows user; the next boot opens the
+/// restored data.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_with(
+    paths: &AppPaths,
+    backup_path: &Path,
+    recovery_code: &str,
+    expected_sha: Option<&str>,
+    probe: &dyn HardwareProbe,
+    protector: &dyn KeyProtector,
+    clock: &dyn Clock,
+    rollback: Option<&RollbackApproval>,
+) -> Result<RestoreReport> {
+    run(
+        paths,
+        backup_path,
+        recovery_code,
+        expected_sha,
+        probe,
+        protector,
+        clock,
+        rollback,
+        Mode::Tv01,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -277,6 +325,7 @@ fn run(
     recovery_code: &str,
     expected_sha: Option<&str>,
     probe: &dyn HardwareProbe,
+    protector: &dyn KeyProtector,
     clock: &dyn Clock,
     rollback: Option<&RollbackApproval>,
     mode: Mode,
@@ -298,7 +347,18 @@ fn run(
         });
     };
     // M3: nothing posted on this computer may be lost silently.
-    let gate = gate(paths, probe, recovery_code, &v, mode, rollback, backup_path, &now, &mut checks);
+    let gate = gate(
+        paths,
+        probe,
+        protector,
+        recovery_code,
+        &v,
+        mode,
+        rollback,
+        backup_path,
+        &now,
+        &mut checks,
+    );
     let accepted = match gate {
         Ok(Gate::Go(a)) => a,
         Ok(Gate::Refuse(loss)) => {
@@ -319,6 +379,8 @@ fn run(
     };
     let machine = MachineId::from_parts(&probe.probe());
     v.keyring.rewrap_hw(&machine, &v.master)?;
+    // EA-01: locked for this Windows user after a round trip in memory; hardware-only if that fails (next start retries).
+    v.keyring.try_seal(&machine, &v.master, protector);
     // Record the restore inside the restored database before it goes live.
     {
         let mut conn = db::open(&v.scratch, &v.master)?;
@@ -409,7 +471,7 @@ fn run(
     })
 }
 
-/// Restore on a computer that cannot boot (or is new): the recovery code is the Owner's proof.
+/// `restore_from_backup_with` with no Windows lock (tests and non-Windows builds).
 pub fn restore_from_backup(
     paths: &AppPaths,
     backup_path: &Path,
@@ -417,7 +479,19 @@ pub fn restore_from_backup(
     probe: &dyn HardwareProbe,
     clock: &dyn Clock,
 ) -> Result<RestoreReport> {
-    run(paths, backup_path, recovery_code, None, probe, clock, None, Mode::NewPc)
+    restore_from_backup_with(paths, backup_path, recovery_code, probe, &NoProtector, clock)
+}
+
+/// Restore on a computer that cannot boot (or is new): the recovery code is the Owner's proof.
+pub fn restore_from_backup_with(
+    paths: &AppPaths,
+    backup_path: &Path,
+    recovery_code: &str,
+    probe: &dyn HardwareProbe,
+    protector: &dyn KeyProtector,
+    clock: &dyn Clock,
+) -> Result<RestoreReport> {
+    run(paths, backup_path, recovery_code, None, probe, protector, clock, None, Mode::NewPc)
 }
 
 // ------------------------------------------------------------------ M3: compare with the live database
@@ -494,7 +568,7 @@ enum Live {
 }
 
 /// Opens this computer's current database read-only in spirit (no migration, no write) for the comparison.
-fn open_live(paths: &AppPaths, probe: &dyn HardwareProbe, recovery_code: &str) -> Live {
+fn open_live(paths: &AppPaths, probe: &dyn HardwareProbe, protector: &dyn KeyProtector, recovery_code: &str) -> Live {
     let db_path = paths.db_path();
     if !db_path.exists() {
         return Live::Absent;
@@ -502,7 +576,7 @@ fn open_live(paths: &AppPaths, probe: &dyn HardwareProbe, recovery_code: &str) -
     let attempt = || -> Result<(Connection, crate::db::DbKey)> {
         let keyring = Keyring::load(&paths.keyring_path())?;
         let machine = MachineId::from_parts(&probe.probe());
-        let master = match keyring.unwrap_hw(&machine) {
+        let master = match keyring.unwrap_hw_with(&machine, protector) {
             Ok((k, _)) => k,
             Err(_) => keyring.unwrap_recovery(recovery_code)?,
         };
@@ -619,6 +693,7 @@ fn find_loss(live: &Connection, backup: &Connection) -> Result<Loss> {
 fn compare_with_live(
     paths: &AppPaths,
     probe: &dyn HardwareProbe,
+    protector: &dyn KeyProtector,
     recovery_code: &str,
     v: &Verified,
     mode: Mode,
@@ -647,7 +722,7 @@ fn compare_with_live(
             (true, Loss::default())
         }
     };
-    let live = match open_live(paths, probe, recovery_code) {
+    let live = match open_live(paths, probe, protector, recovery_code) {
         Live::Absent => {
             check(checks, "rollback", true, "no database on this computer yet; nothing can be lost");
             return Ok((true, Loss::default()));
@@ -687,6 +762,7 @@ fn compare_with_live(
 fn gate(
     paths: &AppPaths,
     probe: &dyn HardwareProbe,
+    protector: &dyn KeyProtector,
     recovery_code: &str,
     v: &Verified,
     mode: Mode,
@@ -695,7 +771,7 @@ fn gate(
     now: &str,
     checks: &mut Vec<Check>,
 ) -> Result<Gate> {
-    let (go, loss) = compare_with_live(paths, probe, recovery_code, v, mode, checks)?;
+    let (go, loss) = compare_with_live(paths, probe, protector, recovery_code, v, mode, checks)?;
     if go {
         return Ok(Gate::Go(None));
     }
@@ -703,7 +779,7 @@ fn gate(
         return Ok(Gate::Refuse(loss));
     };
     // The Owner accepts the rollback: Owner role and Owner PIN, checked on the live database (audit-logged there).
-    let Live::Open(live, master) = open_live(paths, probe, recovery_code) else {
+    let Live::Open(live, master) = open_live(paths, probe, protector, recovery_code) else {
         return Ok(Gate::Refuse(loss));
     };
     let secret = load_secret(&live, &master, "chain_master_secret")?;

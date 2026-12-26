@@ -12,6 +12,8 @@ pub enum CoreError {
     WrongKey,
     /// The machine's hardware no longer matches the key wrap / license.
     HardwareMismatch,
+    /// EA-01: this Windows user cannot open the key (Windows reinstalled, profile reset): the recovery code opens it.
+    KeyLocked,
     License(crate::license::LicenseError),
     Auth(crate::auth::AuthError),
     /// Postings are blocked (clock lock or license expired); read-only still works.
@@ -36,6 +38,7 @@ impl fmt::Display for CoreError {
             CoreError::Invalid(m) => write!(f, "{m}"),
             CoreError::WrongKey => write!(f, "database cannot be opened with this key"),
             CoreError::HardwareMismatch => write!(f, "this computer does not match the one this installation was created on"),
+            CoreError::KeyLocked => write!(f, "this Windows user cannot open the database key; enter your recovery code"),
             CoreError::License(e) => write!(f, "license: {e}"),
             CoreError::Auth(e) => write!(f, "{e}"),
             CoreError::PostingBlocked(m) => write!(f, "posting blocked: {m}"),

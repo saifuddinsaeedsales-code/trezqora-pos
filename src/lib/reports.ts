@@ -55,6 +55,8 @@ export const recovery = {
   unlockClock: (ownerPin: string, token: string) => invoke<void>("unlock_clock", { ownerPin, token }),
   resetOwnerPin: (token: string, newPin: string) => invoke<void>("reset_owner_pin", { token, newPin }),
   rehost: (recoveryCode: string, licenseKey: string) => invoke<void>("rehost_installation", { recoveryCode, licenseKey }),
+  /** EA-01: this Windows user cannot open the database key (same PC): the recovery code opens and re-locks it. */
+  unlockKey: (recoveryCode: string) => invoke<void>("unlock_key_with_recovery_code", { recoveryCode }),
   setCreditLimit: (id: number, limitPaisa: number) => invoke<unknown>("cust_set_limit", { id, limitPaisa }),
 };
 

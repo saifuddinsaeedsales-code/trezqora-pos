@@ -1,0 +1,2211 @@
+From f576b6282a4a6e3b2704c247a934b9dd02fe8f28 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 16:04:32 +0000
+Subject: [PATCH 1/2] EA-01: DPAPI key-protection plan (plan only, no code)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqhRmXadRa6SqcMWpS
+---
+ docs/EA01_DPAPI_PLAN.md | 99 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 99 insertions(+)
+ create mode 100644 docs/EA01_DPAPI_PLAN.md
+
+diff --git a/docs/EA01_DPAPI_PLAN.md b/docs/EA01_DPAPI_PLAN.md
+new file mode 100644
+index 0000000..176d2a1
+--- /dev/null
++++ b/docs/EA01_DPAPI_PLAN.md
+@@ -0,0 +1,99 @@
++# EA-01 plan: Windows DPAPI protection for the database key (PLAN ONLY, no code yet)
++
++Batch B item 10. The Owner must approve this plan before any code is written.
++Status: waiting for the Owner. Nothing in the app changes with this document.
++
++## 1. What is wrong today (EA-01, HIGH)
++
++- The database is encrypted with SQLCipher AES-256 and a random 32-byte master key (`core/src/keyring.rs:83-97`).
++- For daily use the master key is sealed with a key made only from the hardware IDs: motherboard, CPU and disk (`keyring.rs:70-74`, `hw_key`). The salt and the sealed copies sit in `keyring.json`, in the same folder as the database (`%LOCALAPPDATA%\TREZQORA\Data`, `src-tauri/src/state.rs:77-88`).
++- Any Windows user can read those IDs without administrator rights, and the method is public. So someone with the PC, or with its disk and the three IDs, can rebuild the key and read patient, CNIC, narcotics and business data.
++- The recovery-code copy (used for backups and new-PC restores, `keyring.rs:76-79`, `backup.rs:279`) is safe. It is not the problem and does not change.
++
++## 2. The change in one sentence
++
++The hardware-sealed copies of the key get a second lock: Windows DPAPI for the Windows user who runs TREZQORA. Opening the database then needs both this PC's hardware and that Windows user's own sign-in secret.
++
++## 3. Design
++
++| Part | Today | After |
++|---|---|---|
++| `keyring.json` format | `v: 1`, `salt`, `hw` (hardware wraps), `recovery` | `v: 2`, `salt`, `hw: []`, new `hw_dpapi` = DPAPI-protected copy of the hardware wraps, `recovery` unchanged |
++| Daily open (`app.rs:517` `open_app`) | hardware IDs open the key | DPAPI first, then the hardware IDs, open the key |
++| Recovery code wrap | unchanged | unchanged (backups and new-PC restore keep working exactly as now) |
++| Backup files (`.trezbackup`) | carry `recovery_only()` | identical bytes: `recovery_only()` keeps writing `v: 1` with no DPAPI field, so older app versions still read new backups |
++| Where the Windows call lives | none | the app crate `src-tauri/src` (it already uses the `windows` crate with `unsafe` in `single_instance.rs`). `trezqora-core` keeps `#![forbid(unsafe_code)]`; it gets a small `KeyProtector` trait, like the existing `HardwareProbe` |
++| DPAPI scope | none | the current Windows user (the data folder is already per user, `%LOCALAPPDATA%`), with `CRYPTPROTECT_UI_FORBIDDEN` and fixed extra entropy `TREZQORA_KEY_V2` + the keyring salt |
++| Non-Windows builds and Linux tests | n/a | a `NoProtector` (does nothing) for dev builds, and a test protector that can be told to fail, so every path is tested on Linux |
++
++Places that seal or open the hardware copy, and so get the protector passed in (same pattern as `probe`):
++`app.rs:221` `first_time_setup`, `app.rs:381` `join_setup`, `app.rs:517` `open_app`, `app.rs:670` `rehost`,
++`restore.rs:321` (re-seal after a restore), `restore.rs:503-507` `open_live`.
++
++Dependency: no new crate. The already-approved `windows` crate needs one more feature flag, `Win32_Security_Cryptography`, for `CryptProtectData` / `CryptUnprotectData` (`LocalFree` is in the already-enabled `Win32_Foundation`). This needs the Owner's approval.
++
++## 4. Migration of existing installs (safe order)
++
++Runs once, at the first start of the new version, on each PC separately (primary and every counter). Nothing is synced over the LAN.
++
++1. Open the key the old way (hardware IDs, `v: 1`). If that fails, nothing changes and the existing rehost screen shows, as today.
++2. Build the `v: 2` keyring in memory and test it: DPAPI protect, then DPAPI unprotect, then the hardware unwrap must give the same master key. If any step fails, keep `v: 1`, start normally, show one notice in Settings, and try again at the next start. A sale is never blocked by this step.
++3. Write `keyring.json` (`v: 2`) with the existing durable write (temporary file, flush, rename; EA-05). The old `keyring.json.bak` (`v: 1`) is left in place for this step only.
++4. Read `keyring.json` back from disk and open the database with it. Only when that works is `keyring.json.bak` replaced by the same `v: 2` file. Until then the `.bak` still opens the shop if anything went wrong.
++5. Write one audit row, `KEY_PROTECTION_UPGRADED` (details: "DPAPI current user", no key data).
++6. No hardware-only copy is left on disk after step 4. That is the point of the change: a leftover `v: 1` copy would keep EA-01 open.
++
++## 5. What happens when DPAPI cannot open the key
++
++This happens if Windows is reinstalled, the Windows user profile is deleted or recreated, an administrator resets the user's password (a user changing their own password is fine), or the data folder is copied to another Windows user.
++
++- Today's rule is kept: the database never opens without a key, and nothing is deleted.
++- New start-up state `KEY_LOCKED` with one screen: "Enter your recovery code". The code opens the key from its own wrap (`keyring.rs:152`), then the key is sealed again for this Windows user and this PC (`v: 2`), and the app starts. No licence key is needed when the PC is the same.
++- If the hardware also changed, the existing rehost screen is used, as today (recovery code + licence for this PC).
++- Both paths write an audit row. A wrong recovery code changes nothing.
++
++## 6. Rollback plan
++
++| Situation | What to do | Data loss |
++|---|---|---|
++| The migration fails on a PC (step 2 or 4) | Nothing to do: that PC stays on `v: 1` and works as today; the next start tries again | None |
++| The Owner wants to go back to the previous app version | Install the previous version. It cannot read the DPAPI field, so it shows its rehost screen: enter the recovery code and this PC's existing licence key. It then writes a `v: 1` keyring. (Option to decide, question 4: a built-in Owner-PIN action "turn off the Windows lock" before downgrading.) | None |
++| A PC is lost, stolen or replaced | New PC: restore the last backup with the recovery code, as today (`tests_new_pc_restore.rs`). The new PC is sealed with DPAPI for its own user | Only what was after the last backup, as today |
++| The recovery code is lost | As today: there is no way in without it. The plan does not change this. The Settings screen will say it more plainly | As today |
++
++Before release, the rollback row "previous app version" is tested on a Windows PC (manual step in the Windows test checklist, roadmap item 7).
++
++## 7. Honest limits (what DPAPI does NOT fix)
++
++- DPAPI for a Windows user is only as strong as that user's Windows sign-in. If the shop's Windows account has no password, a person with the disk and DPAPI tools can still get the key, though it is much harder than reading three hardware IDs. Real protection for a stolen PC needs a Windows password, and BitLocker as well.
++- Someone who can use the PC while the Windows user is signed in can still run TREZQORA. The PINs, Owner PIN and Ctrl+L lock stay the protection there.
++- A Windows administrator on the same PC can reach another user's DPAPI secrets. This is outside what an app can prevent.
++
++## 8. Tests that will be written first (RED, then GREEN)
++
++Linux CI (test protector):
++1. A new install writes `v: 2`; the file has no hardware-only wrap; the database opens only when protector and hardware both match.
++2. Migration: a `v: 1` install opens, becomes `v: 2`, and `.bak` is replaced only after the read-back works. A failure injected at each step leaves a keyring that still opens the shop.
++3. Protector refuses (user changed): start-up gives `KEY_LOCKED`; the recovery code opens the shop and seals again; a wrong code changes nothing.
++4. Backups: `recovery_only()` bytes are unchanged from main (same JSON shape, `v: 1`); new-PC restore with the recovery code still works; restore on the same PC seals `v: 2`.
++5. Hardware part change with DPAPI fine: still 2-of-3 matching, wraps refreshed, still `v: 2`.
++6. Every new and changed command keeps its session and role checks (EA-17 guard test).
++
++Windows CI (`ci.yml` already runs `cargo test` on `windows-latest`):
++7. A real DPAPI round trip in the app crate; tampered data is refused; nothing is written to logs.
++
++Not testable in CI and left to the Windows PC test: Windows reinstall, profile reset, the downgrade path.
++
++## 9. Files that will change (after approval)
++
++`src-tauri/core/src/keyring.rs`, `app.rs`, `restore.rs`, `error.rs`; a new `src-tauri/src/dpapi.rs`; `src-tauri/src/state.rs`, `commands.rs`, `lib.rs`; `src-tauri/Cargo.toml` (one feature flag); the start-up screen for `KEY_LOCKED`; the Settings security text (`src/screens/Settings.tsx:184-185`); `DECISIONS.md`; new tests. `pkr_golden.txt` does not change. No database migration (the key file is outside the database).
++
++## 10. Questions for the Owner
++
++1. Scope: lock the key to the current Windows user (recommended; the data folder is already per user), or to the whole PC (any Windows user on it can open it; weaker)?
++2. Will every shop PC have a Windows sign-in password? Should the Windows test checklist also require BitLocker? Without a password, DPAPI helps much less (section 7).
++3. Is the new "Enter your recovery code" start-up screen for `KEY_LOCKED` approved (same PC, no licence key needed)?
++4. Rollback: is "previous version + recovery code + existing licence key" enough, or do you also want an Owner-PIN action "turn off the Windows lock" before a downgrade?
++5. Is adding the feature flag `Win32_Security_Cryptography` to the already-approved `windows` crate approved (no new crate)?
++
++Until these are answered, no code is written for EA-01.
+-- 
+2.43.0
+
+
+From ac90fb118de06c64be6d22d26e7fe5c06eec3e19 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 14:05:35 +0000
+Subject: [PATCH 2/2] EA-01: lock the database key for the Windows user (DPAPI)
+
+Implements the Owner-approved plan docs/EA01_DPAPI_PLAN.md (Batch B item 10).
+
+- Keyring v2: the hardware wraps are locked with DPAPI for the current Windows
+  user (field hw_dpapi, hw empty). Backups keep the v1 recovery-only bytes.
+- Core keeps forbid(unsafe_code): a KeyProtector trait; the Windows DPAPI
+  call lives in the app crate (src-tauri/src/dpapi.rs, feature
+  Win32_Security_Cryptography of the approved windows crate).
+- Existing installs upgrade at first start in the plan's section 4 order:
+  in-memory test, keyring.json, read-back from disk, then .bak; audit
+  KEY_PROTECTION_UPGRADED. Any failure keeps the shop opening and retries.
+- New start state KEY_LOCKED with the screen "Enter your recovery code"
+  (same PC, no licence key); audit KEY_UNLOCKED_WITH_RECOVERY_CODE.
+- Settings text, DECISIONS.md, Windows test checklist; tests first.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UWbDVqhRmXadRa6SqcMWpS
+---
+ DECISIONS.md                           |   1 +
+ docs/EA01_DPAPI_PLAN.md                |  13 +-
+ docs/WINDOWS_TEST_CHECKLIST.md         |  18 +
+ src-tauri/Cargo.toml                   |   5 +-
+ src-tauri/core/src/app.rs              | 221 +++++++++++-
+ src-tauri/core/src/error.rs            |   3 +
+ src-tauri/core/src/keyprotect.rs       |  28 ++
+ src-tauri/core/src/keyring.rs          | 119 ++++++-
+ src-tauri/core/src/lib.rs              |   3 +
+ src-tauri/core/src/restore.rs          | 102 +++++-
+ src-tauri/core/src/tests_ea01_dpapi.rs | 473 +++++++++++++++++++++++++
+ src-tauri/src/commands.rs              |  35 +-
+ src-tauri/src/dpapi.rs                 | 110 ++++++
+ src-tauri/src/lib.rs                   |   4 +
+ src-tauri/src/state.rs                 |  12 +-
+ src-tauri/src/tests_ea01_wiring.rs     |  74 ++++
+ src-tauri/src/tests_ea17_perm.rs       |   6 +-
+ src-tauri/src/tv_cmd.rs                |  36 +-
+ src/lib/api.ts                         |   4 +-
+ src/lib/ea01.build.test.ts             |  44 +++
+ src/lib/mock.ts                        |   2 +
+ src/lib/reports.ts                     |   2 +
+ src/screens/Blocked.tsx                |   7 +-
+ src/screens/Recovery.tsx               |  18 +
+ src/screens/Settings.tsx               |   6 +-
+ 25 files changed, 1292 insertions(+), 54 deletions(-)
+ create mode 100644 docs/WINDOWS_TEST_CHECKLIST.md
+ create mode 100644 src-tauri/core/src/keyprotect.rs
+ create mode 100644 src-tauri/core/src/tests_ea01_dpapi.rs
+ create mode 100644 src-tauri/src/dpapi.rs
+ create mode 100644 src-tauri/src/tests_ea01_wiring.rs
+ create mode 100644 src/lib/ea01.build.test.ts
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 5eaf364..3ec9967 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -203,3 +203,4 @@
+ - 2026-12 (EA-16, Batch B item 7): the off-site backup stays the synced folder (OneDrive / Google Drive for desktop); no cloud API, no paid service, no new network code or dependency (the unused `cloud_backup_enabled` / `cloud_credentials_enc` columns stay unused). Backup status gains `stale_folders`: the configured synced folder is reported when it has no good copy yet, its last copy failed while another destination worked, or its last good copy is older than 26 hours (a day plus one 2-hour slot); read from `backup_logs` rows inside that folder only. Shown in the top banner and Settings as a Deep Navy reminder (no amber). A failed copy now removes its `.tmp` file at once (a synced folder would upload it); a power-cut leftover is still removed by retention after an hour. Owner steps: `docs/BACKUP_SYNC_FOLDER.md`.
+ - 2026-12 (EA-12, Batch B item 8): batch HOLD / RELEASE and recall RELEASE, with the existing `batch_status` values (no enum renamed, no migration). The Owner puts an ACTIVE batch on hold (`QUARANTINE`; FEFO already skips it, so it is never sold) or releases a held batch (back to `ACTIVE`) from TM01 Write-off (TI04): Owner role, a reason (1-300 characters) and the Owner PIN (`OWNER_APPROVAL` `BATCH_HOLD` / `BATCH_RELEASE`, checked first so a wrong PIN counts); logged as `BATCH_HELD` / `BATCH_RELEASED` (reference `BATCH-<id>`) in the chained audit log, which is the hold document. A recalled batch cannot be held or released as a hold. The Owner releases a withdrawn DRAP recall from TM01 Recall (Owner, reason, Owner PIN, `OWNER_APPROVAL` `DRAP_RECALL_RELEASE`, logged as `DRAP_RECALL_RELEASED` with the recall ref): the `batch_recalls` row never changes; its batches go back to `ACTIVE` (or to `QUARANTINE` when the Owner had them on hold before the recall) unless another recall of the same batch still stands, and later GRNs of that batch arrive `ACTIVE` (this changes the Stage 3 line "later GRNs of that batch arrive RECALLED" for released recalls only). LAN: holds and releases sync as before; a recall release reaches other counters through the synced audit log, and sync now keeps a local RECALLED status only while a recall of that batch still stands there (before, RECALLED could never be changed by another counter), so the released batches follow on every counter (tested with two counters).
+ - 2026-12 (EA-11 + reports, Batch B item 9): an SPV is matched to the supplier's open GRNs, oldest first (FIFO default; no manual choice yet), in the same posting transaction; the rows go to the existing `supplier_payment_allocations` table (no migration), so the TF06 known limit "a payment has no linked documents" is gone and the document flow links payment and GRNs. Ageing (read-only) uses one rule for both sides: a party's ledger rows that raise its balance are the bills; GRN bills first take their allocations (an excess, e.g. two counters paying one GRN before a sync, moves on); every other lowering row (credit notes, Customer Credit receipts and returns, any unallocated part) settles the oldest bills first; what is left is shown as "Not matched"; each row total equals the ledger and cached balance (tested). Buckets 0-30 / 31-60 / 61-90 / over 90 days from the bill's shop day. New read-only reports, each with its own T-code on the Reports screen: TF08 Supplier ageing (Owner), TF09 Customer Credit ageing (`tf_khata_recovery`), TI08 Stock value (Owner; totals equal `stock_movements`), TP05 Purchases (Owner; GRNs except the opening import, plus credit notes; totals equal the supplier ledger), TS05 Refills due (`pos_sale`; due within 0-60 days or up to 30 days late, dropped once the same phone buys the same medicine again; nothing is marked as reminded).
++- 2026-12 (EA-01, Batch B item 10, Owner approved 26 Dec 2026, plan `docs/EA01_DPAPI_PLAN.md`): the hardware wraps of the database key are also locked with Windows DPAPI for the current Windows user (keyring `v: 2`, field `hw_dpapi`, `hw` empty; entropy `TREZQORA_KEY_V2` + keyring salt; no prompt). The Windows call is in the app crate (`src-tauri/src/dpapi.rs`, feature `Win32_Security_Cryptography` of the approved `windows` crate); the core keeps `forbid(unsafe_code)` behind a `KeyProtector` trait. Existing installs are upgraded at the first start in the plan's section 4 order (in-memory test, `keyring.json`, read-back, then `.bak`; audit `KEY_PROTECTION_UPGRADED`); any failure keeps the hardware-only keyring and retries next start, and a new install, restore or rehost whose Windows lock fails also stays hardware-only until the next start. A key this Windows user cannot open gives the start state `KEY_LOCKED`: the recovery code opens it on the same PC and locks it again (audit `KEY_UNLOCKED_WITH_RECOVERY_CODE`); changed hardware goes to rehost. Backups keep `recovery_only()` `v: 1` bytes. Windows sign-in password required, BitLocker recommended (`docs/WINDOWS_TEST_CHECKLIST.md`). No DB migration.
+diff --git a/docs/EA01_DPAPI_PLAN.md b/docs/EA01_DPAPI_PLAN.md
+index 176d2a1..7d6b609 100644
+--- a/docs/EA01_DPAPI_PLAN.md
++++ b/docs/EA01_DPAPI_PLAN.md
+@@ -1,7 +1,12 @@
+-# EA-01 plan: Windows DPAPI protection for the database key (PLAN ONLY, no code yet)
+-
+-Batch B item 10. The Owner must approve this plan before any code is written.
+-Status: waiting for the Owner. Nothing in the app changes with this document.
++# EA-01 plan: Windows DPAPI protection for the database key
++
++Batch B item 10. Status: APPROVED by the Owner (26 Dec 2026) and implemented on branch `claude/ea01-dpapi`.
++Owner answers to section 10:
++1. DPAPI scope: the current Windows user only.
++2. A Windows sign-in password is required on every shop PC (Windows test checklist); BitLocker is recommended, not required.
++3. The `KEY_LOCKED` start-up screen "Enter your recovery code" is approved (same PC, no licence key needed).
++4. Rollback: the previous app version + the recovery code + the existing licence key is enough; no extra Owner-PIN action.
++5. The feature flag `Win32_Security_Cryptography` on the already-approved `windows` crate is approved. No new crate.
+ 
+ ## 1. What is wrong today (EA-01, HIGH)
+ 
+diff --git a/docs/WINDOWS_TEST_CHECKLIST.md b/docs/WINDOWS_TEST_CHECKLIST.md
+new file mode 100644
+index 0000000..15459d7
+--- /dev/null
++++ b/docs/WINDOWS_TEST_CHECKLIST.md
+@@ -0,0 +1,18 @@
++# Windows PC test checklist
++
++Started by EA-01 (Batch B item 10). Roadmap item 7 completes this checklist before the Windows PC test (item 9).
++Use a test PC and synthetic data only. Never write a recovery code, PIN or licence key into this file.
++
++## Shop PC set-up (every shop PC)
++
++- [ ] The Windows user that runs TREZQORA has a sign-in password (required, Owner decision 26 Dec 2026).
++- [ ] BitLocker drive encryption is on (recommended, not required).
++
++## EA-01: database key locked for the Windows user (DPAPI)
++
++- [ ] New install: `%LOCALAPPDATA%\TREZQORA\Data\keyring.json` shows `"v": 2`, an empty `"hw": []` and a `"hw_dpapi"` value; `keyring.json.bak` is the same.
++- [ ] Upgrade: install the previous version, set up, sell one bill; install this version and start it. The keyring becomes `v: 2`, the bill is still there, Settings no longer shows the "hardware only for now" note, and the audit log has one `KEY_PROTECTION_UPGRADED` row.
++- [ ] Another Windows user on the same PC: copy the Data folder to that user's `%LOCALAPPDATA%`; TREZQORA shows "Enter your recovery code". A wrong code changes nothing; the right code opens the shop (no licence key asked) and the audit log has one `KEY_UNLOCKED_WITH_RECOVERY_CODE` row.
++- [ ] Rollback: install the previous version over this one. It shows its rehost screen; the recovery code and this PC's existing licence key open the shop with all data.
++- [ ] Backup made by this version restores on a second PC with the recovery code (then rehost with that PC's licence).
++- [ ] Windows reinstall or profile reset (if a spare PC is available): the recovery code screen appears and opens the shop.
+diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
+index 693b780..51520ba 100644
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -26,9 +26,10 @@ trezqora-core = { path = "core" }
+ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+ tokio = { version = "1", features = ["net", "time", "sync", "rt"] }
+ 
+-# Blueprint 1.10 approved crate; here only to bring the already-open window forward (single instance).
++# Blueprint 1.10 approved crate: brings the already-open window forward (single instance) and, EA-01 (Owner
++# approved 26 Dec 2026), locks the database key for the current Windows user (DPAPI, Win32_Security_Cryptography).
+ [target.'cfg(windows)'.dependencies]
+-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
++windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Security_Cryptography"] }
+ 
+ [profile.release]
+ lto = "thin"
+diff --git a/src-tauri/core/src/app.rs b/src-tauri/core/src/app.rs
+index b184f7c..96eb92e 100644
+--- a/src-tauri/core/src/app.rs
++++ b/src-tauri/core/src/app.rs
+@@ -9,6 +9,7 @@ use crate::crypto::{hkdf32, open, random_bytes, seal};
+ use crate::db::{self, DbKey};
+ use crate::entitlement::{self, Module};
+ use crate::index::MedicineIndex;
++use crate::keyprotect::{KeyProtector, NoProtector};
+ use crate::keyring::Keyring;
+ use crate::license::{self, LicenseInfo, LicenseState};
+ use crate::machine::{HardwareProbe, MachineId};
+@@ -131,6 +132,8 @@ pub struct AppStatus {
+     pub entitlements: entitlement::EntitlementView,
+     /// The shop timezone (Settings, Owner-PIN controlled): every time shown to the user is cut in it.
+     pub shop_timezone: String,
++    /// EA-01: `WINDOWS_USER` when the key is also locked with DPAPI for this Windows user, else `HARDWARE_ONLY`.
++    pub key_protection: String,
+ }
+ 
+ /// Everything the running app needs. Holds secrets in memory only as long as the process runs.
+@@ -217,13 +220,26 @@ fn require(cond: bool, msg: &str) -> Result<()> {
+     }
+ }
+ 
+-/// First-Time Wizard (30 s): license, pharmacy, counter C1, chain secret, Owner account, printer, backup paths.
++/// First-Time Wizard with no Windows lock on the key (tests and non-Windows builds); see `first_time_setup_with`.
+ pub fn first_time_setup(
+     paths: &AppPaths,
+     input: &SetupInput,
+     probe: &dyn HardwareProbe,
+     pk: &VerifyingKey,
+     clock: &dyn Clock,
++) -> Result<(CoreContext, SetupResult)> {
++    first_time_setup_with(paths, input, probe, &NoProtector, pk, clock)
++}
++
++/// First-Time Wizard (30 s): license, pharmacy, counter C1, chain secret, Owner account, printer, backup paths.
++/// EA-01: the key is locked for the current Windows user by `protector` (no hardware-only copy is written).
++pub fn first_time_setup_with(
++    paths: &AppPaths,
++    input: &SetupInput,
++    probe: &dyn HardwareProbe,
++    protector: &dyn KeyProtector,
++    pk: &VerifyingKey,
++    clock: &dyn Clock,
+ ) -> Result<(CoreContext, SetupResult)> {
+     require(!is_initialized(paths), "this computer is already set up")?;
+     if let Some(m) = interrupted_restore(paths) {
+@@ -256,7 +272,7 @@ pub fn first_time_setup(
+     }
+ 
+     std::fs::create_dir_all(&paths.data_dir)?;
+-    let (keyring, master, recovery_code) = Keyring::create(&machine)?;
++    let (keyring, master, recovery_code) = Keyring::create_with(&machine, protector)?;
+     let chain_secret = Zeroizing::new(random_bytes::<32>());
+ 
+     let result = (|| -> Result<Connection> {
+@@ -376,8 +392,7 @@ pub struct JoinInput {
+     pub counter_name: String,
+ }
+ 
+-/// Sets up this computer as a secondary counter from a pairing grant (Blueprint 1.7). The DB gets its own random
+-/// master key and recovery code; users, medicines and settings arrive with the first sync.
++/// `join_setup_with` with no Windows lock on the key (tests and non-Windows builds).
+ pub fn join_setup(
+     paths: &AppPaths,
+     input: &JoinInput,
+@@ -385,6 +400,21 @@ pub fn join_setup(
+     probe: &dyn HardwareProbe,
+     pk: &VerifyingKey,
+     clock: &dyn Clock,
++) -> Result<(CoreContext, SetupResult)> {
++    join_setup_with(paths, input, grant, probe, &NoProtector, pk, clock)
++}
++
++/// Sets up this computer as a secondary counter from a pairing grant (Blueprint 1.7). The DB gets its own random
++/// master key and recovery code; users, medicines and settings arrive with the first sync. EA-01: the key is locked
++/// for the current Windows user by `protector`.
++pub fn join_setup_with(
++    paths: &AppPaths,
++    input: &JoinInput,
++    grant: &crate::lan::JoinGrant,
++    probe: &dyn HardwareProbe,
++    protector: &dyn KeyProtector,
++    pk: &VerifyingKey,
++    clock: &dyn Clock,
+ ) -> Result<(CoreContext, SetupResult)> {
+     require(!is_initialized(paths), "this computer is already set up")?;
+     require(grant.counter_id > 1, "bad pairing grant")?;
+@@ -409,7 +439,7 @@ pub fn join_setup(
+     let chain_secret = grant.chain_master_secret()?;
+     let lan_secret = grant.lan_shared_secret()?;
+     std::fs::create_dir_all(&paths.data_dir)?;
+-    let (keyring, master, recovery_code) = Keyring::create(&machine)?;
++    let (keyring, master, recovery_code) = Keyring::create_with(&machine, protector)?;
+     let env = || Env {
+         chain_key: ChainKey::derive(&chain_secret),
+         counter_id: grant.counter_id,
+@@ -513,16 +543,104 @@ pub fn join_setup(
+     ))
+ }
+ 
+-/// Normal boot. `Err(HardwareMismatch)` means this is a different computer: use `rehost` with the recovery code.
++/// `open_app_with` with no Windows lock (tests and non-Windows builds): a locked keyring gives `KeyLocked`.
+ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey, clock: &dyn Clock) -> Result<CoreContext> {
++    open_app_with(paths, probe, &NoProtector, pk, clock)
++}
++
++/// EA-01 audit event: an existing installation's key was locked for the current Windows user (no key data logged).
++pub const KEY_PROTECTION_UPGRADED_EVENT: &str = "KEY_PROTECTION_UPGRADED";
++/// EA-01 audit event: a key this Windows user could not open was opened with the recovery code and locked again.
++pub const KEY_UNLOCKED_EVENT: &str = "KEY_UNLOCKED_WITH_RECOVERY_CODE";
++
++/// EA-01 (plan section 4, steps 2 to 4): locks `kr` (which holds this PC's hardware-only wraps) for the Windows user.
++/// Built and tested in memory; written to `keyring.json` only; read back from disk, where it must open the same key
++/// with this machine and Windows user; only then `keyring.json.bak` is replaced. Any failure before the read-back
++/// passes puts `keyring.json` back to the bytes it had before and leaves `kr` unchanged; the caller decides what to
++/// keep, and the next start tries again. A failed `.bak` write after a good read-back is repaired at the next start.
++/// Returns the protection's name when the key is now locked.
++fn lock_for_windows_user(
++    path: &Path,
++    kr: &mut Keyring,
++    machine: &MachineId,
++    master: &[u8; 32],
++    protector: &dyn KeyProtector,
++) -> Option<&'static str> {
++    let scheme = protector.scheme()?;
++    let mut candidate = kr.clone();
++    if !candidate.try_seal(machine, master, protector) {
++        return None; // step 2 failed: nothing was written
++    }
++    let before = std::fs::read(path).ok();
++    if candidate.write_main(path).is_err() {
++        // step 3 failed: `write_durable` replaces the file only after a complete, flushed write
++        return None;
++    }
++    let read_back = Keyring::from_bytes(&std::fs::read(path).unwrap_or_default())
++        .and_then(|k| k.unwrap_hw_with(machine, protector))
++        .is_ok_and(|(k, _)| k.as_slice() == master.as_slice());
++    if !read_back {
++        // step 4 failed: keyring.json goes back to what it was; the `.bak` was never touched
++        let _ = match &before {
++            Some(b) => crate::util::write_durable(path, &path.with_extension("json.tmp"), b),
++            None => std::fs::remove_file(path).map_err(CoreError::from),
++        };
++        return None;
++    }
++    let _ = candidate.write_bak(path);
++    *kr = candidate;
++    Some(scheme)
++}
++
++/// EA-01: a locked `keyring.json` with a hardware-only `.bak` (its replacement failed last time) gets the `.bak`
++/// replaced now. Best effort: the next start tries again.
++fn repair_bak(path: &Path, kr: &Keyring) {
++    let bak = crate::keyring::bak_path(path);
++    if let Ok(b) = std::fs::read(&bak) {
++        if Keyring::from_bytes(&b).is_ok_and(|old| !old.is_protected()) {
++            let _ = kr.write_bak(path);
++        }
++    }
++}
++
++/// Normal boot. `Err(HardwareMismatch)` means this is a different computer: use `rehost` with the recovery code.
++/// EA-01: `Err(KeyLocked)` means this Windows user cannot open the key: use `unlock_key` with the recovery code.
++/// A hardware-only keyring (an installation from before EA-01) is locked for this Windows user here, once.
++pub fn open_app_with(
++    paths: &AppPaths,
++    probe: &dyn HardwareProbe,
++    protector: &dyn KeyProtector,
++    pk: &VerifyingKey,
++    clock: &dyn Clock,
++) -> Result<CoreContext> {
+     require(is_initialized(paths), "TREZQORA is not set up on this computer")?;
+     let now = clock.now_utc();
+     let machine = MachineId::from_parts(&probe.probe());
+-    let mut keyring = Keyring::load(&paths.keyring_path())?;
+-    let (master, fully_matched) = keyring.unwrap_hw(&machine)?;
+-    if !fully_matched {
+-        keyring.rewrap_hw(&machine, &master)?; // a hardware part changed: refresh wraps so future boots stay fast
+-        keyring.save(&paths.keyring_path())?;
++    let kr_path = paths.keyring_path();
++    let mut keyring = Keyring::load(&kr_path)?;
++    let (master, fully_matched) = keyring.unwrap_hw_with(&machine, protector)?;
++    let was_locked = keyring.is_protected();
++    let mut upgraded = None;
++    if !fully_matched || !was_locked {
++        let mut fresh = keyring.clone();
++        if !fully_matched {
++            fresh.rewrap_hw(&machine, &master)?; // a hardware part changed: refresh wraps so future boots stay fast
++        }
++        match lock_for_windows_user(&kr_path, &mut fresh, &machine, &master, protector) {
++            Some(scheme) => {
++                keyring = fresh;
++                upgraded = (!was_locked).then_some(scheme);
++            }
++            // Hardware-only before and the Windows lock failed: refresh the wraps as before EA-01; retried next start.
++            None if !was_locked && !fully_matched => {
++                fresh.save(&kr_path)?;
++                keyring = fresh;
++            }
++            // A locked keyring is never written back hardware-only here: it still opens with 2 of 3 parts.
++            None => {}
++        }
++    } else {
++        repair_bak(&kr_path, &keyring);
+     }
+     let mut conn = db::open(&paths.db_path(), &master)?;
+     let db_path = paths.db_path();
+@@ -534,6 +652,10 @@ pub fn open_app(paths: &AppPaths, probe: &dyn HardwareProbe, pk: &VerifyingKey,
+         counter_id,
+         counter_code,
+     };
++    // EA-01: recorded before any later start-up check can stop the start, so the upgrade is never unlogged.
++    if let Some(scheme) = upgraded {
++        audit::log(&conn, &env, KEY_PROTECTION_UPGRADED_EVENT, None, "", scheme, &now)?;
++    }
+ 
+     let (key_b64, expiry): (String, String) =
+         conn.query_row("SELECT license_key_b64, expiry_date FROM license_state WHERE id = 1", [], |r| {
+@@ -666,7 +788,7 @@ fn note_issued(paths: &AppPaths, issued_at: &str) {
+     }
+ }
+ 
+-/// Moves an installation to a new computer: needs the Owner recovery code and a license issued for the NEW machine.
++/// `rehost_with` with no Windows lock (tests, non-Windows builds, and what older versions do).
+ pub fn rehost(
+     paths: &AppPaths,
+     recovery_code: &str,
+@@ -674,6 +796,20 @@ pub fn rehost(
+     probe: &dyn HardwareProbe,
+     pk: &VerifyingKey,
+     clock: &dyn Clock,
++) -> Result<()> {
++    rehost_with(paths, recovery_code, new_license_key, probe, &NoProtector, pk, clock)
++}
++
++/// Moves an installation to a new computer: needs the Owner recovery code and a license issued for the NEW machine.
++/// EA-01: the key is then locked for the current Windows user (hardware-only if that fails; retried next start).
++pub fn rehost_with(
++    paths: &AppPaths,
++    recovery_code: &str,
++    new_license_key: &str,
++    probe: &dyn HardwareProbe,
++    protector: &dyn KeyProtector,
++    pk: &VerifyingKey,
++    clock: &dyn Clock,
+ ) -> Result<()> {
+     let now = clock.now_utc();
+     let machine = MachineId::from_parts(&probe.probe());
+@@ -709,7 +845,60 @@ pub fn rehost(
+     tx.commit()?;
+     note_issued(paths, &info.payload.issued_at);
+     keyring.rewrap_hw(&machine, &master)?;
+-    keyring.save(&paths.keyring_path())?;
++    if lock_for_windows_user(&paths.keyring_path(), &mut keyring, &machine, &master, protector).is_none() {
++        keyring.save(&paths.keyring_path())?;
++    }
++    Ok(())
++}
++
++/// EA-01 (plan section 5): this Windows user cannot open the key (Windows reinstalled, profile reset) on the SAME
++/// computer. The Owner's recovery code opens it and it is locked again for this Windows user; no licence key is
++/// needed because the licence still names this PC. A wrong code changes nothing. When the hardware changed too,
++/// nothing changes and the answer says to use rehost (recovery code + a licence for this machine).
++pub fn unlock_key(
++    paths: &AppPaths,
++    recovery_code: &str,
++    probe: &dyn HardwareProbe,
++    protector: &dyn KeyProtector,
++    clock: &dyn Clock,
++) -> Result<()> {
++    require(is_initialized(paths), "TREZQORA is not set up on this computer")?;
++    let now = clock.now_utc();
++    let machine = MachineId::from_parts(&probe.probe());
++    let kr_path = paths.keyring_path();
++    let mut keyring = Keyring::load(&kr_path)?;
++    require(keyring.is_protected(), "the database key is not locked; this screen is not needed")?;
++    if keyring.unwrap_hw_with(&machine, protector).is_ok() {
++        return Err(CoreError::Invalid(
++            "this Windows user can already open the database key; restart TREZQORA".into(),
++        ));
++    }
++    let master = keyring.unwrap_recovery(recovery_code)?;
++    let mut conn = db::open(&paths.db_path(), &master)?;
++    let (counter_id, counter_code) = self_counter(&conn)?;
++    let bound: String = conn.query_row("SELECT machine_id FROM counters WHERE id = ?1", [counter_id], |r| r.get(0))?;
++    if !MachineId::parse(&bound).is_some_and(|b| b.matches(&machine)) {
++        return Err(CoreError::Invalid(
++            "this computer's hardware changed too: use the rehost screen (recovery code and a licence for this machine)".into(),
++        ));
++    }
++    let secret = load_chain_secret(&conn, &master)?;
++    let env = Env {
++        chain_key: ChainKey::derive(&secret),
++        counter_id,
++        counter_code: counter_code.clone(),
++    };
++    keyring.rewrap_hw(&machine, &master)?;
++    let scheme = match lock_for_windows_user(&kr_path, &mut keyring, &machine, &master, protector) {
++        Some(s) => s,
++        None => {
++            keyring.save(&kr_path)?; // hardware-only for now; the next start locks it again
++            "HARDWARE_ONLY"
++        }
++    };
++    let tx = conn.transaction()?;
++    audit::log(&tx, &env, KEY_UNLOCKED_EVENT, None, &counter_code, scheme, &now)?;
++    tx.commit()?;
+     Ok(())
+ }
+ 
+@@ -777,6 +966,12 @@ impl CoreContext {
+             posting_allowed: self.ensure_posting_allowed().is_ok(),
+             entitlements: self.license.ent.view(),
+             shop_timezone: String::new(),
++            key_protection: if self.keyring.is_protected() {
++                "WINDOWS_USER"
++            } else {
++                "HARDWARE_ONLY"
++            }
++            .into(),
+         }
+     }
+ 
+diff --git a/src-tauri/core/src/error.rs b/src-tauri/core/src/error.rs
+index 51086fd..5f86bea 100644
+--- a/src-tauri/core/src/error.rs
++++ b/src-tauri/core/src/error.rs
+@@ -12,6 +12,8 @@ pub enum CoreError {
+     WrongKey,
+     /// The machine's hardware no longer matches the key wrap / license.
+     HardwareMismatch,
++    /// EA-01: this Windows user cannot open the key (Windows reinstalled, profile reset): the recovery code opens it.
++    KeyLocked,
+     License(crate::license::LicenseError),
+     Auth(crate::auth::AuthError),
+     /// Postings are blocked (clock lock or license expired); read-only still works.
+@@ -36,6 +38,7 @@ impl fmt::Display for CoreError {
+             CoreError::Invalid(m) => write!(f, "{m}"),
+             CoreError::WrongKey => write!(f, "database cannot be opened with this key"),
+             CoreError::HardwareMismatch => write!(f, "this computer does not match the one this installation was created on"),
++            CoreError::KeyLocked => write!(f, "this Windows user cannot open the database key; enter your recovery code"),
+             CoreError::License(e) => write!(f, "license: {e}"),
+             CoreError::Auth(e) => write!(f, "{e}"),
+             CoreError::PostingBlocked(m) => write!(f, "posting blocked: {m}"),
+diff --git a/src-tauri/core/src/keyprotect.rs b/src-tauri/core/src/keyprotect.rs
+new file mode 100644
+index 0000000..4e94ec0
+--- /dev/null
++++ b/src-tauri/core/src/keyprotect.rs
+@@ -0,0 +1,28 @@
++//! EA-01 (Owner-approved plan `docs/EA01_DPAPI_PLAN.md`): a second lock on the hardware-sealed database key.
++//! The Windows build passes a DPAPI protector for the current Windows user (implemented in the app crate, so this
++//! crate keeps `#![forbid(unsafe_code)]`); other builds pass `NoProtector` and the keyring stays hardware-only.
++use crate::Result;
++
++pub trait KeyProtector {
++    /// The protection's name, or `None` when this build has no protection (the keyring then stays `v: 1`).
++    fn scheme(&self) -> Option<&'static str>;
++    /// Locks `data`; `entropy` must be given again to unlock it.
++    fn protect(&self, data: &[u8], entropy: &[u8]) -> Result<Vec<u8>>;
++    /// Unlocks data locked by `protect` for the same Windows user; any failure is an error, never other data.
++    fn unprotect(&self, data: &[u8], entropy: &[u8]) -> Result<Vec<u8>>;
++}
++
++/// No second lock (non-Windows builds and the older entry points). The keyring stays hardware-only (`v: 1`).
++pub struct NoProtector;
++
++impl KeyProtector for NoProtector {
++    fn scheme(&self) -> Option<&'static str> {
++        None
++    }
++    fn protect(&self, _data: &[u8], _entropy: &[u8]) -> Result<Vec<u8>> {
++        Err(crate::CoreError::Crypto("no key protection in this build".into()))
++    }
++    fn unprotect(&self, _data: &[u8], _entropy: &[u8]) -> Result<Vec<u8>> {
++        Err(crate::CoreError::Crypto("no key protection in this build".into()))
++    }
++}
+diff --git a/src-tauri/core/src/keyring.rs b/src-tauri/core/src/keyring.rs
+index 93008bc..e0e587d 100644
+--- a/src-tauri/core/src/keyring.rs
++++ b/src-tauri/core/src/keyring.rs
+@@ -3,6 +3,7 @@
+ //! Hardware wraps exist per usable part PAIR, so any 2 matching parts (of board/CPU/disk) unwrap the key.
+ use crate::crypto::{hkdf32, open, random_bytes, seal};
+ use crate::db::DbKey;
++use crate::keyprotect::KeyProtector;
+ use crate::machine::MachineId;
+ use crate::{CoreError, Result};
+ use base64::{engine::general_purpose::STANDARD, Engine};
+@@ -22,10 +23,18 @@ struct Wrap {
+ pub struct Keyring {
+     v: u8,
+     salt: String,
++    /// v1: the hardware wraps. v2 (EA-01): always empty; the wraps are inside `hw_dpapi`.
+     hw: Vec<Wrap>,
+     recovery: String,
++    /// EA-01 (v2): the hardware wraps, locked for the current Windows user (DPAPI). Older versions ignore this field,
++    /// find no hardware wrap and send the Owner to their rehost screen (recovery code + licence).
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    hw_dpapi: Option<String>,
+ }
+ 
++/// EA-01: the Windows lock's entropy: a fixed label plus this keyring's random salt.
++const DPAPI_LABEL: &[u8] = b"TREZQORA_KEY_V2";
++
+ /// EA-05: the previous good keyring, next to `keyring.json`.
+ pub fn bak_path(path: &Path) -> std::path::PathBuf {
+     path.with_extension("json.bak")
+@@ -89,6 +98,7 @@ impl Keyring {
+             salt: STANDARD.encode(salt),
+             hw: Vec::new(),
+             recovery: String::new(),
++            hw_dpapi: None,
+         };
+         let rk = recovery_key(&code, &salt)?;
+         kr.recovery = STANDARD.encode(seal(&rk, b"TZ-RECOVERY", master.as_slice())?);
+@@ -102,8 +112,7 @@ impl Keyring {
+             .map_err(|_| CoreError::Crypto("keyring is damaged".into()))
+     }
+ 
+-    /// Replaces the hardware wraps with ones for the current machine (rehost or part replacement).
+-    pub fn rewrap_hw(&mut self, machine: &MachineId, master: &[u8; 32]) -> Result<()> {
++    fn wraps_for(&self, machine: &MachineId, master: &[u8; 32]) -> Result<Vec<Wrap>> {
+         let salt = self.salt_bytes()?;
+         let mut wraps = Vec::new();
+         for pair in machine.usable_pairs() {
+@@ -118,20 +127,92 @@ impl Keyring {
+                 "this computer exposes fewer than 2 usable hardware identifiers".into(),
+             ));
+         }
+-        self.hw = wraps;
++        Ok(wraps)
++    }
++
++    fn entropy(&self) -> Result<Vec<u8>> {
++        let mut e = DPAPI_LABEL.to_vec();
++        e.extend_from_slice(&self.salt_bytes()?);
++        Ok(e)
++    }
++
++    /// Replaces the hardware wraps with ones for the current machine (rehost or part replacement). The result is
++    /// hardware-only (`v: 1`); `seal_hw` / `try_seal` lock it for the Windows user.
++    pub fn rewrap_hw(&mut self, machine: &MachineId, master: &[u8; 32]) -> Result<()> {
++        self.hw = self.wraps_for(machine, master)?;
++        self.hw_dpapi = None;
++        self.v = 1;
++        Ok(())
++    }
++
++    /// EA-01: fresh hardware wraps for this machine, locked for the Windows user by `p` (`v: 2`, no hardware-only
++    /// wrap is kept). With a protector that has no lock (`NoProtector`) this is `rewrap_hw`.
++    pub fn seal_hw(&mut self, machine: &MachineId, master: &[u8; 32], p: &dyn KeyProtector) -> Result<()> {
++        if p.scheme().is_none() {
++            return self.rewrap_hw(machine, master);
++        }
++        let wraps = Zeroizing::new(serde_json::to_vec(&self.wraps_for(machine, master)?)?);
++        let locked = p.protect(&wraps, &self.entropy()?)?;
++        self.hw = Vec::new();
++        self.hw_dpapi = Some(STANDARD.encode(locked));
++        self.v = 2;
+         Ok(())
+     }
+ 
++    /// EA-01: locks the key for the Windows user only after a round trip in memory opened the same key with this
++    /// machine; otherwise leaves the keyring as it was (hardware-only, the next start tries again). True when locked.
++    pub fn try_seal(&mut self, machine: &MachineId, master: &[u8; 32], p: &dyn KeyProtector) -> bool {
++        if p.scheme().is_none() {
++            return false;
++        }
++        let mut candidate = self.clone();
++        let ok = candidate.seal_hw(machine, master, p).is_ok()
++            && candidate
++                .unwrap_hw_with(machine, p)
++                .is_ok_and(|(k, _)| k.as_slice() == master.as_slice());
++        if ok {
++            *self = candidate;
++        }
++        ok
++    }
++
++    /// True when the hardware wraps are locked for a Windows user (v2).
++    pub fn is_protected(&self) -> bool {
++        self.hw_dpapi.is_some()
++    }
++
+     /// Returns (master key, fully_matched). `fully_matched` is false when some usable pairs failed, meaning a
+-    /// part changed and the wraps should be refreshed with `rewrap_hw`.
++    /// part changed and the wraps should be refreshed with `rewrap_hw`. Reads only the hardware-only wraps (v1);
++    /// a v2 keyring has none here, so this gives `HardwareMismatch` (what older versions see).
+     pub fn unwrap_hw(&self, machine: &MachineId) -> Result<(DbKey, bool)> {
++        self.unwrap_wraps(&self.hw, machine)
++    }
++
++    /// EA-01: like `unwrap_hw`, but a v2 keyring is first unlocked for the Windows user by `p`. When that fails
++    /// (another Windows user, Windows reinstalled, a build without the lock) the answer is `KeyLocked`.
++    pub fn unwrap_hw_with(&self, machine: &MachineId, p: &dyn KeyProtector) -> Result<(DbKey, bool)> {
++        let Some(locked) = &self.hw_dpapi else {
++            return self.unwrap_hw(machine);
++        };
++        if p.scheme().is_none() {
++            return Err(CoreError::KeyLocked);
++        }
++        let locked = STANDARD
++            .decode(locked)
++            .map_err(|_| CoreError::Crypto("keyring is damaged".into()))?;
++        let wraps = Zeroizing::new(p.unprotect(&locked, &self.entropy()?).map_err(|_| CoreError::KeyLocked)?);
++        let wraps: Vec<Wrap> = serde_json::from_slice(&wraps).map_err(|_| CoreError::Crypto("keyring is damaged".into()))?;
++        self.unwrap_wraps(&wraps, machine)
++    }
++
++    fn unwrap_wraps(&self, wraps: &[Wrap], machine: &MachineId) -> Result<(DbKey, bool)> {
+         let salt = self.salt_bytes()?;
+         let pairs = machine.usable_pairs();
+         let mut found: Option<DbKey> = None;
+         let mut ok = 0;
+         for pair in &pairs {
+             let name = format!("{}{}", pair.0, pair.1);
+-            if let Some(w) = self.hw.iter().find(|w| w.pair == name) {
++            if let Some(w) = wraps.iter().find(|w| w.pair == name) {
+                 let sealed = STANDARD
+                     .decode(&w.sealed)
+                     .map_err(|_| CoreError::Crypto("keyring is damaged".into()))?;
+@@ -144,11 +225,18 @@ impl Keyring {
+             }
+         }
+         match found {
+-            Some(k) => Ok((k, ok == pairs.len() && pairs.len() == self.hw.len())),
++            Some(k) => Ok((k, ok == pairs.len() && pairs.len() == wraps.len())),
+             None => Err(CoreError::HardwareMismatch),
+         }
+     }
+ 
++    /// EA-01: `create`, then locked for the Windows user by `p` when the in-memory round trip works (else v1).
++    pub fn create_with(machine: &MachineId, p: &dyn KeyProtector) -> Result<(Keyring, DbKey, String)> {
++        let (mut kr, master, code) = Keyring::create(machine)?;
++        kr.try_seal(machine, &master, p);
++        Ok((kr, master, code))
++    }
++
+     pub fn unwrap_recovery(&self, code: &str) -> Result<DbKey> {
+         let salt = self.salt_bytes()?;
+         let sealed = STANDARD
+@@ -161,12 +249,14 @@ impl Keyring {
+     }
+ 
+     /// Copy without hardware wraps: this is what travels inside `.trezbackup` files.
++    /// EA-01: always the v1 format with no Windows lock, so backup files keep the same layout for every version.
+     pub fn recovery_only(&self) -> Keyring {
+         Keyring {
+-            v: self.v,
++            v: 1,
+             salt: self.salt.clone(),
+             hw: Vec::new(),
+             recovery: self.recovery.clone(),
++            hw_dpapi: None,
+         }
+     }
+ 
+@@ -188,6 +278,21 @@ impl Keyring {
+         crate::util::write_durable(path, &path.with_extension("json.tmp"), &bytes)
+     }
+ 
++    /// EA-01 (plan section 4, steps 3 and 4): writes only `keyring.json` (flushed before the rename); the `.bak`
++    /// is left as it is.
++    pub fn write_main(&self, path: &Path) -> Result<()> {
++        crate::util::write_durable(path, &path.with_extension("json.tmp"), &serde_json::to_vec_pretty(self)?)
++    }
++
++    /// EA-01: writes only `keyring.json.bak`, as a copy of this keyring.
++    pub fn write_bak(&self, path: &Path) -> Result<()> {
++        crate::util::write_durable(
++            &bak_path(path),
++            &path.with_extension("json.bak.tmp"),
++            &serde_json::to_vec_pretty(self)?,
++        )
++    }
++
+     /// Reads `keyring.json`; when it is missing or damaged, the `keyring.json.bak` copy (EA-05).
+     pub fn load(path: &Path) -> Result<Keyring> {
+         let main = std::fs::read(path)
+diff --git a/src-tauri/core/src/lib.rs b/src-tauri/core/src/lib.rs
+index fd2a5d9..70cd228 100644
+--- a/src-tauri/core/src/lib.rs
++++ b/src-tauri/core/src/lib.rs
+@@ -31,6 +31,7 @@ pub mod ids;
+ pub mod importer;
+ pub mod index;
+ pub mod inventory;
++pub mod keyprotect;
+ pub mod keyring;
+ pub mod kits;
+ pub mod lan;
+@@ -77,6 +78,8 @@ mod tests_drafts;
+ #[cfg(test)]
+ mod tests_e2e;
+ #[cfg(test)]
++mod tests_ea01_dpapi;
++#[cfg(test)]
+ mod tests_ea03_chain_health;
+ #[cfg(test)]
+ mod tests_ea04_poison;
+diff --git a/src-tauri/core/src/restore.rs b/src-tauri/core/src/restore.rs
+index a4dde71..f9fda4e 100644
+--- a/src-tauri/core/src/restore.rs
++++ b/src-tauri/core/src/restore.rs
+@@ -14,6 +14,7 @@ use crate::backup::{self, parse_container};
+ use crate::chain::{self, ChainKey};
+ use crate::db::{self, DbKey};
+ use crate::ids::next_id;
++use crate::keyprotect::{KeyProtector, NoProtector};
+ use crate::keyring::Keyring;
+ use crate::machine::{HardwareProbe, MachineId};
+ use crate::util::{hex_encode, Clock};
+@@ -217,13 +218,25 @@ fn verify_into(
+     }))
+ }
+ 
+-/// Dry run: every check, nothing switched.
++/// `check_backup_with` with no Windows lock (tests and non-Windows builds).
+ pub fn check_backup(
+     paths: &AppPaths,
+     backup_path: &Path,
+     recovery_code: &str,
+     expected_sha: Option<&str>,
+     probe: &dyn HardwareProbe,
++) -> Result<RestoreReport> {
++    check_backup_with(paths, backup_path, recovery_code, expected_sha, probe, &NoProtector)
++}
++
++/// Dry run: every check, nothing switched.
++pub fn check_backup_with(
++    paths: &AppPaths,
++    backup_path: &Path,
++    recovery_code: &str,
++    expected_sha: Option<&str>,
++    probe: &dyn HardwareProbe,
++    protector: &dyn KeyProtector,
+ ) -> Result<RestoreReport> {
+     std::fs::create_dir_all(paths.tmp_dir())?;
+     let scratch = paths.tmp_dir().join("restore-check.db");
+@@ -232,7 +245,7 @@ pub fn check_backup(
+     let mut ok = v.is_some();
+     let mut loss = Loss::default();
+     if let Some(v) = &v {
+-        let r = compare_with_live(paths, probe, recovery_code, v, Mode::Tv01, &mut checks);
++        let r = compare_with_live(paths, probe, protector, recovery_code, v, Mode::Tv01, &mut checks);
+         match r {
+             Ok((true, l)) => loss = l,
+             Ok((false, l)) => {
+@@ -256,8 +269,7 @@ pub fn check_backup(
+     })
+ }
+ 
+-/// Verifies, then switches the live database. The app must have closed its connection first. The restored key is
+-/// re-wrapped for this computer's hardware; the next boot opens the restored data.
++/// `restore_with` with no Windows lock (tests and non-Windows builds).
+ pub fn restore(
+     paths: &AppPaths,
+     backup_path: &Path,
+@@ -267,7 +279,43 @@ pub fn restore(
+     clock: &dyn Clock,
+     rollback: Option<&RollbackApproval>,
+ ) -> Result<RestoreReport> {
+-    run(paths, backup_path, recovery_code, expected_sha, probe, clock, rollback, Mode::Tv01)
++    restore_with(
++        paths,
++        backup_path,
++        recovery_code,
++        expected_sha,
++        probe,
++        &NoProtector,
++        clock,
++        rollback,
++    )
++}
++
++/// Verifies, then switches the live database. The app must have closed its connection first. The restored key is
++/// re-wrapped for this computer's hardware and (EA-01) locked for the current Windows user; the next boot opens the
++/// restored data.
++#[allow(clippy::too_many_arguments)]
++pub fn restore_with(
++    paths: &AppPaths,
++    backup_path: &Path,
++    recovery_code: &str,
++    expected_sha: Option<&str>,
++    probe: &dyn HardwareProbe,
++    protector: &dyn KeyProtector,
++    clock: &dyn Clock,
++    rollback: Option<&RollbackApproval>,
++) -> Result<RestoreReport> {
++    run(
++        paths,
++        backup_path,
++        recovery_code,
++        expected_sha,
++        probe,
++        protector,
++        clock,
++        rollback,
++        Mode::Tv01,
++    )
+ }
+ 
+ #[allow(clippy::too_many_arguments)]
+@@ -277,6 +325,7 @@ fn run(
+     recovery_code: &str,
+     expected_sha: Option<&str>,
+     probe: &dyn HardwareProbe,
++    protector: &dyn KeyProtector,
+     clock: &dyn Clock,
+     rollback: Option<&RollbackApproval>,
+     mode: Mode,
+@@ -298,7 +347,18 @@ fn run(
+         });
+     };
+     // M3: nothing posted on this computer may be lost silently.
+-    let gate = gate(paths, probe, recovery_code, &v, mode, rollback, backup_path, &now, &mut checks);
++    let gate = gate(
++        paths,
++        probe,
++        protector,
++        recovery_code,
++        &v,
++        mode,
++        rollback,
++        backup_path,
++        &now,
++        &mut checks,
++    );
+     let accepted = match gate {
+         Ok(Gate::Go(a)) => a,
+         Ok(Gate::Refuse(loss)) => {
+@@ -319,6 +379,8 @@ fn run(
+     };
+     let machine = MachineId::from_parts(&probe.probe());
+     v.keyring.rewrap_hw(&machine, &v.master)?;
++    // EA-01: locked for this Windows user after a round trip in memory; hardware-only if that fails (next start retries).
++    v.keyring.try_seal(&machine, &v.master, protector);
+     // Record the restore inside the restored database before it goes live.
+     {
+         let mut conn = db::open(&v.scratch, &v.master)?;
+@@ -409,7 +471,7 @@ fn run(
+     })
+ }
+ 
+-/// Restore on a computer that cannot boot (or is new): the recovery code is the Owner's proof.
++/// `restore_from_backup_with` with no Windows lock (tests and non-Windows builds).
+ pub fn restore_from_backup(
+     paths: &AppPaths,
+     backup_path: &Path,
+@@ -417,7 +479,19 @@ pub fn restore_from_backup(
+     probe: &dyn HardwareProbe,
+     clock: &dyn Clock,
+ ) -> Result<RestoreReport> {
+-    run(paths, backup_path, recovery_code, None, probe, clock, None, Mode::NewPc)
++    restore_from_backup_with(paths, backup_path, recovery_code, probe, &NoProtector, clock)
++}
++
++/// Restore on a computer that cannot boot (or is new): the recovery code is the Owner's proof.
++pub fn restore_from_backup_with(
++    paths: &AppPaths,
++    backup_path: &Path,
++    recovery_code: &str,
++    probe: &dyn HardwareProbe,
++    protector: &dyn KeyProtector,
++    clock: &dyn Clock,
++) -> Result<RestoreReport> {
++    run(paths, backup_path, recovery_code, None, probe, protector, clock, None, Mode::NewPc)
+ }
+ 
+ // ------------------------------------------------------------------ M3: compare with the live database
+@@ -494,7 +568,7 @@ enum Live {
+ }
+ 
+ /// Opens this computer's current database read-only in spirit (no migration, no write) for the comparison.
+-fn open_live(paths: &AppPaths, probe: &dyn HardwareProbe, recovery_code: &str) -> Live {
++fn open_live(paths: &AppPaths, probe: &dyn HardwareProbe, protector: &dyn KeyProtector, recovery_code: &str) -> Live {
+     let db_path = paths.db_path();
+     if !db_path.exists() {
+         return Live::Absent;
+@@ -502,7 +576,7 @@ fn open_live(paths: &AppPaths, probe: &dyn HardwareProbe, recovery_code: &str) -
+     let attempt = || -> Result<(Connection, crate::db::DbKey)> {
+         let keyring = Keyring::load(&paths.keyring_path())?;
+         let machine = MachineId::from_parts(&probe.probe());
+-        let master = match keyring.unwrap_hw(&machine) {
++        let master = match keyring.unwrap_hw_with(&machine, protector) {
+             Ok((k, _)) => k,
+             Err(_) => keyring.unwrap_recovery(recovery_code)?,
+         };
+@@ -619,6 +693,7 @@ fn find_loss(live: &Connection, backup: &Connection) -> Result<Loss> {
+ fn compare_with_live(
+     paths: &AppPaths,
+     probe: &dyn HardwareProbe,
++    protector: &dyn KeyProtector,
+     recovery_code: &str,
+     v: &Verified,
+     mode: Mode,
+@@ -647,7 +722,7 @@ fn compare_with_live(
+             (true, Loss::default())
+         }
+     };
+-    let live = match open_live(paths, probe, recovery_code) {
++    let live = match open_live(paths, probe, protector, recovery_code) {
+         Live::Absent => {
+             check(checks, "rollback", true, "no database on this computer yet; nothing can be lost");
+             return Ok((true, Loss::default()));
+@@ -687,6 +762,7 @@ fn compare_with_live(
+ fn gate(
+     paths: &AppPaths,
+     probe: &dyn HardwareProbe,
++    protector: &dyn KeyProtector,
+     recovery_code: &str,
+     v: &Verified,
+     mode: Mode,
+@@ -695,7 +771,7 @@ fn gate(
+     now: &str,
+     checks: &mut Vec<Check>,
+ ) -> Result<Gate> {
+-    let (go, loss) = compare_with_live(paths, probe, recovery_code, v, mode, checks)?;
++    let (go, loss) = compare_with_live(paths, probe, protector, recovery_code, v, mode, checks)?;
+     if go {
+         return Ok(Gate::Go(None));
+     }
+@@ -703,7 +779,7 @@ fn gate(
+         return Ok(Gate::Refuse(loss));
+     };
+     // The Owner accepts the rollback: Owner role and Owner PIN, checked on the live database (audit-logged there).
+-    let Live::Open(live, master) = open_live(paths, probe, recovery_code) else {
++    let Live::Open(live, master) = open_live(paths, probe, protector, recovery_code) else {
+         return Ok(Gate::Refuse(loss));
+     };
+     let secret = load_secret(&live, &master, "chain_master_secret")?;
+diff --git a/src-tauri/core/src/tests_ea01_dpapi.rs b/src-tauri/core/src/tests_ea01_dpapi.rs
+new file mode 100644
+index 0000000..a49e0e9
+--- /dev/null
++++ b/src-tauri/core/src/tests_ea01_dpapi.rs
+@@ -0,0 +1,473 @@
++//! EA-01 (Owner-approved plan `docs/EA01_DPAPI_PLAN.md`): the hardware-sealed copy of the database key is also
++//! locked for the current Windows user (DPAPI on Windows). Here a test protector stands in for DPAPI: each
++//! "Windows user" has its own secret, and it can be told to fail at a chosen step. Only a test signing key is used.
++use crate::app::{self, AppPaths, SetupInput, SetupResult};
++use crate::keyprotect::{KeyProtector, NoProtector};
++use crate::keyring::{bak_path, Keyring};
++use crate::license::{LicenseError, LicensePayload};
++use crate::machine::{FixedProbe, HardwareProbe, MachineId, MachineParts};
++use crate::util::{Clock, FixedClock};
++use crate::{auth, restore, vendor, CoreError, Result};
++use std::cell::Cell;
++
++const PIN: &str = "123456";
++
++/// Stands in for DPAPI. `user` is the Windows user's secret; `fail_protect` makes `protect` fail; `fail_unprotect_from`
++/// makes every `unprotect` call from that call number on fail (1 = the first call).
++struct TestProtector {
++    user: [u8; 32],
++    fail_protect: Cell<bool>,
++    fail_unprotect_from: Cell<Option<usize>>,
++    unprotects: Cell<usize>,
++}
++
++impl TestProtector {
++    fn user(n: u8) -> TestProtector {
++        TestProtector {
++            user: [n; 32],
++            fail_protect: Cell::new(false),
++            fail_unprotect_from: Cell::new(None),
++            unprotects: Cell::new(0),
++        }
++    }
++}
++
++impl KeyProtector for TestProtector {
++    fn scheme(&self) -> Option<&'static str> {
++        Some("TEST_USER")
++    }
++    fn protect(&self, data: &[u8], entropy: &[u8]) -> Result<Vec<u8>> {
++        if self.fail_protect.get() {
++            return Err(CoreError::Crypto("test protector: protect refused".into()));
++        }
++        crate::crypto::seal(&self.user, entropy, data)
++    }
++    fn unprotect(&self, data: &[u8], entropy: &[u8]) -> Result<Vec<u8>> {
++        let n = self.unprotects.get() + 1;
++        self.unprotects.set(n);
++        if self.fail_unprotect_from.get().is_some_and(|from| n >= from) {
++            return Err(CoreError::Crypto("test protector: unprotect refused".into()));
++        }
++        crate::crypto::open(&self.user, entropy, data)
++    }
++}
++
++struct Shop {
++    _dir: tempfile::TempDir,
++    paths: AppPaths,
++    pc: FixedProbe,
++    sk: ed25519_dalek::SigningKey,
++    clock: FixedClock,
++    setup: SetupResult,
++}
++
++impl Shop {
++    fn pk(&self) -> ed25519_dalek::VerifyingKey {
++        self.sk.verifying_key()
++    }
++    fn open(&self, p: &dyn KeyProtector) -> Result<app::CoreContext> {
++        app::open_app_with(&self.paths, &self.pc, p, &self.pk(), &self.clock)
++    }
++    fn main_bytes(&self) -> Vec<u8> {
++        std::fs::read(self.paths.keyring_path()).unwrap()
++    }
++    fn bak_bytes(&self) -> Vec<u8> {
++        std::fs::read(bak_path(&self.paths.keyring_path())).unwrap()
++    }
++    fn main_json(&self) -> serde_json::Value {
++        serde_json::from_slice(&self.main_bytes()).unwrap()
++    }
++    fn bak_json(&self) -> serde_json::Value {
++        serde_json::from_slice(&self.bak_bytes()).unwrap()
++    }
++}
++
++fn probe(tag: &str) -> FixedProbe {
++    FixedProbe(MachineParts {
++        board: Some(format!("BOARD-{tag}-1")),
++        cpu: Some(format!("CPU-{tag}-2")),
++        disk: Some(format!("DISK-{tag}-3")),
++    })
++}
++
++fn licence(sk: &ed25519_dalek::SigningKey, p: &FixedProbe, issued: &str) -> String {
++    vendor::issue_license(
++        sk,
++        &LicensePayload {
++            v: 1,
++            license_id: "LIC-EA01".into(),
++            customer: "Synthetic Pharmacy".into(),
++            machine_id: MachineId::from_parts(&p.probe()).to_string(),
++            plan: "SINGLE".into(),
++            max_counters: 1,
++            issued_at: issued.into(),
++            expiry_date: "2027-12-07".into(),
++        },
++    )
++    .unwrap()
++}
++
++fn input(key: String) -> SetupInput {
++    SetupInput {
++        license_key: key,
++        pharmacy_name: "Synthetic Pharmacy".into(),
++        pharmacy_address: String::new(),
++        pharmacy_phone: String::new(),
++        owner_username: "owner".into(),
++        owner_full_name: "Synthetic Owner".into(),
++        owner_pin: PIN.into(),
++        printer_name: String::new(),
++        printer_connection: "USB".into(),
++        printer_address: String::new(),
++        paper_width_mm: 80,
++        receipt_header: String::new(),
++        receipt_footer: String::new(),
++        receipt_language: "EN".into(),
++        backup_local_dir: String::new(),
++        backup_usb_drive: String::new(),
++        backup_sync_folder: String::new(),
++    }
++}
++
++/// A shop set up with `p` (`NoProtector` = an installation made by the previous version: hardware-only, `v: 1`).
++fn shop(tag: &str, p: &dyn KeyProtector) -> Shop {
++    let dir = tempfile::tempdir().unwrap();
++    let paths = AppPaths {
++        data_dir: dir.path().join("data"),
++        anchor_dir: dir.path().join("anchor"),
++        fallback_backup_dir: dir.path().join("fallback"),
++    };
++    let pc = probe(tag);
++    let sk = vendor::new_signing_key();
++    let clock = FixedClock::new("2026-12-07 10:00:00");
++    let (ctx, setup) =
++        app::first_time_setup_with(&paths, &input(licence(&sk, &pc, "2026-12-01")), &pc, p, &sk.verifying_key(), &clock).unwrap();
++    drop(ctx);
++    Shop {
++        _dir: dir,
++        paths,
++        pc,
++        sk,
++        clock,
++        setup,
++    }
++}
++
++fn audit_count(ctx: &app::CoreContext, event: &str) -> i64 {
++    ctx.conn
++        .query_row("SELECT count(*) FROM audit_log WHERE event_type = ?1", [event], |r| r.get(0))
++        .unwrap()
++}
++
++fn is_v2(j: &serde_json::Value) -> bool {
++    j["v"] == 2 && j["hw"].as_array().is_some_and(|a| a.is_empty()) && j["hw_dpapi"].as_str().is_some_and(|s| !s.is_empty())
++}
++
++fn is_v1(j: &serde_json::Value) -> bool {
++    j["v"] == 1 && j["hw"].as_array().is_some_and(|a| !a.is_empty()) && j.get("hw_dpapi").is_none()
++}
++
++#[test]
++fn a_new_install_locks_the_key_for_the_windows_user_and_keeps_no_hardware_only_copy() {
++    let user = TestProtector::user(1);
++    let s = shop("NEW", &user);
++    assert!(is_v2(&s.main_json()), "{}", s.main_json());
++    assert!(is_v2(&s.bak_json()), "{}", s.bak_json());
++    // Hardware alone (another Windows user, or a build without the lock) no longer opens the key.
++    assert!(matches!(s.open(&NoProtector), Err(CoreError::KeyLocked)));
++    assert!(matches!(s.open(&TestProtector::user(2)), Err(CoreError::KeyLocked)));
++    // The right Windows user on the right hardware does.
++    let ctx = s.open(&user).unwrap();
++    assert_eq!(ctx.status().key_protection, "WINDOWS_USER");
++    drop(ctx);
++    // The right Windows user on other hardware does not.
++    assert!(matches!(
++        app::open_app_with(&s.paths, &probe("OTHER"), &user, &s.pk(), &s.clock),
++        Err(CoreError::HardwareMismatch)
++    ));
++}
++
++#[test]
++fn an_existing_install_is_upgraded_once_and_the_bak_is_replaced_only_after_the_read_back() {
++    let s = shop("UPG", &NoProtector);
++    assert!(is_v1(&s.main_json()), "{}", s.main_json());
++    let ctx = s.open(&NoProtector).unwrap();
++    assert_eq!(ctx.status().key_protection, "HARDWARE_ONLY");
++    drop(ctx);
++
++    let user = TestProtector::user(1);
++    let ctx = s.open(&user).unwrap();
++    assert_eq!(ctx.status().key_protection, "WINDOWS_USER");
++    assert_eq!(audit_count(&ctx, "KEY_PROTECTION_UPGRADED"), 1);
++    let details: String = ctx
++        .conn
++        .query_row(
++            "SELECT details FROM audit_log WHERE event_type = 'KEY_PROTECTION_UPGRADED'",
++            [],
++            |r| r.get(0),
++        )
++        .unwrap();
++    assert_eq!(details, "TEST_USER");
++    // In-memory test (1), read-back of keyring.json (2): only then the .bak.
++    assert_eq!(user.unprotects.get(), 2);
++    drop(ctx);
++    assert!(is_v2(&s.main_json()));
++    assert_eq!(s.bak_bytes(), s.main_bytes(), "the .bak is the same v2 file");
++    // No hardware-only wrap is left anywhere in the data folder.
++    for e in std::fs::read_dir(&s.paths.data_dir).unwrap().flatten() {
++        let name = e.file_name().to_string_lossy().into_owned();
++        if name.starts_with("keyring") {
++            let j: serde_json::Value = serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap();
++            assert!(is_v2(&j), "{name}: {j}");
++        }
++    }
++    // The next start opens it and does not upgrade again.
++    let ctx = s.open(&user).unwrap();
++    assert_eq!(audit_count(&ctx, "KEY_PROTECTION_UPGRADED"), 1);
++}
++
++#[test]
++fn a_failed_upgrade_step_keeps_a_keyring_that_opens_the_shop_and_retries_next_start() {
++    let s = shop("FAIL", &NoProtector);
++    let v1 = s.main_bytes();
++    let user = TestProtector::user(1);
++
++    // Step 2: the Windows lock refuses. The shop opens on v1 as today; nothing is written.
++    user.fail_protect.set(true);
++    let ctx = s.open(&user).unwrap();
++    assert_eq!(ctx.status().key_protection, "HARDWARE_ONLY");
++    assert_eq!(audit_count(&ctx, "KEY_PROTECTION_UPGRADED"), 0);
++    drop(ctx);
++    assert_eq!(s.main_bytes(), v1);
++    user.fail_protect.set(false);
++
++    // Step 2: the in-memory round trip fails.
++    user.unprotects.set(0);
++    user.fail_unprotect_from.set(Some(1));
++    s.open(&user).unwrap();
++    assert_eq!(s.main_bytes(), v1);
++
++    // Step 3: keyring.json cannot be written (its temporary file is blocked).
++    user.fail_unprotect_from.set(None);
++    let tmp = s.paths.keyring_path().with_extension("json.tmp");
++    std::fs::create_dir_all(&tmp).unwrap();
++    let ctx = s.open(&user).unwrap();
++    assert_eq!(ctx.status().key_protection, "HARDWARE_ONLY");
++    drop(ctx);
++    assert_eq!(s.main_bytes(), v1);
++    std::fs::remove_dir_all(&tmp).unwrap();
++
++    // Step 4: the read-back of keyring.json fails. keyring.json goes back to v1, the .bak was never touched.
++    user.unprotects.set(0);
++    user.fail_unprotect_from.set(Some(2));
++    let ctx = s.open(&user).unwrap();
++    assert_eq!(ctx.status().key_protection, "HARDWARE_ONLY");
++    assert_eq!(audit_count(&ctx, "KEY_PROTECTION_UPGRADED"), 0);
++    drop(ctx);
++    assert_eq!(s.main_bytes(), v1);
++    assert!(is_v1(&s.bak_json()));
++    // Hardware alone still opens the shop after every failure.
++    s.open(&NoProtector).unwrap();
++
++    // The .bak cannot be replaced after a good read-back: keyring.json is v2, and the next start repairs the .bak.
++    user.fail_unprotect_from.set(None);
++    let bak_tmp = s.paths.keyring_path().with_extension("json.bak.tmp");
++    std::fs::create_dir_all(&bak_tmp).unwrap();
++    s.open(&user).unwrap();
++    assert!(is_v2(&s.main_json()));
++    assert!(is_v1(&s.bak_json()), "the .bak write was blocked");
++    std::fs::remove_dir_all(&bak_tmp).unwrap();
++    let ctx = s.open(&user).unwrap();
++    assert_eq!(audit_count(&ctx, "KEY_PROTECTION_UPGRADED"), 1);
++    drop(ctx);
++    assert_eq!(
++        s.bak_bytes(),
++        s.main_bytes(),
++        "the hardware-only .bak is replaced at the next start"
++    );
++}
++
++#[test]
++fn a_locked_key_opens_with_the_recovery_code_and_is_locked_again_for_this_user() {
++    let old_user = TestProtector::user(1);
++    let s = shop("LOCK", &old_user);
++    // Windows was reinstalled: a new user secret.
++    let new_user = TestProtector::user(7);
++    assert!(matches!(s.open(&new_user), Err(CoreError::KeyLocked)));
++
++    // A wrong recovery code changes nothing.
++    let (main, bak) = (s.main_bytes(), s.bak_bytes());
++    let e = app::unlock_key(&s.paths, "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AA", &s.pc, &new_user, &s.clock).unwrap_err();
++    assert!(e.to_string().contains("recovery code"), "{e}");
++    assert_eq!((s.main_bytes(), s.bak_bytes()), (main.clone(), bak.clone()));
++
++    // Other hardware too: the rehost screen is needed (recovery code + licence); nothing changes here.
++    let e = app::unlock_key(&s.paths, &s.setup.recovery_code, &probe("OTHER"), &new_user, &s.clock).unwrap_err();
++    assert!(e.to_string().contains("rehost"), "{e}");
++    assert_eq!((s.main_bytes(), s.bak_bytes()), (main, bak));
++
++    // The right code on the same PC: no licence key needed; the key is locked for the new user.
++    app::unlock_key(&s.paths, &s.setup.recovery_code, &s.pc, &new_user, &s.clock).unwrap();
++    assert!(is_v2(&s.main_json()));
++    assert_eq!(s.bak_bytes(), s.main_bytes());
++    let ctx = s.open(&new_user).unwrap();
++    assert_eq!(audit_count(&ctx, "KEY_UNLOCKED_WITH_RECOVERY_CODE"), 1);
++    let owner = auth::login(&ctx.conn, &ctx.env, "owner", PIN, &s.clock.now_utc()).unwrap();
++    assert!(owner.is_owner());
++    drop(ctx);
++    assert!(matches!(s.open(&old_user), Err(CoreError::KeyLocked)));
++}
++
++#[test]
++fn backups_are_unchanged_and_a_new_pc_restore_locks_the_key_for_its_own_user() {
++    let user = TestProtector::user(1);
++    let s = shop("BKP", &user);
++    let ctx = s.open(&user).unwrap();
++    // The keyring inside a backup is byte-for-byte the old format: v 1, no hardware wrap, no Windows lock.
++    let inside = ctx.keyring.recovery_only().to_bytes().unwrap();
++    let j: serde_json::Value = serde_json::from_slice(&inside).unwrap();
++    let keys: Vec<&str> = j.as_object().unwrap().keys().map(|k| k.as_str()).collect();
++    assert_eq!(keys, vec!["hw", "recovery", "salt", "v"]);
++    assert_eq!((j["v"].clone(), j["hw"].clone()), (serde_json::json!(1), serde_json::json!([])));
++    s.clock.advance(60);
++    let file = ctx
++        .run_backup(&s.clock)
++        .unwrap()
++        .into_iter()
++        .find(|o| o.ok)
++        .expect("a verified backup")
++        .path;
++    drop(ctx);
++
++    // A new PC with another Windows user: restore with the recovery code, then rehost with its licence.
++    let new_dir = tempfile::tempdir().unwrap();
++    let new_paths = AppPaths {
++        data_dir: new_dir.path().join("data"),
++        anchor_dir: new_dir.path().join("anchor"),
++        fallback_backup_dir: new_dir.path().join("fallback"),
++    };
++    let new_pc = probe("BKP-NEW");
++    let new_user = TestProtector::user(9);
++    s.clock.advance(3_600);
++    let rep = restore::restore_from_backup_with(
++        &new_paths,
++        std::path::Path::new(&file),
++        &s.setup.recovery_code,
++        &new_pc,
++        &new_user,
++        &s.clock,
++    )
++    .unwrap();
++    assert!(rep.ok && rep.restored, "{:?}", rep.checks);
++    let j: serde_json::Value = serde_json::from_slice(&std::fs::read(new_paths.keyring_path()).unwrap()).unwrap();
++    assert!(is_v2(&j), "{j}");
++    assert!(matches!(
++        app::open_app_with(&new_paths, &new_pc, &new_user, &s.pk(), &s.clock),
++        Err(CoreError::License(LicenseError::WrongMachine))
++    ));
++    app::rehost_with(
++        &new_paths,
++        &s.setup.recovery_code,
++        &licence(&s.sk, &new_pc, "2026-12-07"),
++        &new_pc,
++        &new_user,
++        &s.pk(),
++        &s.clock,
++    )
++    .unwrap();
++    let j: serde_json::Value = serde_json::from_slice(&std::fs::read(new_paths.keyring_path()).unwrap()).unwrap();
++    assert!(is_v2(&j), "{j}");
++    let bak: serde_json::Value = serde_json::from_slice(&std::fs::read(bak_path(&new_paths.keyring_path())).unwrap()).unwrap();
++    assert!(is_v2(&bak), "{bak}");
++    app::open_app_with(&new_paths, &new_pc, &new_user, &s.pk(), &s.clock).unwrap();
++    assert!(matches!(
++        app::open_app_with(&new_paths, &new_pc, &user, &s.pk(), &s.clock),
++        Err(CoreError::KeyLocked)
++    ));
++}
++
++#[test]
++fn a_changed_hardware_part_still_opens_with_two_of_three_and_stays_locked() {
++    let user = TestProtector::user(1);
++    let s = shop("PART", &user);
++    let new_disk = FixedProbe(MachineParts {
++        board: Some("BOARD-PART-1".into()),
++        cpu: Some("CPU-PART-2".into()),
++        disk: Some("DISK-REPLACED-9".into()),
++    });
++    // The licence names the machine ID, so a changed part means a rehost for the licence; the key itself must still
++    // open with 2 of 3 parts and be refreshed while staying locked for the Windows user.
++    let kr = Keyring::load(&s.paths.keyring_path()).unwrap();
++    let (k1, full) = kr.unwrap_hw_with(&MachineId::from_parts(&new_disk.probe()), &user).unwrap();
++    assert!(!full, "one part changed");
++    let (k0, _) = kr.unwrap_hw_with(&MachineId::from_parts(&s.pc.probe()), &user).unwrap();
++    assert_eq!(k0[..], k1[..]);
++    let mut kr2 = kr.clone();
++    kr2.seal_hw(&MachineId::from_parts(&new_disk.probe()), &k1, &user).unwrap();
++    assert!(kr2.is_protected());
++    assert!(kr2.unwrap_hw_with(&MachineId::from_parts(&new_disk.probe()), &user).unwrap().1);
++    assert!(matches!(
++        kr2.unwrap_hw_with(&MachineId::from_parts(&new_disk.probe()), &NoProtector),
++        Err(CoreError::KeyLocked)
++    ));
++
++    // The full start with the changed disk (the licence also matches 2 of 3). If the Windows lock fails while the
++    // wraps are refreshed, the locked keyring is kept as it is: never written back hardware-only.
++    let before = s.main_bytes();
++    user.fail_protect.set(true);
++    let ctx = app::open_app_with(&s.paths, &new_disk, &user, &s.pk(), &s.clock).unwrap();
++    assert_eq!(ctx.status().key_protection, "WINDOWS_USER");
++    drop(ctx);
++    assert_eq!(s.main_bytes(), before, "unchanged, still locked");
++    // With the lock working, the wraps are refreshed for the new disk and stay locked; no upgrade row is written.
++    user.fail_protect.set(false);
++    let ctx = app::open_app_with(&s.paths, &new_disk, &user, &s.pk(), &s.clock).unwrap();
++    assert_eq!(audit_count(&ctx, "KEY_PROTECTION_UPGRADED"), 0);
++    drop(ctx);
++    assert!(is_v2(&s.main_json()) && is_v2(&s.bak_json()));
++    assert_ne!(s.main_bytes(), before, "refreshed");
++    let kr = Keyring::load(&s.paths.keyring_path()).unwrap();
++    assert!(
++        kr.unwrap_hw_with(&MachineId::from_parts(&new_disk.probe()), &user).unwrap().1,
++        "fully matched now"
++    );
++}
++
++#[test]
++fn rollback_to_the_previous_version_works_with_the_recovery_code_and_the_existing_licence() {
++    let user = TestProtector::user(1);
++    let s = shop("ROLL", &user);
++    // The previous version reads only `hw`, which is now empty, so it cannot open the key with hardware alone and
++    // shows its rehost screen. The recovery wrap is unchanged and opens the key.
++    let j = s.main_json();
++    assert_eq!(j["hw"], serde_json::json!([]));
++    let kr = Keyring::load(&s.paths.keyring_path()).unwrap();
++    assert!(matches!(
++        kr.unwrap_hw(&MachineId::from_parts(&s.pc.probe())),
++        Err(CoreError::KeyLocked | CoreError::HardwareMismatch)
++    ));
++    kr.unwrap_recovery(&s.setup.recovery_code).unwrap();
++    // Its rehost with the recovery code and this PC's existing licence writes a hardware-only keyring again.
++    app::rehost(
++        &s.paths,
++        &s.setup.recovery_code,
++        &licence(&s.sk, &s.pc, "2026-12-01"),
++        &s.pc,
++        &s.pk(),
++        &s.clock,
++    )
++    .unwrap();
++    assert!(is_v1(&s.main_json()), "{}", s.main_json());
++    s.open(&NoProtector).unwrap();
++
++    // The previous version keeps the `v` it read (2) when it writes its hardware wraps back. Going forward again,
++    // this version treats that file as hardware-only and locks it for the Windows user at the next start.
++    let mut j = s.main_json();
++    j["v"] = serde_json::json!(2);
++    std::fs::write(s.paths.keyring_path(), serde_json::to_vec_pretty(&j).unwrap()).unwrap();
++    let ctx = s.open(&user).unwrap();
++    assert_eq!(ctx.status().key_protection, "WINDOWS_USER");
++    assert_eq!(audit_count(&ctx, "KEY_PROTECTION_UPGRADED"), 1);
++    drop(ctx);
++    assert!(is_v2(&s.main_json()) && is_v2(&s.bak_json()));
++}
+diff --git a/src-tauri/src/commands.rs b/src-tauri/src/commands.rs
+index 24dd75c..00de7c6 100644
+--- a/src-tauri/src/commands.rs
++++ b/src-tauri/src/commands.rs
+@@ -66,7 +66,7 @@ fn user_dto(u: &AuthUser) -> UserDto {
+ #[derive(Serialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct StatusDto {
+-    /// NOT_SETUP | READY | HARDWARE_MISMATCH | FAILED
++    /// NOT_SETUP | READY | HARDWARE_MISMATCH | KEY_LOCKED | FAILED
+     boot: String,
+     error: Option<String>,
+     machine_id: Option<String>,
+@@ -83,6 +83,8 @@ pub struct StatusDto {
+     entitlements: Option<trezqora_core::entitlement::EntitlementView>,
+     /// The shop timezone (Settings); the UI shows every time in it.
+     shop_timezone: Option<String>,
++    /// EA-01: WINDOWS_USER (key locked for this Windows user) or HARDWARE_ONLY (locked at the next start).
++    key_protection: Option<String>,
+ }
+ 
+ fn status_of(g: &Inner) -> StatusDto {
+@@ -90,6 +92,7 @@ fn status_of(g: &Inner) -> StatusDto {
+         Boot::NotBooted | Boot::NotSetup => ("NOT_SETUP".to_string(), None),
+         Boot::Ready => ("READY".to_string(), None),
+         Boot::HardwareMismatch => ("HARDWARE_MISMATCH".to_string(), None),
++        Boot::KeyLocked => ("KEY_LOCKED".to_string(), None),
+         Boot::Failed(m) => ("FAILED".to_string(), Some(m.clone())),
+     };
+     let now = g.clock.now_utc();
+@@ -109,6 +112,7 @@ fn status_of(g: &Inner) -> StatusDto {
+         counter_code: g.ctx.as_ref().map(|c| c.env.counter_code.clone()),
+         entitlements: st.as_ref().map(|s| s.entitlements.clone()),
+         shop_timezone: st.as_ref().map(|s| s.shop_timezone.clone()),
++        key_protection: st.as_ref().map(|s| s.key_protection.clone()),
+     }
+ }
+ 
+@@ -134,7 +138,7 @@ pub async fn run_wizard(state: State<'_, AppState>, input: SetupInput) -> Cmd<Wi
+         return Err("this computer is already set up".into());
+     }
+     let pk = license::vendor_public_key().map_err(|e| e.to_string())?;
+-    let (ctx, res) = app::first_time_setup(&g.paths, &input, &SystemProbe, &pk, &g.clock).map_err(err)?;
++    let (ctx, res) = app::first_time_setup_with(&g.paths, &input, &SystemProbe, crate::dpapi::protector(), &pk, &g.clock).map_err(err)?;
+     g.ctx = Some(ctx);
+     g.boot = Boot::Ready;
+     Ok(WizardResultDto {
+@@ -442,7 +446,32 @@ pub async fn rehost_installation(state: State<'_, AppState>, recovery_code: Stri
+         return Err("rehosting is only available when this computer does not match the installation".into());
+     }
+     let pk = license::vendor_public_key().map_err(|e| e.to_string())?;
+-    app::rehost(&g.paths, &recovery_code, &license_key, &SystemProbe, &pk, &g.clock).map_err(err)?;
++    app::rehost_with(
++        &g.paths,
++        &recovery_code,
++        &license_key,
++        &SystemProbe,
++        crate::dpapi::protector(),
++        &pk,
++        &g.clock,
++    )
++    .map_err(err)?;
++    g.boot = Boot::NotBooted;
++    ensure_boot(&mut g);
++    Ok(())
++}
++
++/// EA-01: this Windows user cannot open the database key (Windows reinstalled, profile reset) on the same computer.
++/// The Owner's recovery code opens it and locks it again for this Windows user; no licence key is needed. Only
++/// while the start is blocked by exactly that; a wrong code changes nothing. Audit-logged in the core.
++#[tauri::command]
++pub async fn unlock_key_with_recovery_code(state: State<'_, AppState>, recovery_code: String) -> Cmd<()> {
++    let mut g = lock(&state)?;
++    ensure_boot(&mut g);
++    if g.boot != Boot::KeyLocked {
++        return Err("the recovery code is only asked for here when this Windows user cannot open the database key".into());
++    }
++    app::unlock_key(&g.paths, &recovery_code, &SystemProbe, crate::dpapi::protector(), &g.clock).map_err(err)?;
+     g.boot = Boot::NotBooted;
+     ensure_boot(&mut g);
+     Ok(())
+diff --git a/src-tauri/src/dpapi.rs b/src-tauri/src/dpapi.rs
+new file mode 100644
+index 0000000..278db67
+--- /dev/null
++++ b/src-tauri/src/dpapi.rs
+@@ -0,0 +1,110 @@
++//! EA-01 (Owner-approved plan `docs/EA01_DPAPI_PLAN.md`): the Windows lock on the database key. DPAPI for the
++//! CURRENT Windows user (Owner answer 1), with no prompt (`CRYPTPROTECT_UI_FORBIDDEN`) and the keyring's own
++//! entropy. The core crate stays free of `unsafe`; it only sees the `KeyProtector` trait.
++use trezqora_core::keyprotect::KeyProtector;
++
++/// The protector the running app passes to the core: DPAPI on Windows, none elsewhere (dev builds on Linux/macOS).
++pub fn protector() -> &'static dyn KeyProtector {
++    #[cfg(windows)]
++    {
++        &win::WindowsUser
++    }
++    #[cfg(not(windows))]
++    {
++        &trezqora_core::keyprotect::NoProtector
++    }
++}
++
++#[cfg(windows)]
++mod win {
++    use trezqora_core::keyprotect::KeyProtector;
++    use trezqora_core::{CoreError, Result};
++    use windows::core::PCWSTR;
++    use windows::Win32::Foundation::{LocalFree, HLOCAL};
++    use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
++
++    /// DPAPI, current Windows user scope (no `CRYPTPROTECT_LOCAL_MACHINE`).
++    pub struct WindowsUser;
++
++    fn blob(data: &[u8]) -> Result<CRYPT_INTEGER_BLOB> {
++        let len = u32::try_from(data.len()).map_err(|_| CoreError::Crypto("key data is too large".into()))?;
++        Ok(CRYPT_INTEGER_BLOB {
++            cbData: len,
++            pbData: data.as_ptr() as *mut u8,
++        })
++    }
++
++    /// Copies the buffer DPAPI allocated, wipes it and frees it with `LocalFree`.
++    fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
++        if out.pbData.is_null() {
++            return Vec::new();
++        }
++        // SAFETY: on success DPAPI returns `cbData` readable bytes at `pbData`, allocated with LocalAlloc; they are
++        // copied, overwritten and freed exactly once here and never used again.
++        unsafe {
++            let bytes = std::slice::from_raw_parts_mut(out.pbData, out.cbData as usize);
++            let copy = bytes.to_vec();
++            bytes.iter_mut().for_each(|b| std::ptr::write_volatile(b, 0));
++            let _ = LocalFree(Some(HLOCAL(out.pbData as *mut core::ffi::c_void)));
++            copy
++        }
++    }
++
++    impl KeyProtector for WindowsUser {
++        fn scheme(&self) -> Option<&'static str> {
++            Some("DPAPI current user")
++        }
++
++        fn protect(&self, data: &[u8], entropy: &[u8]) -> Result<Vec<u8>> {
++            let input = blob(data)?;
++            let extra = blob(entropy)?;
++            let mut out = CRYPT_INTEGER_BLOB::default();
++            // SAFETY: `input` and `extra` point into `data` and `entropy`, which outlive the call; DPAPI only reads
++            // them. `out` receives a LocalAlloc buffer that `take` frees.
++            unsafe {
++                CryptProtectData(
++                    &input,
++                    PCWSTR::null(),
++                    Some(&extra),
++                    None,
++                    None,
++                    CRYPTPROTECT_UI_FORBIDDEN,
++                    &mut out,
++                )
++            }
++            .map_err(|e| CoreError::Crypto(format!("Windows could not lock the key: {}", e.code())))?;
++            Ok(take(out))
++        }
++
++        fn unprotect(&self, data: &[u8], entropy: &[u8]) -> Result<Vec<u8>> {
++            let input = blob(data)?;
++            let extra = blob(entropy)?;
++            let mut out = CRYPT_INTEGER_BLOB::default();
++            // SAFETY: as in `protect`; no description is requested, so nothing else needs freeing.
++            unsafe { CryptUnprotectData(&input, None, Some(&extra), None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out) }
++                .map_err(|e| CoreError::Crypto(format!("Windows could not open the key: {}", e.code())))?;
++            Ok(take(out))
++        }
++    }
++
++    #[cfg(test)]
++    mod tests {
++        use super::*;
++
++        /// Plan section 8 test 7 (runs on the Windows CI job): a real DPAPI round trip; wrong entropy and tampered
++        /// data are refused.
++        #[test]
++        fn dpapi_round_trip_and_tamper_refused() {
++            let p = WindowsUser;
++            let data = b"synthetic wrap list, not a real key";
++            let locked = p.protect(data, b"TREZQORA_KEY_V2salt").expect("DPAPI protect");
++            assert_ne!(&locked[..], &data[..]);
++            assert_eq!(p.unprotect(&locked, b"TREZQORA_KEY_V2salt").expect("DPAPI unprotect"), data);
++            assert!(p.unprotect(&locked, b"TREZQORA_KEY_V2other").is_err(), "other entropy refused");
++            let mut bad = locked.clone();
++            let last = bad.len() - 1;
++            bad[last] ^= 0x55;
++            assert!(p.unprotect(&bad, b"TREZQORA_KEY_V2salt").is_err(), "tampered data refused");
++        }
++    }
++}
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index bd0c55d..e6a0bd2 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -2,6 +2,7 @@
+ //! Every command re-checks the session on the Rust side; the UI is never trusted.
+ mod backup_worker;
+ mod commands;
++mod dpapi;
+ mod lan_net;
+ mod os;
+ mod settings_cmd;
+@@ -9,6 +10,8 @@ mod single_instance;
+ mod state;
+ mod tv_cmd;
+ 
++#[cfg(test)]
++mod tests_ea01_wiring;
+ #[cfg(test)]
+ mod tests_ea17_perm;
+ 
+@@ -63,6 +66,7 @@ pub fn run() {
+             commands::pin_lock_alerts_ack,
+             commands::apply_renewal,
+             commands::rehost_installation,
++            commands::unlock_key_with_recovery_code,
+             commands::td_search,
+             commands::td_get_medicine,
+             commands::td_create_medicine,
+diff --git a/src-tauri/src/state.rs b/src-tauri/src/state.rs
+index 8451a03..702d05e 100644
+--- a/src-tauri/src/state.rs
++++ b/src-tauri/src/state.rs
+@@ -15,6 +15,8 @@ pub enum Boot {
+     NotSetup,
+     Ready,
+     HardwareMismatch,
++    /// EA-01: this Windows user cannot open the database key; the recovery code opens it (`unlock_key`).
++    KeyLocked,
+     Failed(String),
+ }
+ 
+@@ -120,7 +122,8 @@ fn ensure_boot_with(g: &mut Inner, probe: &dyn HardwareProbe) {
+             return;
+         }
+     };
+-    let (ctx, boot) = boot_result(app::open_app(&g.paths, &probe, &pk, &g.clock));
++    // EA-01: the key is locked for the current Windows user (DPAPI); an older hardware-only keyring is upgraded here.
++    let (ctx, boot) = boot_result(app::open_app_with(&g.paths, &probe, crate::dpapi::protector(), &pk, &g.clock));
+     g.ctx = ctx;
+     g.boot = boot;
+ }
+@@ -133,6 +136,7 @@ fn boot_result(r: Result<CoreContext, CoreError>) -> (Option<CoreContext>, Boot)
+     match r {
+         Ok(ctx) => (Some(ctx), Boot::Ready),
+         Err(CoreError::HardwareMismatch) | Err(CoreError::License(LicenseError::WrongMachine)) => (None, Boot::HardwareMismatch),
++        Err(CoreError::KeyLocked) => (None, Boot::KeyLocked),
+         Err(e) => (None, Boot::Failed(e.to_string())),
+     }
+ }
+@@ -203,6 +207,12 @@ mod tests {
+         }
+     }
+ 
++    /// EA-01: a key this Windows user cannot open goes to the recovery-code screen, not to rehost or a dead end.
++    #[test]
++    fn a_locked_key_goes_to_the_recovery_code_screen() {
++        assert_eq!(boot_result(Err(CoreError::KeyLocked)).1, Boot::KeyLocked);
++    }
++
+     #[test]
+     fn a_computer_not_set_up_probes_once_too() {
+         let (base, mut g) = inner("fresh");
+diff --git a/src-tauri/src/tests_ea01_wiring.rs b/src-tauri/src/tests_ea01_wiring.rs
+new file mode 100644
+index 0000000..9f9cfc2
+--- /dev/null
++++ b/src-tauri/src/tests_ea01_wiring.rs
+@@ -0,0 +1,74 @@
++//! EA-01: the running app must give the core the Windows key lock (`crate::dpapi::protector()`). The core's older
++//! entry points without a protector stay for tests and non-Windows builds only; a production call to one of them
++//! would write a hardware-only keyring, or fail to open a locked one. This scans the app's own sources.
++
++const SOURCES: [(&str, &str); 7] = [
++    ("commands.rs", include_str!("commands.rs")),
++    ("tv_cmd.rs", include_str!("tv_cmd.rs")),
++    ("settings_cmd.rs", include_str!("settings_cmd.rs")),
++    ("state.rs", include_str!("state.rs")),
++    ("lan_net.rs", include_str!("lan_net.rs")),
++    ("backup_worker.rs", include_str!("backup_worker.rs")),
++    ("os.rs", include_str!("os.rs")),
++];
++
++/// Core entry points that read or write the keyring without the Windows lock.
++const WITHOUT_LOCK: [&str; 8] = [
++    "app::open_app(",
++    "app::first_time_setup(",
++    "app::join_setup(",
++    "app::rehost(",
++    "restore::restore(",
++    "restore::restore_from_backup(",
++    "restore::check_backup(",
++    "NoProtector",
++];
++
++/// The production part of a source file (its `#[cfg(test)]` module, if any, is at the end).
++fn production(src: &str) -> &str {
++    src.split("#[cfg(test)]").next().unwrap_or(src)
++}
++
++#[test]
++fn the_app_passes_the_windows_key_lock_to_every_keyring_entry_point() {
++    for (file, src) in SOURCES {
++        let code = production(src);
++        for bad in WITHOUT_LOCK {
++            assert!(
++                !code.contains(bad),
++                "{file} calls {bad}: use the `_with` entry point and crate::dpapi::protector()"
++            );
++        }
++    }
++    // Each `_with` entry point the app calls gets the protector as an argument.
++    let expected = [
++        (
++            "commands.rs",
++            &["app::first_time_setup_with(", "app::rehost_with(", "app::unlock_key("][..],
++        ),
++        (
++            "tv_cmd.rs",
++            &[
++                "restore::check_backup_with(",
++                "restore::restore_with(",
++                "restore::restore_from_backup_with(",
++                "app::join_setup_with(",
++            ][..],
++        ),
++        ("state.rs", &["app::open_app_with("][..]),
++    ];
++    for (file, calls) in expected {
++        let code = production(SOURCES.iter().find(|(f, _)| *f == file).map(|(_, s)| *s).unwrap_or(""));
++        let mut total = 0;
++        for call in calls {
++            let n = code.matches(call).count();
++            assert!(n >= 1, "{file} no longer calls {call}");
++            total += n;
++        }
++        assert_eq!(
++            code.matches("crate::dpapi::protector()").count(),
++            total,
++            "{file}: one protector() per call"
++        );
++    }
++}
+diff --git a/src-tauri/src/tests_ea17_perm.rs b/src-tauri/src/tests_ea17_perm.rs
+index c1cde8b..0133a17 100644
+--- a/src-tauri/src/tests_ea17_perm.rs
++++ b/src-tauri/src/tests_ea17_perm.rs
+@@ -21,7 +21,7 @@ const SOURCES: [(&str, &str); 3] = [
+ const GUARDS: [&str; 3] = ["td_ctx(", "require_user(", "require_owner("];
+ 
+ /// Commands that run before sign-in or outside a session, each gated another way (reviewed for EA-17).
+-const PRE_LOGIN: [(&str, &str); 13] = [
++const PRE_LOGIN: [(&str, &str); 14] = [
+     ("app_status", "read-only boot status, no records"),
+     (
+         "run_wizard",
+@@ -38,6 +38,10 @@ const PRE_LOGIN: [(&str, &str); 13] = [
+         "rehost_installation",
+         "only when boot is HardwareMismatch; needs a vendor-signed token",
+     ),
++    (
++        "unlock_key_with_recovery_code",
++        "only when boot is KeyLocked; needs the Owner recovery code",
++    ),
+     (
+         "restore_from_backup",
+         "pre-login restore: needs the backup password; warns and asks for confirmation",
+diff --git a/src-tauri/src/tv_cmd.rs b/src-tauri/src/tv_cmd.rs
+index c4887b9..01788bd 100644
+--- a/src-tauri/src/tv_cmd.rs
++++ b/src-tauri/src/tv_cmd.rs
+@@ -242,7 +242,15 @@ pub async fn tv_restore_check(state: State<'_, AppState>, path: String, recovery
+         .map(|n| n.to_string_lossy().to_string())
+         .unwrap_or_default();
+     let sha = restore::recorded_sha(&ctx.conn, &name).map_err(err)?;
+-    restore::check_backup(&ctx.paths, Path::new(&path), &recovery_code, sha.as_deref(), &SystemProbe).map_err(err)
++    restore::check_backup_with(
++        &ctx.paths,
++        Path::new(&path),
++        &recovery_code,
++        sha.as_deref(),
++        &SystemProbe,
++        crate::dpapi::protector(),
++    )
++    .map_err(err)
+ }
+ 
+ /// 1-Click Disaster Recovery from TV01: Owner PIN, full check, then switch and reopen. A backup that would remove
+@@ -267,7 +275,15 @@ pub async fn tv_restore(
+             .map(|n| n.to_string_lossy().to_string())
+             .unwrap_or_default();
+         let sha = restore::recorded_sha(&ctx.conn, &name).map_err(err)?;
+-        let dry = restore::check_backup(&ctx.paths, Path::new(&path), &recovery_code, sha.as_deref(), &SystemProbe).map_err(err)?;
++        let dry = restore::check_backup_with(
++            &ctx.paths,
++            Path::new(&path),
++            &recovery_code,
++            sha.as_deref(),
++            &SystemProbe,
++            crate::dpapi::protector(),
++        )
++        .map_err(err)?;
+         // Only the rollback check may be overridden, and only with the explicit flag.
+         let blocking = dry
+             .checks
+@@ -285,12 +301,13 @@ pub async fn tv_restore(
+     g.session.logout();
+     g.ctx = None; // close the database before its file is switched
+     let paths = g.paths.clone();
+-    let r = restore::restore(
++    let r = restore::restore_with(
+         &paths,
+         Path::new(&path),
+         &recovery_code,
+         sha.as_deref(),
+         &SystemProbe,
++        crate::dpapi::protector(),
+         &g.clock,
+         accept_rollback.then_some(&approval),
+     );
+@@ -309,7 +326,15 @@ pub async fn restore_from_backup(state: State<'_, AppState>, path: String, recov
+     }
+     g.ctx = None;
+     let paths = g.paths.clone();
+-    let r = restore::restore_from_backup(&paths, Path::new(&path), &recovery_code, &SystemProbe, &g.clock).map_err(err)?;
++    let r = restore::restore_from_backup_with(
++        &paths,
++        Path::new(&path),
++        &recovery_code,
++        &SystemProbe,
++        crate::dpapi::protector(),
++        &g.clock,
++    )
++    .map_err(err)?;
+     g.boot = Boot::NotBooted;
+     ensure_boot(&mut g);
+     Ok(r)
+@@ -516,7 +541,7 @@ pub async fn join_shop(app: AppHandle, state: State<'_, AppState>, input: JoinSh
+     let (recovery_code, machine_id, counter_code) = {
+         let mut g = lock(&state)?;
+         let pk = license::vendor_public_key().map_err(|e| e.to_string())?;
+-        let (ctx, res) = app::join_setup(
++        let (ctx, res) = app::join_setup_with(
+             &g.paths,
+             &JoinInput {
+                 license_key: input.license_key.clone(),
+@@ -524,6 +549,7 @@ pub async fn join_shop(app: AppHandle, state: State<'_, AppState>, input: JoinSh
+             },
+             &grant,
+             &SystemProbe,
++            crate::dpapi::protector(),
+             &pk,
+             &g.clock,
+         )
+diff --git a/src/lib/api.ts b/src/lib/api.ts
+index 68b0887..071c0d8 100644
+--- a/src/lib/api.ts
++++ b/src/lib/api.ts
+@@ -11,7 +11,7 @@ export interface EntitlementDto {
+   modules: string[]; unknownModules: string[];
+ }
+ export interface StatusDto {
+-  boot: "NOT_SETUP" | "READY" | "HARDWARE_MISMATCH" | "FAILED";
++  boot: "NOT_SETUP" | "READY" | "HARDWARE_MISMATCH" | "KEY_LOCKED" | "FAILED";
+   error: string | null;
+   machineId: string | null;
+   vendorKeyConfigured: boolean;
+@@ -22,6 +22,8 @@ export interface StatusDto {
+   counterCode?: string | null;
+   /** The shop timezone (Settings); every time on screen is shown in it. */
+   shopTimezone?: string | null;
++  /** EA-01: WINDOWS_USER (key locked for this Windows user) or HARDWARE_ONLY (locked at the next start). */
++  keyProtection?: string | null;
+   entitlements?: EntitlementDto | null;
+   postingAllowed: boolean;
+   user: UserDto | null;
+diff --git a/src/lib/ea01.build.test.ts b/src/lib/ea01.build.test.ts
+new file mode 100644
+index 0000000..a754115
+--- /dev/null
++++ b/src/lib/ea01.build.test.ts
+@@ -0,0 +1,44 @@
++// @vitest-environment node
++import { readFileSync } from "node:fs";
++import { describe, expect, it } from "vitest";
++
++// CRLF-safe: Windows CI checks the files out with CRLF line ends.
++const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8").replace(/\r\n/g, "\n");
++
++describe("EA-01: database key locked for the Windows user (Owner-approved plan)", () => {
++  it("a locked key shows the start screen 'Enter your recovery code', which calls only the Rust unlock command", () => {
++    expect(read("./api.ts")).toContain('boot: "NOT_SETUP" | "READY" | "HARDWARE_MISMATCH" | "KEY_LOCKED" | "FAILED";');
++    const blocked = read("../screens/Blocked.tsx");
++    expect(blocked).toContain('status.boot === "KEY_LOCKED"');
++    expect(blocked).toContain("<UnlockKey />");
++    expect(blocked).toContain("<RestoreFromBackup />");
++    const rec = read("../screens/Recovery.tsx");
++    const start = rec.indexOf("export function UnlockKey");
++    const form = rec.slice(start, rec.indexOf("\n/**", start));
++    expect(form).toContain("<b>Enter your recovery code</b>");
++    expect(form).toContain("recovery.unlockKey(code.trim())");
++    expect(form).not.toContain("licen"); // same PC: no licence key is asked for (Owner answer 3)
++    expect(read("./reports.ts")).toContain('unlockKey: (recoveryCode: string) => invoke<void>("unlock_key_with_recovery_code", { recoveryCode }),');
++    expect(read("./mock.ts")).toContain("unlock_key_with_recovery_code:");
++  });
++  it("the Rust command only runs while the start is blocked by a locked key, and is registered", () => {
++    const rust = read("../../src-tauri/src/commands.rs");
++    const at = rust.indexOf("pub async fn unlock_key_with_recovery_code");
++    expect(at).toBeGreaterThan(0);
++    expect(rust.slice(at, at + 600)).toContain("if g.boot != Boot::KeyLocked");
++    expect(read("../../src-tauri/src/lib.rs")).toContain("commands::unlock_key_with_recovery_code,");
++  });
++  it("Settings says how the key is protected and when it is still hardware-only", () => {
++    const s = read("../screens/Settings.tsx");
++    expect(s).toContain("this Windows user");
++    expect(s).toContain('keyProtection === "HARDWARE_ONLY"');
++    expect(read("./api.ts")).toContain("keyProtection?: string | null;");
++  });
++  it("new surfaces use no amber and no icons", () => {
++    for (const f of ["../screens/Blocked.tsx", "../screens/Recovery.tsx", "../screens/Settings.tsx"]) {
++      const src = read(f);
++      expect(src).not.toMatch(/amber/i);
++      expect(src).not.toMatch(/lucide|Icon\b|<svg/);
++    }
++  });
++});
+diff --git a/src/lib/mock.ts b/src/lib/mock.ts
+index 9101204..f5ca1a2 100644
+--- a/src/lib/mock.ts
++++ b/src/lib/mock.ts
+@@ -532,6 +532,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
+     licenseDaysLeft: 99, clockState: "OK", postingAllowed: true, user: current ? pub(current) : null, locked: current ? locked : false, counterCode: "C1",
+     entitlements: previewEntitlements(),
+     shopTimezone: demoSettings.timezone,
++    keyProtection: "WINDOWS_USER",
+   }),
+   login: (a) => {
+     const u = USERS.find((x) => x.username === String(a.username ?? "").trim().toLowerCase());
+@@ -1008,6 +1009,7 @@ Object.assign(handlers, {
+   unlock_clock: () => fail("DEMO DATA preview: the clock is never locked here."),
+   reset_owner_pin: () => fail("DEMO DATA preview: a vendor token is needed; none exists here."),
+   rehost_installation: () => fail("rehosting is only available when this computer does not match the installation"),
++  unlock_key_with_recovery_code: () => fail("the recovery code is only asked for here when this Windows user cannot open the database key"),
+   cust_set_limit: (a: Args) => {
+     ownerOnly();
+     const c = CUSTOMERS.find((x) => x.id === Number(a.id)) ?? fail("customer not found");
+diff --git a/src/lib/reports.ts b/src/lib/reports.ts
+index ac752f3..28a727c 100644
+--- a/src/lib/reports.ts
++++ b/src/lib/reports.ts
+@@ -55,6 +55,8 @@ export const recovery = {
+   unlockClock: (ownerPin: string, token: string) => invoke<void>("unlock_clock", { ownerPin, token }),
+   resetOwnerPin: (token: string, newPin: string) => invoke<void>("reset_owner_pin", { token, newPin }),
+   rehost: (recoveryCode: string, licenseKey: string) => invoke<void>("rehost_installation", { recoveryCode, licenseKey }),
++  /** EA-01: this Windows user cannot open the database key (same PC): the recovery code opens and re-locks it. */
++  unlockKey: (recoveryCode: string) => invoke<void>("unlock_key_with_recovery_code", { recoveryCode }),
+   setCreditLimit: (id: number, limitPaisa: number) => invoke<unknown>("cust_set_limit", { id, limitPaisa }),
+ };
+ 
+diff --git a/src/screens/Blocked.tsx b/src/screens/Blocked.tsx
+index 58275d6..6735d2f 100644
+--- a/src/screens/Blocked.tsx
++++ b/src/screens/Blocked.tsx
+@@ -1,17 +1,20 @@
+ import { type StatusDto } from "../lib/api";
+-import { Rehost, RestoreFromBackup } from "./Recovery";
++import { Rehost, RestoreFromBackup, UnlockKey } from "./Recovery";
+ 
+ export default function Blocked({ status }: { status: StatusDto }) {
+   const text =
+     status.boot === "HARDWARE_MISMATCH"
+       ? "This computer does not match the installation. Use the recovery code and a license issued for this machine to move it."
+-      : status.error ?? "The system could not start.";
++      : status.boot === "KEY_LOCKED"
++        ? "This Windows user cannot open the shop's data key, for example after Windows was reinstalled. Your data is safe on this computer."
++        : status.error ?? "The system could not start.";
+   return (
+     <div className="mx-auto mt-24 max-w-xl tz-section border-danger">
+       <h1 className="mb-2 text-xl font-bold">TREZQORA cannot start</h1>
+       <p className="mb-4">{text}</p>
+       {status.machineId && <p className="text-sm">Machine ID: <b>{status.machineId}</b></p>}
+       {status.boot === "HARDWARE_MISMATCH" && <div className="mt-6 border-t border-border pt-4 text-sm"><Rehost /></div>}
++      {status.boot === "KEY_LOCKED" && <div className="mt-6 border-t border-border pt-4 text-sm"><UnlockKey /></div>}
+       <div className="mt-6 border-t border-border pt-4 text-sm"><RestoreFromBackup /></div>
+     </div>
+   );
+diff --git a/src/screens/Recovery.tsx b/src/screens/Recovery.tsx
+index eac5b93..21bb9f2 100644
+--- a/src/screens/Recovery.tsx
++++ b/src/screens/Recovery.tsx
+@@ -115,6 +115,24 @@ export function Rehost() {
+   );
+ }
+ 
++/**
++ * EA-01: this Windows user cannot open the database key on the same PC (Windows reinstalled, profile reset).
++ * Rust checks the recovery code and that the hardware still matches; a wrong code changes nothing.
++ */
++export function UnlockKey() {
++  const [code, setCode] = useState("");
++  const { busy, err, done, run } = useRun();
++  return (
++    <div className="space-y-2">
++      <b>Enter your recovery code</b>
++      <p className="text-xs">Use the Owner recovery code you wrote down at setup. The data stays on this computer and is locked again for this Windows user.</p>
++      <input aria-label="Owner recovery code" className="tz-input w-full" placeholder="Owner recovery code" value={code} onChange={(e) => setCode(e.target.value)} />
++      <Button kind="primary" disabled={busy || !code.trim()} onClick={() => void run(() => recovery.unlockKey(code.trim()).finally(() => setCode("")), "Opened. TREZQORA is starting.")}>Open with recovery code</Button>
++      <Result err={err} done={done} />
++    </div>
++  );
++}
++
+ /**
+  * Disaster recovery (Blueprint 1.9): restore a backup on a computer that cannot start or is new (first-run setup).
+  * Rust verifies the file (SHA-256, chains) with the recovery code before anything is switched. On a new PC the
+diff --git a/src/screens/Settings.tsx b/src/screens/Settings.tsx
+index c37cebe..d6cd9cb 100644
+--- a/src/screens/Settings.tsx
++++ b/src/screens/Settings.tsx
+@@ -28,6 +28,7 @@ export default function SettingsTab({ onError, onOk }: P) {
+   const [probes, setProbes] = useState<Probe[]>([]);
+   const [busy, setBusy] = useState("");
+   const ent = useApp((x) => x.status?.entitlements ?? null);
++  const keyProtection = useApp((x) => x.status?.keyProtection ?? null);
+ 
+   const load = useCallback(() => {
+     settingsApi.get().then((v) => { setView(v); setHw(v.hardware); setBk(v.backup); setFbr(v.fbrPosId); setTzv(v.timezone); setRetLimit(formatPaisa(v.supplierReturnPinAbovePaisa)); }).catch((e) => onError(message(e)));
+@@ -181,8 +182,9 @@ export default function SettingsTab({ onError, onOk }: P) {
+ 
+       <div className="tz-section text-xs">
+         <b className="text-sm">How your data is protected</b>
+-        <p className="mt-1">The database is encrypted (AES-256). Its key is kept on this PC, locked to this PC's hardware identity, so the files do not open on another computer and a copied backup is useless without your recovery code.</p>
+-        <p className="mt-1">This protects against theft of files and backups, not against someone who can use this PC while you are signed in or who has administrator access to it. The hardware identity is an identifier, not a secret password. Keep the recovery code in a safe place, lock the counter (Ctrl+L) when you step away, and keep an off-site backup.</p>
++        <p className="mt-1">The database is encrypted (AES-256). Its key is kept on this PC, locked to this PC's hardware identity and to this Windows user (Windows data protection), so the files do not open on another computer or for another Windows user, and a copied backup is useless without your recovery code.</p>
++        {keyProtection === "HARDWARE_ONLY" && <p role="status" className="mt-1 text-danger">The key is locked to this PC's hardware only for now. TREZQORA will lock it to this Windows user at the next start.</p>}
++        <p className="mt-1">This protects against theft of files and backups, not against someone who can use this PC while you are signed in or who has administrator access to it. Give this Windows user a sign-in password (required); BitLocker drive encryption is recommended. If Windows is reinstalled, TREZQORA asks once for your recovery code. Keep the recovery code in a safe place, lock the counter (Ctrl+L) when you step away, and keep an off-site backup.</p>
+       </div>
+     </div>
+   );
+-- 
+2.43.0
+

@@ -1,3 +1,52 @@
+# LAST RUN: Batch B item 10, EA-01 (database key locked for the Windows user, DPAPI), 26 Dec 2026
+
+Branch `claude/ea01-dpapi` from main `1656c4e` (PR #48 merged). Commits: `f576b62` (the approved plan, cherry-picked from PR #49) and code commit `ac90fb118de06c64be6d22d26e7fe5c06eec3e19`. Draft PR, not merged.
+Patch `audit/ea01-dpapi.patch` = origin/main..ac90fb1 (2 commits, 25 files, +1387 -50), SHA-256 `84a723f9718b13007c6cc793ca59d73c0a39cc991d44773886fd5d3cb9d6c40e` (`git apply --check` on main: ok).
+Owner approval (26 Dec 2026): DPAPI current user only; Windows sign-in password required, BitLocker recommended; KEY_LOCKED screen "Enter your recovery code" approved; rollback = previous version + recovery code + existing licence, no extra Owner-PIN action; feature flag `Win32_Security_Cryptography` on the approved `windows` crate, no new crate.
+`pkr_golden.txt` SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0` (unchanged, `git diff origin/main` empty). No DB migration, no new crate, `Cargo.lock` unchanged.
+
+## Evidence
+
+| Finding | Code (file:line) | Test | Failing first, then passing |
+|---|---|---|---|
+| EA-01 new install | `keyring.rs:150` `seal_hw`, `:164` `try_seal`, `:234` `create_with`; `app.rs` `first_time_setup_with`, `join_setup_with` | `tests_ea01_dpapi::a_new_install_locks_the_key_for_the_windows_user_and_keeps_no_hardware_only_copy` | RED: keyring.json had `hw` wraps, no `hw_dpapi` (panic at test line 175). GREEN |
+| EA-01 migration order (plan section 4) | `app.rs:562` `lock_for_windows_user` (in-memory test, `keyring.json`, read-back, then `.bak`), `:597` `repair_bak`, `:609` `open_app_with`, audit `:657` | `an_existing_install_is_upgraded_once_and_the_bak_is_replaced_only_after_the_read_back` (2 unprotect calls: in-memory + read-back; `.bak` = same v2 file; no hardware-only `keyring*` file left) | RED: key_protection stayed HARDWARE_ONLY. GREEN |
+| EA-01 failure at each step | same | `a_failed_upgrade_step_keeps_a_keyring_that_opens_the_shop_and_retries_next_start` (protect refused; in-memory round trip refused; keyring.json write blocked; read-back refused, keyring.json byte-identical to v1 and `.bak` untouched; `.bak` write blocked, repaired at the next start) | RED: no upgrade (panic at line 274). GREEN |
+| EA-01 KEY_LOCKED + recovery code | `error.rs` `KeyLocked`; `keyring.rs:193` `unwrap_hw_with`; `app.rs:858` `unlock_key`; `state.rs:139`; `commands.rs:468` (only when `Boot::KeyLocked`) | `a_locked_key_opens_with_the_recovery_code_and_is_locked_again_for_this_user` (wrong code: both files unchanged; other hardware: unchanged, says rehost; right code: re-locked, audit `KEY_UNLOCKED_WITH_RECOVERY_CODE`, Owner signs in); `state::tests::a_locked_key_goes_to_the_recovery_code_screen` | RED: open did not return KeyLocked (line 289). GREEN |
+| Backups and restore | `keyring.rs:253` `recovery_only` always `v: 1`; `restore.rs:383` `try_seal`; `restore.rs:571` `open_live` uses the protector | `backups_are_unchanged_and_a_new_pc_restore_locks_the_key_for_its_own_user` (backup keyring keys exactly hw, recovery, salt, v; new-PC restore + rehost give v2 main and `.bak`) | RED: restored keyring was hardware-only (line 350). GREEN |
+| Hardware part change | `app.rs:609` (a locked keyring is never written back hardware-only) | `a_changed_hardware_part_still_opens_with_two_of_three_and_stays_locked` | RED: `is_protected` false (line 394). GREEN. Its "lock fails while refreshing" part was added in self-review and failed against my first version (which wrote a hardware-only copy); fixed |
+| Rollback (Owner answer 4) | old `rehost` path = `NoProtector` | `rollback_to_the_previous_version_works_with_the_recovery_code_and_the_existing_licence` (previous version sees no hardware wrap, recovery code + existing licence open it; a v1 file with `v: 2` written by the old version is upgraded again) | RED (line 409). GREEN |
+| App wiring | `src-tauri/src/dpapi.rs` (`CryptProtectData`/`CryptUnprotectData`, current user, `CRYPTPROTECT_UI_FORBIDDEN`, output wiped and `LocalFree`d); `Cargo.toml:32` | `tests_ea01_wiring::the_app_passes_the_windows_key_lock_to_every_keyring_entry_point` | RED shown by putting the old `app::open_app(` back in `state.rs`: "state.rs calls app::open_app(". Restored, GREEN |
+| Windows DPAPI | `dpapi.rs:97` `dpapi_round_trip_and_tamper_refused` (cfg(windows)) | runs only on the Windows CI job | NOT RUN here (Linux). Type-checked and clippy-clean for `x86_64-pc-windows-msvc` in a scratch crate with `windows 0.62.2` |
+| EA-17 guard | `tests_ea17_perm.rs` pre-login list +1 (`unlock_key_with_recovery_code`: only when boot is KeyLocked; needs the recovery code) | existing EA-17 tests | GREEN |
+| UI | `Blocked.tsx` KEY_LOCKED text + `<UnlockKey />`; `Recovery.tsx` `UnlockKey` ("Enter your recovery code", no licence field); `reports.ts` `unlockKey`; `mock.ts`; `Settings.tsx` text + HARDWARE_ONLY note (danger colour, no amber, no icons) | `src/lib/ea01.build.test.ts` (4 tests, CRLF-safe) | RED: 2 failed (KEY_LOCKED missing in `api.ts`, Settings text). The Rust-command test passed at once because the Rust part was written first. GREEN |
+
+## Gates (final commit)
+
+| Gate | Exit |
+|---|---|
+| `cargo fmt --all --check` | 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 |
+| `cargo test --workspace` | 0 (399 passed, 11 ignored; was 390) |
+| `npm run lint` | 0 |
+| `npm test` | 0 (58 files, 256 tests) |
+| `npm run build` | 0 |
+
+## NOT RUN
+
+- The real DPAPI test (`dpapi_round_trip_and_tamper_refused`) and every `cfg(windows)` path: they run only on the Windows CI job of this PR.
+- Windows reinstall, profile reset, second Windows user, upgrade from the installed previous version, downgrade: manual steps in the new `docs/WINDOWS_TEST_CHECKLIST.md` (roadmap items 7 and 9).
+- The Tauri desktop app was not started.
+
+## Hostile self-review: residual risks
+
+- Fail-open by design (plan section 4): if the Windows lock fails during setup, restore, rehost or the recovery-code unlock, the keyring stays hardware-only so the shop opens; Settings shows a note and the next start retries. A keyring that is already locked is never written back hardware-only at start-up.
+- Old bytes: overwriting `keyring.json` does not wipe old disk blocks; BitLocker (recommended) covers this.
+- `keyring.pre-restore-*` files left by an earlier restore (before this version) stay hardware-only; they open only the old pre-restore database next to them. Not changed (not in the plan); the Owner may decide to delete old pre-restore files.
+- DPAPI is only as strong as the Windows sign-in (plan section 7): a password is now required by the Owner.
+- If the audit write fails after `unlock_key` re-locked the key, the change is unlogged; that needs a broken database, which also stops the start.
+- PR #49 (the plan only) is included here as commit `f576b62`; close PR #49 unmerged if this PR is merged.
+
 # LAST RUN: Batch B item 9, EA-11 + reports (supplier payment matching, ageing, stock value, purchases, refills due), 18 Dec 2026
 
 Branch `claude/ea11-reports` from main `19e5d2f` (PR #47 merged by the Owner). Code commit `4d3de1d79b55c45af9bf0457222d5636d8fa2e85`. Draft PR, not merged.

@@ -31,6 +31,7 @@ pub mod ids;
 pub mod importer;
 pub mod index;
 pub mod inventory;
+pub mod keyprotect;
 pub mod keyring;
 pub mod kits;
 pub mod lan;
@@ -76,6 +77,8 @@ mod tests_docflow;
 mod tests_drafts;
 #[cfg(test)]
 mod tests_e2e;
+#[cfg(test)]
+mod tests_ea01_dpapi;
 #[cfg(test)]
 mod tests_ea03_chain_health;
 #[cfg(test)]

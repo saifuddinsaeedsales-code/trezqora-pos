@@ -11,7 +11,7 @@ export interface EntitlementDto {
   modules: string[]; unknownModules: string[];
 }
 export interface StatusDto {
-  boot: "NOT_SETUP" | "READY" | "HARDWARE_MISMATCH" | "FAILED";
+  boot: "NOT_SETUP" | "READY" | "HARDWARE_MISMATCH" | "KEY_LOCKED" | "FAILED";
   error: string | null;
   machineId: string | null;
   vendorKeyConfigured: boolean;
@@ -22,6 +22,8 @@ export interface StatusDto {
   counterCode?: string | null;
   /** The shop timezone (Settings); every time on screen is shown in it. */
   shopTimezone?: string | null;
+  /** EA-01: WINDOWS_USER (key locked for this Windows user) or HARDWARE_ONLY (locked at the next start). */
+  keyProtection?: string | null;
   entitlements?: EntitlementDto | null;
   postingAllowed: boolean;
   user: UserDto | null;

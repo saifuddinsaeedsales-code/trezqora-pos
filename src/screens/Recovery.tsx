@@ -116,6 +116,24 @@ export function Rehost() {
 }
 
 /**
+ * EA-01: this Windows user cannot open the database key on the same PC (Windows reinstalled, profile reset).
+ * Rust checks the recovery code and that the hardware still matches; a wrong code changes nothing.
+ */
+export function UnlockKey() {
+  const [code, setCode] = useState("");
+  const { busy, err, done, run } = useRun();
+  return (
+    <div className="space-y-2">
+      <b>Enter your recovery code</b>
+      <p className="text-xs">Use the Owner recovery code you wrote down at setup. The data stays on this computer and is locked again for this Windows user.</p>
+      <input aria-label="Owner recovery code" className="tz-input w-full" placeholder="Owner recovery code" value={code} onChange={(e) => setCode(e.target.value)} />
+      <Button kind="primary" disabled={busy || !code.trim()} onClick={() => void run(() => recovery.unlockKey(code.trim()).finally(() => setCode("")), "Opened. TREZQORA is starting.")}>Open with recovery code</Button>
+      <Result err={err} done={done} />
+    </div>
+  );
+}
+
+/**
  * Disaster recovery (Blueprint 1.9): restore a backup on a computer that cannot start or is new (first-run setup).
  * Rust verifies the file (SHA-256, chains) with the recovery code before anything is switched. On a new PC the
  * licence still names the old PC afterwards, so the start screen then asks for the replacement licence (rehost).

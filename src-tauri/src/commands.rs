@@ -66,7 +66,7 @@ fn user_dto(u: &AuthUser) -> UserDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusDto {
-    /// NOT_SETUP | READY | HARDWARE_MISMATCH | FAILED
+    /// NOT_SETUP | READY | HARDWARE_MISMATCH | KEY_LOCKED | FAILED
     boot: String,
     error: Option<String>,
     machine_id: Option<String>,
@@ -83,6 +83,8 @@ pub struct StatusDto {
     entitlements: Option<trezqora_core::entitlement::EntitlementView>,
     /// The shop timezone (Settings); the UI shows every time in it.
     shop_timezone: Option<String>,
+    /// EA-01: WINDOWS_USER (key locked for this Windows user) or HARDWARE_ONLY (locked at the next start).
+    key_protection: Option<String>,
 }
 
 fn status_of(g: &Inner) -> StatusDto {
@@ -90,6 +92,7 @@ fn status_of(g: &Inner) -> StatusDto {
         Boot::NotBooted | Boot::NotSetup => ("NOT_SETUP".to_string(), None),
         Boot::Ready => ("READY".to_string(), None),
         Boot::HardwareMismatch => ("HARDWARE_MISMATCH".to_string(), None),
+        Boot::KeyLocked => ("KEY_LOCKED".to_string(), None),
         Boot::Failed(m) => ("FAILED".to_string(), Some(m.clone())),
     };
     let now = g.clock.now_utc();
@@ -109,6 +112,7 @@ fn status_of(g: &Inner) -> StatusDto {
         counter_code: g.ctx.as_ref().map(|c| c.env.counter_code.clone()),
         entitlements: st.as_ref().map(|s| s.entitlements.clone()),
         shop_timezone: st.as_ref().map(|s| s.shop_timezone.clone()),
+        key_protection: st.as_ref().map(|s| s.key_protection.clone()),
     }
 }
 
@@ -134,7 +138,7 @@ pub async fn run_wizard(state: State<'_, AppState>, input: SetupInput) -> Cmd<Wi
         return Err("this computer is already set up".into());
     }
     let pk = license::vendor_public_key().map_err(|e| e.to_string())?;
-    let (ctx, res) = app::first_time_setup(&g.paths, &input, &SystemProbe, &pk, &g.clock).map_err(err)?;
+    let (ctx, res) = app::first_time_setup_with(&g.paths, &input, &SystemProbe, crate::dpapi::protector(), &pk, &g.clock).map_err(err)?;
     g.ctx = Some(ctx);
     g.boot = Boot::Ready;
     Ok(WizardResultDto {
@@ -442,7 +446,32 @@ pub async fn rehost_installation(state: State<'_, AppState>, recovery_code: Stri
         return Err("rehosting is only available when this computer does not match the installation".into());
     }
     let pk = license::vendor_public_key().map_err(|e| e.to_string())?;
-    app::rehost(&g.paths, &recovery_code, &license_key, &SystemProbe, &pk, &g.clock).map_err(err)?;
+    app::rehost_with(
+        &g.paths,
+        &recovery_code,
+        &license_key,
+        &SystemProbe,
+        crate::dpapi::protector(),
+        &pk,
+        &g.clock,
+    )
+    .map_err(err)?;
+    g.boot = Boot::NotBooted;
+    ensure_boot(&mut g);
+    Ok(())
+}
+
+/// EA-01: this Windows user cannot open the database key (Windows reinstalled, profile reset) on the same computer.
+/// The Owner's recovery code opens it and locks it again for this Windows user; no licence key is needed. Only
+/// while the start is blocked by exactly that; a wrong code changes nothing. Audit-logged in the core.
+#[tauri::command]
+pub async fn unlock_key_with_recovery_code(state: State<'_, AppState>, recovery_code: String) -> Cmd<()> {
+    let mut g = lock(&state)?;
+    ensure_boot(&mut g);
+    if g.boot != Boot::KeyLocked {
+        return Err("the recovery code is only asked for here when this Windows user cannot open the database key".into());
+    }
+    app::unlock_key(&g.paths, &recovery_code, &SystemProbe, crate::dpapi::protector(), &g.clock).map_err(err)?;
     g.boot = Boot::NotBooted;
     ensure_boot(&mut g);
     Ok(())
