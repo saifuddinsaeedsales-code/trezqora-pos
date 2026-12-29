@@ -1,6 +1,7 @@
 # F9: Day close (PLAN ONLY, nothing is built)
 
-Status: **plan for the Owner's decision (11 Dec 2026).** No F9 code, table, migration or screen exists in this repo.
+Status: **plan for the Owner's decision (11 Dec 2026; citations re-checked for Batch B item 11, EA-02, 29 Dec 2026).**
+No F9 code, table, migration or screen exists in this repo. The full design for EA-02 is in `audit/LAST_RUN.md`.
 Nothing below is built until the Owner approves it. Source item: `docs/PRINCIPLES_GAP_REPORT.md` section (c), F9
 ("an Owner 'close day' that records the day's totals as a chained row, and refuses postings dated into a closed day").
 
@@ -16,17 +17,17 @@ Nothing below is built until the Owner approves it. Source item: `docs/PRINCIPLE
 
 ## What the code does today (read before planning)
 
-- A shift is the only close: `shift::open` (`src-tauri/core/src/shift.rs:63`), `shift::close` (`shift.rs:262`) with blind
-  counting and `shift::expected_for` (`shift.rs:164`). There is no day-level record.
-- Every posting goes through `db::posting` (`src-tauri/core/src/db.rs:109`): one savepoint that runs the shared guard
-  (licence + monotonic clock, `guard.rs:15`) and raises `highest_tx_timestamp`. This is the single place a "closed day"
+- A shift is the only close: `shift::open` (`src-tauri/core/src/shift.rs:63`), `shift::close` (`shift.rs:280`) with blind
+  counting and `shift::expected_for` (`shift.rs:182`). There is no day-level record.
+- Every posting goes through `db::posting` (`src-tauri/core/src/db.rs:118`): one savepoint that runs the shared guard
+  (licence + monotonic clock, `guard.rs:15`, called from `guard::on_posting`, `guard.rs:49`) and raises `highest_tx_timestamp`. This is the single place a "closed day"
   check would go, so no posting path can skip it (the `b1_no_posting_path_bypasses_the_guard` test already enforces
   that every posting uses this path).
-- The shop day is the shop-local date of a UTC timestamp: `expiry::local_date` (`src-tauri/core/src/expiry.rs:92`),
+- The shop day is the shop-local date of a UTC timestamp: `expiry::local_date` (`src-tauri/core/src/expiry.rs:96`),
   using the shop timezone in `app_settings.timezone`. Reports cut days the same way (`reports::sales_report`,
   `src-tauri/core/src/reports.rs:263`).
 - Owner writes that belong to the whole shop need the primary counter (`perms::owner_write`, `perms.rs:49`, and the
-  `counters.is_primary` row, `app.rs:245`). LAN sync (`sync::sync_round`, `sync.rs:1082`) moves rows between counters.
+  `counters.is_primary` row, `app.rs:272`). LAN sync (`sync::sync_round`, `sync.rs:1088`) moves rows between counters.
 - Vouchers with no shift are already totalled per shop day by A5 (`reports::vouchers_outside_closing`).
 
 ## Proposed design (for approval)
