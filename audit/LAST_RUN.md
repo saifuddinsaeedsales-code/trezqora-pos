@@ -1,3 +1,81 @@
+# LAST RUN: Batch B item 11, EA-02 (F9 day close), PLAN ONLY, 29 Dec 2026
+
+Branch `claude/ea02-day-close-plan` from main `1656c4e`. Plan commit `cb508df0e9d643822976b1aff3ded3e02012e036` (re-checks the code citations in `docs/F9_DAY_CLOSE_PLAN.md`, written 11 Dec 2026). Draft PR, not merged. **No code, table, migration or screen is added.**
+Patch `audit/ea02-day-close-plan.patch` = origin/main..cb508df (1 commit, 1 file, +8 -7), SHA-256 `1585de702b28ed6f7e9b6340d74d6e7e5205d38799cb6cd3b8c303cb98e62a60` (`git apply --check` on main: ok).
+Source: `claude/enterprise-audit` (PR #36, read only) EA-02 HIGH: "No day or period close; past days can change (late LAN sync, timezone re-cut); no frozen daily figure."
+`pkr_golden.txt` SHA-256 `955e6ece0746b8deaa5f669be60c943376b7b7e1511c021555145a40f28768f0` (unchanged).
+Note: EA-01 (PR #50) is not merged yet, so this branch does not contain it. The two branches change different files.
+
+## What the code does today (checked 29 Dec 2026)
+
+| Fact | file:line |
+|---|---|
+| A shift is the only close (open, blind close, expected cash) | `shift.rs:63`, `shift.rs:280`, `shift.rs:182` |
+| EA-08: one OPEN shift per counter (any cashier) | `shift.rs:107`; schema index per cashier `schema.sql` `uq_one_open_shift` |
+| Every posting goes through one savepoint with the guard | `db.rs:118` `posting` calls `guard::on_posting` (`guard.rs:49`); `tests_audit.rs:198` `b1_no_posting_path_bypasses_the_guard` |
+| Shop day = shop-local date of a UTC time | `expiry.rs:96` `local_date`; reports `reports.rs:44` `utc_window`, `:53` `local_day` |
+| Day totals the Owner already sees | `reports.rs:263` `sales_report`, `reports.rs:418` `vouchers_outside_closing` |
+| Shop-wide Owner writes only on the primary counter | `perms.rs:49` `owner_write`; `app.rs:272` (`is_primary`) |
+| LAN pull cursor per remote counter (time of last pull) | `schema.sql:687` `lan_sync_cursor`; `sync.rs:854`, `:864` |
+| Late or bad sync rows are held, not lost | `sync.rs:631` (quarantine), `sync.rs:793` `quarantine_list` |
+| Timezone change refused while a shift is open | `settings.rs:427` |
+| Immutability triggers for chained tables | `migrations/0008_immutability_guards.sql` |
+| No day-level record exists | `grep -rn day_close src-tauri` finds nothing |
+
+## Design (for approval; nothing built)
+
+1. **Two new chained, append-only tables** (additive migration `0012_day_close.sql` with a `down` file; no existing table or enum changes):
+   - `day_closes`: `shop_date`, `timezone` used to cut it, counter, Owner id, frozen totals in paisa (sales, returns, net cash, card/other, tax, Customer Credit given and received, vouchers inside and outside shift closings, variance sum), shift count, `shifts_digest` (SHA-256 of the covered shift ids and their closing rows), `created_at` from Rust, hash-chain fields.
+   - `day_reopens`: `shop_date`, Owner id, reason (at least 10 characters), `created_at`, hash-chain fields.
+   - BEFORE UPDATE / DELETE triggers like `0008_immutability_guards.sql`. A day is closed when its latest `day_closes` row is newer than its latest `day_reopens` row.
+2. **Close day** (new core `dayclose::close`, one Tauri command that re-checks the Owner role and Owner PIN in Rust, audit-logged, primary counter only). Refused when:
+   - the date is today or later in the shop timezone;
+   - any shift that has a posting on that date is still OPEN on any counter;
+   - any paired counter's `lan_sync_cursor.updated_at` is earlier than the end of that date (question 4);
+   - the previous day is open, unless the Owner closes the earlier days in the same action (no gaps).
+   Totals come from the same report functions (`sales_report`, `vouchers_outside_closing`, `shift::expected_for`), so the frozen figure equals what TF04 showed.
+3. **Refuse postings into a closed day**: one check inside `guard::on_posting` (`guard.rs:49`), so every posting kind gets it through `db::posting` and the B1 test keeps proving no path skips it. The posting date is `local_date(now)`. With a correct clock this is today and never closed, so selling, printing and returns of today are never blocked; it stops only a PC whose clock is set back into a closed day (adds to the M2 checks). One indexed lookup by `shop_date`.
+4. **LAN**: the two tables sync like other chained tables, so every counter refuses back-dated postings. A row from another counter whose shop date is closed is put in quarantine (`sync.rs:631`) with the reason "closed day" and listed for the Owner (reopen and accept, or post a correction today).
+5. **Reopen day** (Owner PIN, reason, audit-logged, primary only): writes `day_reopens`; the day accepts postings dated into it again; the Owner closes it again and the new `day_closes` row counts. Reports show every close and reopen in order. Nothing is edited or deleted.
+6. **Reports**: a closed day shows "Closed by the Owner at <time>" and its frozen totals. If the live totals for that date differ (only possible after a reopen, or a timezone change), the report shows both figures and the difference.
+7. **Timezone**: today's rule stays (refused while a shift is open). Proposed addition: each `day_closes` row stores its timezone, so the frozen figure never re-cuts; after a change the report says "closed in <old zone>".
+8. **Reminder, not a block** (question 3): a banner for the Owner when yesterday is not closed; selling is never stopped by a missing close.
+9. **UI**: one TF screen tab "Day close" (Capsule theme, no icons, no amber, English), the user-facing term "Customer Credit".
+
+## Tests to write first (after approval)
+
+1. Close is refused: date today/future; an OPEN shift on that date (any counter); a counter not synced past the date; a gap; non-Owner; wrong Owner PIN (audit row each time).
+2. Frozen totals equal `sales_report` + `vouchers_outside_closing` for the same date, including a shift that crosses midnight (question 2).
+3. Every posting kind (sale, return, GRN, supplier return, CRV/SPV, expense, write-off, cycle count) is refused on a clock set back into a closed day, and allowed today; B1 guard test still passes.
+4. Update/delete on both tables is refused by the triggers; the verifier checks their chains.
+5. Reopen then close again: both rows kept, the latest close counts; postings into the reopened day are allowed.
+6. LAN: the close reaches a secondary, which then refuses back-dated postings; a late row into a closed day goes to quarantine, nothing is lost.
+7. Timezone change after a close: frozen totals unchanged, report shows the old zone.
+8. `pkr_golden.txt` byte-identical (the golden flow never closes a day).
+
+## Open questions for the Owner (four)
+
+1. **Design**: approve the design above (two chained tables, Owner + Owner PIN, primary counter only, check inside the posting guard, timezone stored with each close)?
+2. **Shift across midnight**: a shift opened 22:00 and closed 02:00 holds bills of two dates. Each bill counts on its own date (as reports do now). May the earlier day be closed only after that shift is closed (proposed), or should the shift block neither day?
+3. **Required or optional**: optional with an Owner reminder (proposed, selling never stops), or required (block the first sale of the day until yesterday is closed)?
+4. **Unsynced counter**: may the Owner (Owner PIN, reason, audit-logged) mark a counter that was off as "not used that day" so the close can go ahead (late rows then go to quarantine), or must the close always wait for that counter to sync?
+
+## Gates (final commit)
+
+| Gate | Exit |
+|---|---|
+| `cargo fmt --all --check` | 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 |
+| `cargo test --workspace` | 0 (390 passed, 11 ignored; same as main) |
+| `npm run lint` | 0 |
+| `npm test` | 0 (57 files, 252 tests) |
+| `npm run build` | 0 |
+
+## NOT RUN
+
+- No failing test was written: this item is a plan only (no behaviour changes), as the Batch B prompt says.
+- The Tauri desktop app was not started.
+
 # LAST RUN: Batch B item 9, EA-11 + reports (supplier payment matching, ageing, stock value, purchases, refills due), 18 Dec 2026
 
 Branch `claude/ea11-reports` from main `19e5d2f` (PR #47 merged by the Owner). Code commit `4d3de1d79b55c45af9bf0457222d5636d8fa2e85`. Draft PR, not merged.
